@@ -219,6 +219,9 @@
 #define Q_VXLAN   	194
 #define Q_GRE   	195
 #define Q_GENEVE   	196
+#define Q_PRP           198
+#define Q_PRP_LAN_A     199
+#define Q_PRP_LAN_B     200
 
 #define Q_RTR   	112
 #define Q_MBR   	113

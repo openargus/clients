@@ -1059,6 +1059,18 @@ Any of the above port expressions can be prepended with the keywords,
 .fi
 .in -.5i
 which matches only tcp connections.
+.IP "\fBprp\fR"
+True if the record contains Parallel Redundancy Protocol (PRP) supervision
+or at least one counted PRP trailer on LAN A or LAN B in either direction.
+For example, \fBprp and tcp\fP includes TCP flows carrying PRP trailers.
+.IP "\fBproto prp\fR"
+True if the record reports PRP supervision, including malformed or truncated
+supervision.  No trailer is required.  Use \fBprp and not (proto prp)\fP
+to select trailer activity with no recorded supervision.
+.IP "\fBlan_a\fR, \fBlan_b\fR"
+True if the corresponding PRP LAN was observed in either direction of the
+record.  \fBlan_a and lan_b\fP requires both observations in the same record;
+they need not be a matched pair of redundant copies.
 .IP "\fBip proto \fIprotocol\fR"
 True if the Argus record is an ip transaction (see
 .IR ip (4P))
