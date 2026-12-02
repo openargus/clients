@@ -47,6 +47,7 @@
 #include <signal.h>
 #include <ctype.h>
 
+long long RaTimeRangeFlows = 0;
 struct timeval RaStartTime = {0x7FFFFFFF, 0x7FFFFFFF};
 struct timeval RaEndTime   = {0x00000000, 0x00000000};
 
@@ -82,53 +83,55 @@ RaParseComplete (int sig)
 {
    if (sig >= 0) {
       if (!ArgusParser->RaParseCompleting++) {
-         char sbuf[128], ebuf[128];
+         if (RaTimeRangeFlows > 0) {
+            char sbuf[128], ebuf[128];
 
-         sbuf[0] = '\0';
-         ebuf[0] = '\0';
+            sbuf[0] = '\0';
+            ebuf[0] = '\0';
 
-         if (ArgusParser->ArgusTotalRecords > 0) {
-            ArgusPrintTime(ArgusParser, sbuf, sizeof(sbuf), &RaStartTime);
-            ArgusPrintTime(ArgusParser, ebuf, sizeof(ebuf), &RaEndTime);
+            if (ArgusParser->ArgusTotalRecords > 0) {
+               ArgusPrintTime(ArgusParser, sbuf, sizeof(sbuf), &RaStartTime);
+               ArgusPrintTime(ArgusParser, ebuf, sizeof(ebuf), &RaEndTime);
 
-            printf ("%s - %s\n", sbuf, ebuf);
-            fflush (stdout);
-         }
+               printf ("%s - %s\n", sbuf, ebuf);
+               fflush (stdout);
+            }
 
 #ifdef ARGUSDEBUG
-         ArgusDebug (2, "RaParseComplete(caught signal %d)\n", sig);
+            ArgusDebug (2, "RaParseComplete(caught signal %d)\n", sig);
 #endif
-         switch (sig) {
-            case SIGHUP:
-            case SIGINT:
-            case SIGTERM:
-            case SIGQUIT: {
-               struct ArgusWfileStruct *wfile = NULL;
+            switch (sig) {
+               case SIGHUP:
+               case SIGINT:
+               case SIGTERM:
+               case SIGQUIT: {
+                  struct ArgusWfileStruct *wfile = NULL;
 
-               ArgusShutDown(sig);
+                  ArgusShutDown(sig);
 
-               if (ArgusParser->ArgusWfileList != NULL) {
-                  struct ArgusListObjectStruct *lobj = NULL;
-                  int i, count = ArgusParser->ArgusWfileList->count;
+                  if (ArgusParser->ArgusWfileList != NULL) {
+                     struct ArgusListObjectStruct *lobj = NULL;
+                     int i, count = ArgusParser->ArgusWfileList->count;
 
-                  if ((lobj = ArgusParser->ArgusWfileList->start) != NULL) {
-                     for (i = 0; i < count; i++) {
-                        if ((wfile = (struct ArgusWfileStruct *) lobj) != NULL) {
-                           if (wfile->fd != NULL) {
+                     if ((lobj = ArgusParser->ArgusWfileList->start) != NULL) {
+                        for (i = 0; i < count; i++) {
+                           if ((wfile = (struct ArgusWfileStruct *) lobj) != NULL) {
+                              if (wfile->fd != NULL) {
 #ifdef ARGUSDEBUG
-                              ArgusDebug (2, "RaParseComplete: closing %s\n", wfile->filename);
+                                 ArgusDebug (2, "RaParseComplete: closing %s\n", wfile->filename);
 #endif
-                              fflush (wfile->fd);
-                              fclose (wfile->fd);
-                              wfile->fd = NULL;
+                                 fflush (wfile->fd);
+                                 fclose (wfile->fd);
+                                 wfile->fd = NULL;
+                              }
                            }
+                           lobj = lobj->nxt;
                         }
-                        lobj = lobj->nxt;
                      }
                   }
+                  exit(0);
+                  break;
                }
-               exit(0);
-               break;
             }
          }
       }
@@ -207,6 +210,7 @@ RaProcessRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
                   RaEndTime.tv_sec  = rec->ar_un.mar.now.tv_sec;
                   RaEndTime.tv_usec = rec->ar_un.mar.now.tv_usec;
                }
+         RaTimeRangeFlows++;
          break;
       }
 
@@ -267,6 +271,8 @@ RaProcessRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
                RaEndTime.tv_sec  = time->dst.end.tv_sec;
                RaEndTime.tv_usec = time->dst.end.tv_usec;
             }
+
+            RaTimeRangeFlows++;
          }
          break;
       }

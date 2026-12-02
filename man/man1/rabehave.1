@@ -160,6 +160,12 @@ Supported modes are:
 .PP
 .RS
 .TP 15
+.B baseline=<flowFile>
+Use argus file as a baseline for behavioral comparisons.  This provides the
+base on which rabehave.1 scoring can occur.  The baseline should be generated
+using the same aggregation model so that comparisons are reasonable, but this
+is not a requirement.
+.TP
 .B correct
 Attempt to correct the direction of flows by also searching the reverse
 flow key, if a match isn't found in the cache.  This mode is on by default
