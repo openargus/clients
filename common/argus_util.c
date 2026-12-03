@@ -471,6 +471,10 @@ struct evendmem  ethermask[48];
 #define ARGUS_LOCAL_INDEX               23
 #define ARGUS_FLOW_HASH_INDEX           24
 #define ARGUS_SCORE_INDEX               25
+#define ARGUS_GRE_INDEX                 26
+#define ARGUS_GENEVE_INDEX              27
+#define ARGUS_SCORE_INDEX               28
+#define ARGUS_CONTEXT_INDEX             29
 */
  
 char *ArgusDSRKeyWords[ARGUSMAXDSRTYPE] = {
@@ -499,7 +503,11 @@ char *ArgusDSRKeyWords[ARGUSMAXDSRTYPE] = {
    "geo",
    "local",
    "hash",
+   "vxlan",
+   "gre",
+   "geneve",
    "score",
+   "context",
 };
    
 void setArguspidflag (struct ArgusParserStruct *, int);
@@ -2372,8 +2380,10 @@ RaParseResourceLine(struct ArgusParserStruct *parser, int linenum, char *optarg,
 
             RaPrintAlgorithmTable[ARGUSPRINTSTARTDATE].length = len - parser->pflag;
             RaPrintAlgorithmTable[ARGUSPRINTLASTDATE].length  = len - parser->pflag;
+            RaPrintAlgorithmTable[ARGUSPRINTCREATEDATE].length  = len - parser->pflag;
             RaPrintAlgorithmTable[ARGUSPRINTSTARTDATE].format = strdup(optarg);
             RaPrintAlgorithmTable[ARGUSPRINTLASTDATE].format = strdup(optarg);
+            RaPrintAlgorithmTable[ARGUSPRINTCREATEDATE].format = strdup(optarg);
             break;
          }
 
@@ -3777,6 +3787,8 @@ time that needs to lapse */
 
 char ArgusHandleRecordBuffer[ARGUS_MAXRECORDSIZE];
 
+static int ArgusNtoHChecked(struct ArgusRecord *);
+
 int
 ArgusHandleRecord (struct ArgusParserStruct *parser, struct ArgusInput *input, struct ArgusRecord *ptr, unsigned long length, struct nff_program *filter)
 {
@@ -3785,17 +3797,20 @@ ArgusHandleRecord (struct ArgusParserStruct *parser, struct ArgusInput *input, s
 
    if (ptr != NULL) {
       int len = ntohs(ptr->hdr.len) * 4;
+      int complete = 1;
       struct nff_insn *fcode = filter->bf_insns;
 
       if (length && (len > length)) {
          int hdrlen = (length + 3)/ 4;
          len = length;
+         complete = 0;
          ptr->hdr.len = htons(hdrlen);
       }
       if (len < sizeof(input->ArgusOriginalBuffer)) {
          bcopy ((char *)ptr, (char *)input->ArgusOriginal, len);
 #ifdef _LITTLE_ENDIAN
-         ArgusNtoH(ptr);
+         if (!ArgusNtoHChecked(ptr))
+            complete = 0;
 #endif
          switch (ptr->hdr.type & 0xF0) {
             case ARGUS_MAR:
@@ -3820,6 +3835,8 @@ ArgusHandleRecord (struct ArgusParserStruct *parser, struct ArgusInput *input, s
             return (ptr->hdr.len * 4);
 
          if ((argus = ArgusGenerateRecordStruct (parser, input, (struct ArgusRecord *) ptr)) != NULL) {
+            if (!complete)
+               argus->relayValidatedLen = 0;
             if ((retn = ArgusCheckTime (parser, argus, ArgusTimeRangeStrategy)) != 0) {
                ArgusProcessDirection(parser, argus);
 
@@ -4903,6 +4920,7 @@ ArgusZeroRecordWithFlag (struct ArgusRecordStruct *argus, int flag)
                case ARGUS_FLOW_INDEX:
                case ARGUS_MAC_INDEX: 
                case ARGUS_TRANSPORT_INDEX:
+               case ARGUS_CONTEXT_INDEX:
                case ARGUS_ENCAPS_INDEX:
                case ARGUS_LABEL_INDEX:
                case ARGUS_VLAN_INDEX:
@@ -5471,6 +5489,22 @@ ArgusReverseRecordWithFlag (struct ArgusRecordStruct *argus, int flags)
                tmac->mac.mac_union.ether.ehdr.ether_type = mac->mac.mac_union.ether.ehdr.ether_type;
                tmac->mac.mac_union.ether.dsap            = mac->mac.mac_union.ether.ssap;
                tmac->mac.mac_union.ether.ssap            = mac->mac.mac_union.ether.dsap;
+
+               if ((mac->hdr.subtype == ARGUS_MAC_DSR_V2) &&
+                   (mac->hdr.argus_dsrvl8.len == ARGUS_MAC_DSR_V2_LEN)) {
+                  struct ArgusMacV2Struct *macv2 = (struct ArgusMacV2Struct *)mac;
+                  struct ArgusMacPrpDirection prp = macv2->src_prp;
+                  unsigned char qual = mac->hdr.argus_dsrvl8.qual;
+
+                  macv2->src_prp = macv2->dst_prp;
+                  macv2->dst_prp = prp;
+
+                  tmac->hdr.argus_dsrvl8.qual &= ~(ARGUS_MAC_SRC_PRP | ARGUS_MAC_DST_PRP);
+                  if (qual & ARGUS_MAC_SRC_PRP)
+                     tmac->hdr.argus_dsrvl8.qual |= ARGUS_MAC_DST_PRP;
+                  if (qual & ARGUS_MAC_DST_PRP)
+                     tmac->hdr.argus_dsrvl8.qual |= ARGUS_MAC_SRC_PRP;
+               }
 
                bcopy ((char *) tmac, (char *) mac, sizeof(*mac));
                break;
@@ -6209,7 +6243,8 @@ ArgusPrintRecord (struct ArgusParserStruct *parser, char *buf, struct ArgusRecor
                               
                               if (parser->ArgusPrintJson) {
                                  if (parser->ArgusPrintD3 && ((parser->RaPrintAlgorithm->print == ArgusPrintStartDate ) ||
-                                                           (parser->RaPrintAlgorithm->print == ArgusPrintLastDate ))) {
+                                                              (parser->RaPrintAlgorithm->print == ArgusPrintLastDate ) ||
+                                                              (parser->RaPrintAlgorithm->print == ArgusPrintCreateDate ))) {
                                     slen = snprintf(&buf[blen], (blen < len) ? (len - blen) : 0, "%c%s%c:%s%c", 
                                        parser->RaFieldQuoted, parser->RaPrintAlgorithm->field, parser->RaFieldQuoted,
                                        tmpbuf, parser->RaFieldDelimiter);
@@ -6581,7 +6616,8 @@ ArgusPrintRecord (struct ArgusParserStruct *parser, char *buf, struct ArgusRecor
                         
                      if (parser->ArgusPrintJson) {
                         if (parser->ArgusPrintD3 && ((parser->RaPrintAlgorithm->print == ArgusPrintStartDate ) ||
-                                                     (parser->RaPrintAlgorithm->print == ArgusPrintLastDate ))) {
+                                                     (parser->RaPrintAlgorithm->print == ArgusPrintLastDate ) ||
+                                                     (parser->RaPrintAlgorithm->print == ArgusPrintCreateDate ))) {
                            snprintf(&buf[slen], dlen, "%c%s%c:%s%c", 
                               parser->RaFieldQuoted, parser->RaPrintAlgorithm->field, parser->RaFieldQuoted,
                               tmpbuf, parser->RaFieldDelimiter);
@@ -7072,6 +7108,64 @@ ArgusPrintLastDate (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
 
 #ifdef ARGUSDEBUG
    ArgusDebug (10, "ArgusPrintLastDate (%p, %p %d)", buf, argus, len);
+#endif
+}
+
+
+void
+ArgusPrintCreateDate (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
+{
+   struct timeval tvpbuf, *tvp = &tvpbuf;
+   char tbuf[256];
+          
+   switch (argus->hdr.type & 0xF0) {
+      case ARGUS_MAR: {
+         struct ArgusRecord *rec = (struct ArgusRecord *) argus->dsrs[0];
+         tvp->tv_sec  = rec->argus_mar.startime.tv_sec;
+         tvp->tv_usec = rec->argus_mar.startime.tv_usec;
+         break;
+      }
+
+      case ARGUS_EVENT:
+      case ARGUS_AFLOW: 
+      case ARGUS_NETFLOW:
+      case ARGUS_FAR: {
+         long long ctime = ArgusFetchCreateuSecTime(argus);
+         long long stime = ArgusFetchStartuSecTime(argus);
+
+         if ((ctime == 0) || (ctime > stime))
+            ctime = stime;
+
+         tvp->tv_sec  = ctime / 1000000;
+         tvp->tv_usec = ctime % 1000000;
+      }
+   }
+             
+   tbuf[0] = '\0';
+   ArgusPrintTime(parser, tbuf, sizeof(tbuf), tvp);
+
+   if (strchr (tbuf, '.'))
+      len += parser->pflag;
+
+   if (parser->ArgusPrintXml) {
+      sprintf (buf, " CreateTime = \"%s\"", tbuf);
+   } else 
+   if (parser->ArgusPrintD3) {
+      sprintf (buf, "new Date(%lld)", (tvp->tv_sec * 1000LL) + (tvp->tv_usec / 1000LL));
+   } else {
+      if (parser->RaFieldWidth != RA_FIXED_WIDTH) {
+         len = strlen(tbuf);
+      } else {
+         if (strlen(tbuf) > len) {
+            tbuf[len - 2] = '*';
+            tbuf[len - 1] = '\0';
+         }
+      }
+      sprintf (buf, "%*.*s ", len, len, tbuf);
+   }
+
+#ifdef ARGUSDEBUG
+   ArgusDebug (10, "ArgusPrintCreateDate (%p, %p, %d)", buf, argus, len);
 #endif
 }
 
@@ -7602,6 +7696,193 @@ RaGetFloatDuration (struct ArgusRecordStruct *argus)
    return (retn);
 }
 
+float
+RaGetFloatTotalDuration (struct ArgusRecordStruct *argus)
+{
+   float retn = 0;
+   int sec = 0, usec = 0;
+
+   switch (argus->hdr.type & 0xF0) {
+      case ARGUS_MAR: {
+         struct ArgusRecord *rec = (struct ArgusRecord *) argus->dsrs[0];
+         if (rec != NULL) {
+            sec  = rec->argus_mar.now.tv_sec  - rec->argus_mar.startime.tv_sec;
+            usec = rec->argus_mar.now.tv_usec - rec->argus_mar.startime.tv_usec;
+            if (usec < 0) {
+               sec--;
+               usec += 1000000;
+            }
+         }
+         break;
+      }
+
+      case ARGUS_EVENT:
+      case ARGUS_AFLOW: 
+      case ARGUS_NETFLOW:
+      case ARGUS_FAR: {
+         struct ArgusTimeObject *dtime = (void *)argus->dsrs[ARGUS_TIME_INDEX];
+         long long suTime = ArgusFetchStartuSecTime(argus);
+         long long cuTime = ArgusFetchCreateuSecTime(argus);
+
+         if (dtime != NULL) {
+            struct timeval stbuf, *st = &stbuf;
+            struct timeval ltbuf, *lt = &ltbuf;
+            struct timeval stimebuf = {0, 0}, *stime = &stimebuf;
+            struct timeval ltimebuf = {0, 0}, *ltime = &ltimebuf;
+
+            unsigned char subtype = dtime->hdr.subtype & (ARGUS_TIME_SRC_START | ARGUS_TIME_DST_START |
+                                                          ARGUS_TIME_SRC_END   | ARGUS_TIME_DST_END);
+            if (subtype) {
+               switch (subtype) {
+                  case ARGUS_TIME_SRC_START | ARGUS_TIME_DST_START |
+                       ARGUS_TIME_DST_END: {
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+                     lt->tv_sec  = dtime->dst.start.tv_sec;
+                     lt->tv_usec = dtime->dst.start.tv_usec;
+                     *stime = *RaMinTime(st, lt);
+
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+                     lt->tv_sec  = dtime->dst.end.tv_sec;
+                     lt->tv_usec = dtime->dst.end.tv_usec;
+                     *ltime = *RaMaxTime(st, lt);
+                     break;
+                  }
+
+                  case ARGUS_TIME_SRC_START | ARGUS_TIME_DST_START |
+                       ARGUS_TIME_SRC_END: {
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+                     lt->tv_sec  = dtime->dst.start.tv_sec;
+                     lt->tv_usec = dtime->dst.start.tv_usec;
+                     *stime = *RaMinTime(st, lt);
+
+                     st->tv_sec  = dtime->dst.start.tv_sec;
+                     st->tv_usec = dtime->dst.start.tv_usec;
+                     lt->tv_sec  = dtime->src.end.tv_sec;
+                     lt->tv_usec = dtime->src.end.tv_usec;
+                     *ltime = *RaMaxTime(st, lt);
+                  }
+
+                  case ARGUS_TIME_SRC_START | ARGUS_TIME_DST_START |
+                       ARGUS_TIME_SRC_END   | ARGUS_TIME_DST_END: {
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+                     lt->tv_sec  = dtime->dst.start.tv_sec;
+                     lt->tv_usec = dtime->dst.start.tv_usec;
+                     *stime = *RaMinTime(st, lt);
+
+                     st->tv_sec  = dtime->src.end.tv_sec;
+                     st->tv_usec = dtime->src.end.tv_usec;
+                     lt->tv_sec  = dtime->dst.end.tv_sec;
+                     lt->tv_usec = dtime->dst.end.tv_usec;
+                     *ltime = *RaMaxTime(st, lt);
+                     break;
+                  }
+
+                  case ARGUS_TIME_SRC_START: {
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+
+                     *stime = *st;
+                     *ltime = *st;
+                     break;
+                  }
+
+                  case ARGUS_TIME_SRC_START | ARGUS_TIME_SRC_END: {
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+                     lt->tv_sec  = dtime->src.end.tv_sec;
+                     lt->tv_usec = dtime->src.end.tv_usec;
+
+                     *stime = *st;
+                     *ltime = *lt;
+                     break;
+                  }
+
+                  case ARGUS_TIME_DST_START: {
+                     st->tv_sec  = dtime->dst.start.tv_sec;
+                     st->tv_usec = dtime->dst.start.tv_usec;
+
+                     *stime = *st;
+                     *ltime = *st;
+                     break;
+                  }
+
+                  case ARGUS_TIME_DST_START | ARGUS_TIME_DST_END: {
+                     st->tv_sec  = dtime->dst.start.tv_sec;
+                     st->tv_usec = dtime->dst.start.tv_usec;
+                     lt->tv_sec  = dtime->dst.end.tv_sec;
+                     lt->tv_usec = dtime->dst.end.tv_usec;
+
+                     *stime = *st;
+                     *ltime = *lt;
+                     break;
+                  }
+
+                  case ARGUS_TIME_SRC_START | ARGUS_TIME_DST_END: {
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+                     lt->tv_sec  = dtime->dst.end.tv_sec;
+                     lt->tv_usec = dtime->dst.end.tv_usec;
+
+                     *stime = *st;
+                     *ltime = *lt;
+                     break;
+                  }
+
+                  case ARGUS_TIME_DST_START | ARGUS_TIME_SRC_END: {
+                     st->tv_sec  = dtime->dst.start.tv_sec;
+                     st->tv_usec = dtime->dst.start.tv_usec;
+                     lt->tv_sec  = dtime->src.end.tv_sec;
+                     lt->tv_usec = dtime->src.end.tv_usec;
+
+                     *stime = *st;
+                     *ltime = *lt;
+                     break;
+                  }
+
+                  case ARGUS_TIME_SRC_START | ARGUS_TIME_DST_START: {
+                     st->tv_sec  = dtime->src.start.tv_sec;
+                     st->tv_usec = dtime->src.start.tv_usec;
+                     lt->tv_sec  = dtime->dst.start.tv_sec;
+                     lt->tv_usec = dtime->dst.start.tv_usec;
+                     *stime = *RaMinTime(st, lt);
+                     *ltime = *RaMaxTime(st, lt);
+                     break;
+                  }
+
+                  default:
+                     break;
+               }
+
+            } else {
+               st->tv_sec  = dtime->src.start.tv_sec;
+               st->tv_usec = dtime->src.start.tv_usec;
+               lt->tv_sec  = dtime->src.end.tv_sec;
+               lt->tv_usec = dtime->src.end.tv_usec;
+               stime = st;
+               ltime = lt;
+            }
+
+            if ((cuTime > 0) && (cuTime < suTime)) {
+               stime->tv_sec  = cuTime / 1000000;
+               stime->tv_usec = cuTime % 1000000;
+            }
+
+            if (stime && ltime) {
+               sec  = ltime->tv_sec  - stime->tv_sec;
+               usec = ltime->tv_usec - stime->tv_usec;
+            }
+         }
+         break;
+      }
+   }
+   retn  = (sec * 1.0) + usec/1000000.0;
+   return (retn);
+}
+
 
 float
 RaGetFloatSrcDuration (struct ArgusRecordStruct *argus)
@@ -8102,6 +8383,7 @@ void ArgusPrintSrcDSByte (struct ArgusParserStruct *parser, char *, struct Argus
 void ArgusPrintDstDSByte (struct ArgusParserStruct *parser, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintWindow (struct ArgusParserStruct *parser, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintDuration (struct ArgusParserStruct *parser, char *, struct ArgusRecordStruct *, int);
+void ArgusPrintTotalDuration (struct ArgusParserStruct *parser, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintSrcDuration (struct ArgusParserStruct *parser, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintDstDuration (struct ArgusParserStruct *parser, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintMean (struct ArgusParserStruct *parser, char *, struct ArgusRecordStruct *, int);
@@ -8982,6 +9264,43 @@ ArgusPrintDuration (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
 
 #ifdef ARGUSDEBUG
    ArgusDebug (10, "ArgusPrintDuration (%p, %p, %p, %d)", parser, buf, argus, len);
+#endif
+}
+
+
+void
+ArgusPrintTotalDuration (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
+{
+   float fdur = RaGetFloatTotalDuration (argus);
+   char durbuf[128];
+   char *format = NULL;
+      
+   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
+      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
+
+   if ((format == NULL) || (strlen(format) == 0)) {
+      format = "%f";
+   }
+
+   bzero(durbuf, sizeof(durbuf));
+   sprintf (durbuf, "%0.*f", parser->pflag, fdur);
+
+   if (parser->ArgusPrintXml) {
+      sprintf (buf, " TotalDuration = \"%s\"", durbuf);
+   } else {
+      if (parser->RaFieldWidth != RA_FIXED_WIDTH) {
+         len = strlen(durbuf);
+      } else {
+         if (strlen(durbuf) > len) {
+            durbuf[len - 2] = '*';
+            durbuf[len - 1] = '\0';
+         }
+      }
+      sprintf (buf, "%*.*s ", len, len, durbuf);
+   }
+
+#ifdef ARGUSDEBUG
+   ArgusDebug (10, "ArgusPrintTotalDuration (%p, %p, %p, %d)", parser, buf, argus, len);
 #endif
 }
 
@@ -13919,8 +14238,6 @@ ArgusPrintDirection (struct ArgusParserStruct *parser, char *buf, struct ArgusRe
          struct ArgusMetricStruct *metric = (struct ArgusMetricStruct *)argus->dsrs[ARGUS_METRIC_INDEX];
          struct ArgusFlow *flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX];
          struct ArgusNetworkStruct *net = (struct ArgusNetworkStruct *)argus->dsrs[ARGUS_NETWORK_INDEX];
-         struct ArgusNetspatialStruct *local = (struct ArgusNetspatialStruct *) argus->dsrs[ARGUS_LOCAL_INDEX];
-
          int type, src_count = 0, dst_count = 0;
 
          if (metric == NULL) {
@@ -13931,81 +14248,9 @@ ArgusPrintDirection (struct ArgusParserStruct *parser, char *buf, struct ArgusRe
 
          } else {
             if (strcmp("%d", format) == 0)  {
-               int dFactor = 1;
-               int dValue  = 1;
-
-               if (local != NULL) {
-                  if (local->sloc >= local->dloc)
-                     dFactor = 1;
-                  if (local->sloc < local->dloc)
-                     dFactor = -1;
-               }
-
-               if (flow != NULL) {
-                  switch (flow->hdr.subtype & 0x3F) {
-                     case ARGUS_FLOW_CLASSIC5TUPLE: {
-                        switch (type = (flow->hdr.argus_dsrvl8.qual & 0x1F)) {
-                           case ARGUS_TYPE_IPV4:
-                              switch (flow->ip_flow.ip_p) {
-                                 case IPPROTO_TCP: {
-                                    if (net != NULL) {
-                                       struct ArgusTCPObject *tcp = (struct ArgusTCPObject *)&net->net_union.tcp;
-                                       if (!((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT))) {
-                                          dFactor = 0;
-                                       }
-                                       if ((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT)) {
-                                          if (flow->hdr.subtype & ARGUS_REVERSE) {
-                                             dFactor = -1;
-                                          } else {
-                                             dFactor =  1;
-                                          }
-                                       }
-                                    }
-                                 }
-                                 break;
-                              }
-                              break;  
-
-                           case ARGUS_TYPE_IPV6:
-                              switch (flow->ipv6_flow.ip_p) {
-                                 case IPPROTO_TCP: {
-                                    if (net != NULL) {
-                                       struct ArgusTCPObject *tcp = (struct ArgusTCPObject *)&net->net_union.tcp;
-                                       if (!((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT))) {
-                                          dFactor = 0;
-                                       } else {
-                                          if ((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT)) {
-                                             if (flow->hdr.subtype & ARGUS_REVERSE) {
-                                                dFactor = -1;
-                                             } else {
-                                                dFactor =  1;
-                                             }
-                                          }
-                                       }
-                                    }
-                                 }
-                                 break;
-                              }
-                              break;  
-                        } 
-                        break;
-                     }
-                  }
-               }
-/*            
-   2 is for both directions
-   3 payloads in both directions
-*/            
-               if (((dst_count = metric->dst.pkts) > 0) &&
-                   ((src_count = metric->src.pkts) > 0)) {
-                  dValue = 2;
-                  if ((ArgusFetchSrcAppByteCount(argus) > 0) &&
-                      (ArgusFetchDstAppByteCount(argus) > 0)) {
-                     dValue = 3;
-                  }
-               }
-
-               sprintf (buf, "%*d ", len, (dFactor * dValue));
+               double ndirValue = ArgusFetchNdir(argus);
+               int dValue = (int) ndirValue;
+               sprintf (buf, "%*d ", len, dValue);
                
             } else {
                char dirStr[16];
@@ -15391,22 +15636,70 @@ ArgusPrintInodeLongitude (struct ArgusParserStruct *parser, char *buf, struct Ar
 
 
 
+static int
+ArgusResolveEndpointLocality (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus, int side)
+{
+   struct ArgusNetspatialStruct *local = (struct ArgusNetspatialStruct *) argus->dsrs[ARGUS_LOCAL_INDEX];
+   struct ArgusFlow *flow = (struct ArgusFlow *) argus->dsrs[ARGUS_FLOW_INDEX];
+   struct ArgusLabelerStruct *labeler;
+   int src = (side == ARGUS_SRC_LOCAL);
+
+   /* Locality scores are unsigned on the wire, despite the signed struct fields. */
+   if (local != NULL && (local->hdr.argus_dsrvl8.qual & side))
+      return (unsigned char)(src ? local->sloc : local->dloc);
+
+   if (flow == NULL || parser == NULL || (labeler = parser->ArgusLocalLabeler) == NULL)
+      return -1;
+
+   switch (flow->hdr.subtype & 0x3F) {
+      case ARGUS_FLOW_CLASSIC5TUPLE:
+      case ARGUS_FLOW_LAYER_3_MATRIX:
+         switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
+            case ARGUS_TYPE_IPV4:
+               return RaFetchAddressLocality (parser, labeler,
+                  src ? &flow->ip_flow.ip_src : &flow->ip_flow.ip_dst,
+                  src ? flow->ip_flow.smask : flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
+            case ARGUS_TYPE_IPV6:
+               return RaFetchAddressLocality (parser, labeler,
+                  (unsigned int *)(src ? &flow->ipv6_flow.ip_src : &flow->ipv6_flow.ip_dst),
+                  0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
+         }
+         break;
+   }
+
+   return -1;
+}
+
+/* Pass both endpoint flags to resolve loc. A negative result means unknown. */
+int
+ArgusResolveLocality (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus, int sides)
+{
+   int sloc, dloc;
+
+   if (argus->hdr.type & ARGUS_MAR)
+      return -1;
+
+   if (sides == ARGUS_SRC_LOCAL || sides == ARGUS_DST_LOCAL)
+      return ArgusResolveEndpointLocality (parser, argus, sides);
+   if (sides != (ARGUS_SRC_LOCAL | ARGUS_DST_LOCAL))
+      return -1;
+
+   sloc = ArgusResolveEndpointLocality (parser, argus, ARGUS_SRC_LOCAL);
+   dloc = ArgusResolveEndpointLocality (parser, argus, ARGUS_DST_LOCAL);
+
+   return (sloc < 0 || dloc < 0) ? -1 : ((sloc < dloc) ? sloc : dloc);
+}
+
 void
 ArgusPrintLocal (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
 {
-   struct ArgusNetspatialStruct *local = (struct ArgusNetspatialStruct *) argus->dsrs[ARGUS_LOCAL_INDEX];
    char tmpbuf[128], *ptr = tmpbuf;
-   int locValue = -1;
+   int locValue = ArgusResolveLocality (parser, argus, ARGUS_SRC_LOCAL | ARGUS_DST_LOCAL);
 
-   if (argus->hdr.type & ARGUS_MAR) {
+   if (locValue < 0)
       sprintf (ptr, " ");
-   } else {
-      if (local != NULL) {
-         locValue = (local->sloc > local->dloc) ? local->sloc : local->dloc;
-         sprintf (ptr, "%d", locValue);
-      } else
-         sprintf (ptr, " ");
-   }
+   else
+      sprintf (ptr, "%d", locValue);
 
    if (parser->ArgusPrintXml) {
       sprintf (buf, " Local = \"%s\"", ptr);
@@ -15428,78 +15721,41 @@ ArgusPrintLocal (struct ArgusParserStruct *parser, char *buf, struct ArgusRecord
 }
 
 
-char *locString[] = {
+static const char *locString[] = {
    "",
    "wan",
    "man",
    "can",
    "lan",
-   "lan",
-   NULL
+   "lan"
 };
 
-
-void
-ArgusPrintSrcLocal (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
+static void
+ArgusFormatEndpointLocality (struct ArgusParserStruct *parser, char *buf, int locValue)
 {
-   struct ArgusNetspatialStruct *local = (struct ArgusNetspatialStruct *) argus->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusLabelerStruct *labeler;
-   char *format = NULL;
-   char tmpbuf[128], *ptr = tmpbuf;
-   int locValue = -1;
-
+   const char *format = NULL;
 
    if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
       format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
 
-   if ((format == NULL) || (strlen(format) == 0)) {
-      format = "%d";
-   }
+   if (locValue < 0)
+      sprintf (buf, " ");
+   else if (format == NULL || *format == '\0')
+      sprintf (buf, "%d", locValue);
+   else if (strcmp("%s", format))
+      sprintf (buf, format, locValue);
+   else if ((size_t)locValue < sizeof(locString) / sizeof(locString[0]))
+      sprintf (buf, "%s", locString[locValue]);
+   else
+      sprintf (buf, " ");
+}
 
-   if (argus->hdr.type & ARGUS_MAR) {
-      sprintf (ptr, " ");
-   } else {
-      sprintf (ptr, " ");
-      if (local != NULL) {
-         locValue = local->sloc;
-         if (strcmp("%s", format)) 
-            sprintf (ptr, format, locValue);
-         else
-            sprintf (ptr, format, locString[locValue]);
-      } else {
+void
+ArgusPrintSrcLocal (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
+{
+   char tmpbuf[128], *ptr = tmpbuf;
 
-         struct ArgusFlow *flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX];
-         if (flow != NULL) {
-            switch (flow->hdr.subtype & 0x3F) {
-               case ARGUS_FLOW_CLASSIC5TUPLE:
-               case ARGUS_FLOW_LAYER_3_MATRIX: {
-                  switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                     case ARGUS_TYPE_IPV4: {
-                        if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                           locValue = RaFetchAddressLocality (parser, labeler, &flow->ip_flow.ip_src, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                           if (strcmp("%s", format)) 
-                              sprintf (ptr, format, locValue);
-                           else
-                              sprintf (ptr, format, locString[locValue]);
-                        }
-                        break;
-                     }
-                     case ARGUS_TYPE_IPV6: {
-                        if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                           locValue = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_src, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-                           if (strcmp("%s", format)) 
-                              sprintf (ptr, format, locValue);
-                           else
-                              sprintf (ptr, format, locString[locValue]);
-                        }
-                        break;
-                     }
-                  }
-               }
-            }
-         }
-      }
-   }
+   ArgusFormatEndpointLocality (parser, ptr, ArgusResolveLocality (parser, argus, ARGUS_SRC_LOCAL));
 
    if (parser->ArgusPrintXml) {
       sprintf (buf, " SrcLocal = \"%s\"", ptr);
@@ -15525,65 +15781,9 @@ ArgusPrintSrcLocal (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
 void
 ArgusPrintDstLocal (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
 {
-   struct ArgusNetspatialStruct *local = (struct ArgusNetspatialStruct *) argus->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusLabelerStruct *labeler;
    char tmpbuf[128], *ptr = tmpbuf;
-   char *format = NULL;
-   int locValue = -1;
 
-   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
-      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
-
-   if ((format == NULL) || (strlen(format) == 0)) {
-      format = "%d";
-   }
-
-   if (argus->hdr.type & ARGUS_MAR) {
-      sprintf (ptr, " ");
-   } else {
-      sprintf (ptr, " ");
-      if (local != NULL) {
-         locValue = local->dloc;
-         if (strcmp("%s", format))
-            sprintf (ptr, format, locValue);
-         else
-            sprintf (ptr, format, locString[locValue]);
-
-      } else {
-
-         struct ArgusFlow *flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX];
-         if (flow != NULL) {
-            switch (flow->hdr.subtype & 0x3F) {
-               case ARGUS_FLOW_CLASSIC5TUPLE:
-               case ARGUS_FLOW_LAYER_3_MATRIX: {
-                  switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                     case ARGUS_TYPE_IPV4: {
-                        if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                           locValue = RaFetchAddressLocality (parser, labeler, &flow->ip_flow.ip_dst, flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                           if (strcmp("%s", format))
-                              sprintf (ptr, format, locValue);
-                           else
-                              sprintf (ptr, format, locString[locValue]);
-                           break;
-                        }
-                     }
-                     case ARGUS_TYPE_IPV6: {
-                        if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                           locValue = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_dst, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-                           if (strcmp("%s", format))
-                              sprintf (ptr, format, locValue);
-                           else
-                              sprintf (ptr, format, locString[locValue]);
-                           break;
-                        }
-                        break;
-                     }
-                  }
-               }
-            }
-         }
-      }
-   }
+   ArgusFormatEndpointLocality (parser, ptr, ArgusResolveLocality (parser, argus, ARGUS_DST_LOCAL));
 
    if (parser->ArgusPrintXml) {
       sprintf (buf, " DstLocal = \"%s\"", ptr);
@@ -21451,6 +21651,21 @@ ArgusPrintLastDateLabel (struct ArgusParserStruct *parser, char *buf, int len)
 }
 
 void
+ArgusPrintCreateDateLabel (struct ArgusParserStruct *parser, char *buf, int len)
+{
+   char *format = NULL;
+
+   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
+      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
+
+   if (strcmp("%d", format) != 0) {
+      if ((parser->ArgusFractionalDate) || (strstr("%f", format) != NULL))
+         len += parser->pflag;
+   }
+   sprintf (buf, "%*.*s ", len, len, "CreateTime");
+}
+
+void
 ArgusPrintSrcStartDateLabel (struct ArgusParserStruct *parser, char *buf, int len)
 {
    if (parser->ArgusFractionalDate)
@@ -22939,6 +23154,12 @@ void
 ArgusPrintDurationLabel (struct ArgusParserStruct *parser, char *buf, int len)
 {
    sprintf (buf, "%*.*s ", len, len, "Dur");
+}
+
+void
+ArgusPrintTotalDurationLabel (struct ArgusParserStruct *parser, char *buf, int len)
+{
+   sprintf (buf, "%*.*s ", len, len, "TotDur");
 }
 
 void
@@ -27401,18 +27622,28 @@ static char ArgusStatusBuf[32];
 char *
 ArgusGetManStatus (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
+   char *format = NULL; 
+
+   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
+      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
+
    bzero (ArgusStatusBuf, 32);
 
-   switch (argus->hdr.cause & 0xF0) {
-      case ARGUS_START:         sprintf (ArgusStatusBuf, "STA"); break;
-      case ARGUS_STATUS:        sprintf (ArgusStatusBuf, "CON"); break;
-      case ARGUS_STOP:          sprintf (ArgusStatusBuf, "STP"); break;
-      case ARGUS_SHUTDOWN:      sprintf (ArgusStatusBuf, "SHT"); break;
-      case ARGUS_ERROR: {
-         switch (argus->hdr.cause & 0x0F) {
-            case ARGUS_ACCESSDENIED:  sprintf (ArgusStatusBuf, "ADN"); break;
-            case ARGUS_MAXLISTENEXCD: sprintf (ArgusStatusBuf, "MAX"); break;
-            default:                  sprintf (ArgusStatusBuf, "ERR"); break;
+   if (strcmp("%s", format) != 0) {
+      sprintf (ArgusStatusBuf, format, (argus->hdr.cause >> 4));
+   } else {
+
+      switch (argus->hdr.cause & 0xF0) {
+         case ARGUS_START:         sprintf (ArgusStatusBuf, "STA"); break;
+         case ARGUS_STATUS:        sprintf (ArgusStatusBuf, "CON"); break;
+         case ARGUS_STOP:          sprintf (ArgusStatusBuf, "STP"); break;
+         case ARGUS_SHUTDOWN:      sprintf (ArgusStatusBuf, "SHT"); break;
+         case ARGUS_ERROR: {
+            switch (argus->hdr.cause & 0x0F) {
+               case ARGUS_ACCESSDENIED:  sprintf (ArgusStatusBuf, "ADN"); break;
+               case ARGUS_MAXLISTENEXCD: sprintf (ArgusStatusBuf, "MAX"); break;
+               default:                  sprintf (ArgusStatusBuf, "ERR"); break;
+            }
          }
       }
    }
@@ -27428,6 +27659,10 @@ ArgusGetTCPStatus (struct ArgusParserStruct *parser, struct ArgusRecordStruct *a
    struct ArgusNetworkStruct *net;
    unsigned int status = 0;
    unsigned char sflags = 0, dflags = 0;
+   char *format = NULL; 
+
+   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
+      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
 
    if ((net = (struct ArgusNetworkStruct *)argus->dsrs[ARGUS_NETWORK_INDEX]) != NULL) {
       switch (net->hdr.subtype) {
@@ -27443,79 +27678,94 @@ ArgusGetTCPStatus (struct ArgusParserStruct *parser, struct ArgusRecordStruct *a
       }
    }
    
-   *ArgusStatusBuf = '\0';
-
-   if (parser->zflag || parser->Zflag) {
-      if (parser->zflag) {
-         if (status & ARGUS_SAW_SYN)         strncat (ArgusStatusBuf, "s", (32 - strlen(ArgusStatusBuf) - 1));
-         if (status & ARGUS_SAW_SYN_SENT)    strncat (ArgusStatusBuf, "S", (32 - strlen(ArgusStatusBuf) - 1));
-         if (status & ARGUS_CON_ESTABLISHED) strncat (ArgusStatusBuf, "E", (32 - strlen(ArgusStatusBuf) - 1));
-         if (status & ARGUS_FIN)             strncat (ArgusStatusBuf, "f", (32 - strlen(ArgusStatusBuf) - 1));
-         if (status & ARGUS_FIN_ACK)         strncat (ArgusStatusBuf, "F", (32 - strlen(ArgusStatusBuf) - 1));
-         if (status & ARGUS_NORMAL_CLOSE)    strncat (ArgusStatusBuf, "C", (32 - strlen(ArgusStatusBuf) - 1));
-         if (status & ARGUS_RESET)           strncat (ArgusStatusBuf, "R", (32 - strlen(ArgusStatusBuf) - 1));
-
-      } else {
-         if (parser->Zflag) {
-            char SrcTCPFlagsStr[16], DstTCPFlagsStr[16], tmp[16];
-            int i, index;
-
-            bzero(SrcTCPFlagsStr, sizeof(SrcTCPFlagsStr));
-            bzero(DstTCPFlagsStr, sizeof(DstTCPFlagsStr));
-            bzero(tmp, sizeof(tmp));
-
-            for (i = 0, index = 1; i < 8; i++) {
-               if (sflags & index) {
-                  strncat (SrcTCPFlagsStr, ArgusTCPFlags[i], (16 - strlen(SrcTCPFlagsStr) - 1));
-               }
-               if (dflags & index) {
-                  strncat (DstTCPFlagsStr, ArgusTCPFlags[i], (16 - strlen(DstTCPFlagsStr) - 1));
-               }
-               index <<= 1;
-            }
-
-            if ((metric = (void *)argus->dsrs[ARGUS_METRIC_INDEX]) != NULL) {
-               if ((strlen(SrcTCPFlagsStr) && (metric->src.pkts == 0)) ||
-                   (strlen(DstTCPFlagsStr) && (metric->dst.pkts == 0))) {
-                  bcopy(SrcTCPFlagsStr, tmp, sizeof(tmp));
-                  bcopy(DstTCPFlagsStr, SrcTCPFlagsStr, sizeof(tmp));
-                  bcopy(tmp, DstTCPFlagsStr, sizeof(tmp));
-               }
-            }
-
-            switch (parser->Zflag) {
-               case 'b':
-                  sprintf (ArgusStatusBuf, "%s_%s", SrcTCPFlagsStr, DstTCPFlagsStr);
-                  break;
-               case 's':
-                  sprintf (ArgusStatusBuf, "%s", SrcTCPFlagsStr);
-                  break;
-               case 'd':
-                  sprintf (ArgusStatusBuf, "%s", DstTCPFlagsStr);
-                  break;
-            }
-         }
-      }
-
-   } else {
+   if (strcmp("%s", format) != 0) {
+      bzero(ArgusStatusBuf, sizeof(ArgusStatusBuf));
       if (status) {
-         if (status & ARGUS_RESET)             sprintf (ArgusStatusBuf, "RST"); else
-         if (status & ARGUS_FIN)               sprintf (ArgusStatusBuf, "FIN"); else
-         if (status & ARGUS_FIN_ACK)           sprintf (ArgusStatusBuf, "FIN"); else
-         if (status & ARGUS_NORMAL_CLOSE)      sprintf (ArgusStatusBuf, "CLO"); else
-         if (argus->hdr.cause & ARGUS_TIMEOUT) sprintf (ArgusStatusBuf, "TIM"); else
-         if (status & ARGUS_CON_ESTABLISHED)   sprintf (ArgusStatusBuf, "CON"); else
-         if (status & ARGUS_SAW_SYN_SENT)      sprintf (ArgusStatusBuf, "ACC"); else
-         if (status & ARGUS_SAW_SYN)           sprintf (ArgusStatusBuf, "REQ"); else
-                                               sprintf (ArgusStatusBuf, "CON");
+         sprintf (ArgusStatusBuf, format, status);
       } else {
          if ((metric = (void *)argus->dsrs[ARGUS_METRIC_INDEX]) != NULL) {
             if (metric->src.pkts && metric->dst.pkts)
-               sprintf (ArgusStatusBuf, "CON");
+               sprintf (ArgusStatusBuf, "3");
             else
-               sprintf (ArgusStatusBuf, "INT");
+               sprintf (ArgusStatusBuf, "1");
          } else
-            sprintf (ArgusStatusBuf, "INT");
+            sprintf (ArgusStatusBuf, "1");
+      }
+
+   } else {
+      *ArgusStatusBuf = '\0';
+      if (parser->zflag || parser->Zflag) {
+         if (parser->zflag) {
+            if (status & ARGUS_SAW_SYN)         strncat (ArgusStatusBuf, "s", (32 - strlen(ArgusStatusBuf) - 1));
+            if (status & ARGUS_SAW_SYN_SENT)    strncat (ArgusStatusBuf, "S", (32 - strlen(ArgusStatusBuf) - 1));
+            if (status & ARGUS_CON_ESTABLISHED) strncat (ArgusStatusBuf, "E", (32 - strlen(ArgusStatusBuf) - 1));
+            if (status & ARGUS_FIN)             strncat (ArgusStatusBuf, "f", (32 - strlen(ArgusStatusBuf) - 1));
+            if (status & ARGUS_FIN_ACK)         strncat (ArgusStatusBuf, "F", (32 - strlen(ArgusStatusBuf) - 1));
+            if (status & ARGUS_NORMAL_CLOSE)    strncat (ArgusStatusBuf, "C", (32 - strlen(ArgusStatusBuf) - 1));
+            if (status & ARGUS_RESET)           strncat (ArgusStatusBuf, "R", (32 - strlen(ArgusStatusBuf) - 1));
+
+         } else {
+            if (parser->Zflag) {
+               char SrcTCPFlagsStr[16], DstTCPFlagsStr[16], tmp[16];
+               int i, index;
+
+               bzero(SrcTCPFlagsStr, sizeof(SrcTCPFlagsStr));
+               bzero(DstTCPFlagsStr, sizeof(DstTCPFlagsStr));
+               bzero(tmp, sizeof(tmp));
+
+               for (i = 0, index = 1; i < 8; i++) {
+                  if (sflags & index) {
+                     strncat (SrcTCPFlagsStr, ArgusTCPFlags[i], (16 - strlen(SrcTCPFlagsStr) - 1));
+                  }
+                  if (dflags & index) {
+                     strncat (DstTCPFlagsStr, ArgusTCPFlags[i], (16 - strlen(DstTCPFlagsStr) - 1));
+                  }
+                  index <<= 1;
+               }
+
+               if ((metric = (void *)argus->dsrs[ARGUS_METRIC_INDEX]) != NULL) {
+                  if ((strlen(SrcTCPFlagsStr) && (metric->src.pkts == 0)) ||
+                      (strlen(DstTCPFlagsStr) && (metric->dst.pkts == 0))) {
+                     bcopy(SrcTCPFlagsStr, tmp, sizeof(tmp));
+                     bcopy(DstTCPFlagsStr, SrcTCPFlagsStr, sizeof(tmp));
+                     bcopy(tmp, DstTCPFlagsStr, sizeof(tmp));
+                  }
+               }
+
+               switch (parser->Zflag) {
+                  case 'b':
+                     sprintf (ArgusStatusBuf, "%s_%s", SrcTCPFlagsStr, DstTCPFlagsStr);
+                     break;
+                  case 's':
+                     sprintf (ArgusStatusBuf, "%s", SrcTCPFlagsStr);
+                     break;
+                  case 'd':
+                     sprintf (ArgusStatusBuf, "%s", DstTCPFlagsStr);
+                     break;
+               }
+            }
+         }
+
+      } else {
+         if (status) {
+            if (status & ARGUS_RESET)             sprintf (ArgusStatusBuf, "RST"); else
+            if (status & ARGUS_FIN)               sprintf (ArgusStatusBuf, "FIN"); else
+            if (status & ARGUS_FIN_ACK)           sprintf (ArgusStatusBuf, "FIN"); else
+            if (status & ARGUS_NORMAL_CLOSE)      sprintf (ArgusStatusBuf, "CLO"); else
+            if (argus->hdr.cause & ARGUS_TIMEOUT) sprintf (ArgusStatusBuf, "TIM"); else
+            if (status & ARGUS_CON_ESTABLISHED)   sprintf (ArgusStatusBuf, "CON"); else
+            if (status & ARGUS_SAW_SYN_SENT)      sprintf (ArgusStatusBuf, "ACC"); else
+            if (status & ARGUS_SAW_SYN)           sprintf (ArgusStatusBuf, "REQ"); else
+                                                  sprintf (ArgusStatusBuf, "CON");
+         } else {
+            if ((metric = (void *)argus->dsrs[ARGUS_METRIC_INDEX]) != NULL) {
+               if (metric->src.pkts && metric->dst.pkts)
+                  sprintf (ArgusStatusBuf, "CON");
+               else
+                  sprintf (ArgusStatusBuf, "INT");
+            } else
+               sprintf (ArgusStatusBuf, "INT");
+         }
       }
    }
    return (ArgusStatusBuf);
@@ -27532,113 +27782,122 @@ ArgusGetICMPv6Status (struct ArgusParserStruct *parser, struct ArgusRecordStruct
 {
    struct ArgusFlow *flow;
    char *retn = "UNK";
+   char *format = NULL; 
+
+   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
+      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
 
    if ((flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX]) != NULL) {
       struct ArgusICMPv6Flow *icmp = (void *) &flow->icmpv6_flow;
+      int icmpstatus = 0;
 
-      if (icmp->type < ICMP6_INFOMSG_MASK) {
-         switch (icmp->type) {
-            case ICMP6_DST_UNREACH:
-
-               switch (icmp->code) {
-                  case ICMP6_DST_UNREACH_NOROUTE:
-                     retn = "URNR";
-                     break;
-                  case ICMP6_DST_UNREACH_ADMIN:
-                     retn = "URAD";
-                     break;
-                  case ICMP6_DST_UNREACH_BEYONDSCOPE:
-                     retn = "URBS";
-                     break;
-                  case ICMP6_DST_UNREACH_ADDR:
-                     retn = "URAR";
-                     break;
-                  case ICMP6_DST_UNREACH_NOPORT:
-                     retn = "URP";
-                     break;
-                  case ICMP6_DST_UNREACH_SRC_FAIL:
-                     retn = "URSF";
-                     break;
-                  case ICMP6_DST_UNREACH_REJECT_ROUTE:
-                     retn = "URRR";
-                     break;
-                  case ICMP6_DST_UNREACH_ERROR_SRC_ROUTE:
-                     retn = "URES";
-                     break;
-               }
-               break;
-            case ICMP6_PACKET_TOO_BIG:
-               retn = "PTB";
-               break;
-            case ICMP6_TIME_EXCEEDED:
-               switch (icmp->code) {
-                  case ICMP6_TIME_EXCEED_TRANSIT:
-                     retn = "TXT";
-                     break;
-                  case ICMP6_TIME_EXCEED_REASSEMBLY:
-                     retn = "TXR";
-                     break;
-               }
-               break;
-            case ICMP6_PARAM_PROB:
-               switch (icmp->code) {
-                  case ICMP6_PARAMPROB_HEADER:
-                     retn = "PPH";
-                     break;
-                  case ICMP6_PARAMPROB_NEXTHEADER:
-                     retn = "PPNH";
-                     break;
-                  case ICMP6_PARAMPROB_OPTION:
-                     retn = "PPO";
-                     break;
-               }
-               break;
-         }
-
+      if (strcmp("%s", format) != 0) {
+         icmpstatus = (icmp->type << 8) + icmp->code;
+         sprintf (ArgusStatusBuf, format, icmpstatus);
       } else {
-         switch (icmp->type) {
-            case ICMP6_ECHO_REQUEST:
-               retn = icmptypestr[8];
-               break;
-            case ICMP6_ECHO_REPLY:
-               retn = icmptypestr[0];
-               break;
-            case ICMP6_MEMBERSHIP_QUERY:
-               retn = icmptypestr[35];
-               break;
-            case ICMP6_MEMBERSHIP_REPORT:
-               retn = icmptypestr[32];
-               break;
-            case ICMP6_MEMBERSHIP_REPORT_V2:
-               retn = icmptypestr[32];
-               break;
-            case ND_ROUTER_SOLICIT:
-               retn = icmptypestr[41];
-               break;
-            case ND_ROUTER_ADVERT:
-               retn = icmptypestr[42];
-               break;
-            case ND_NEIGHBOR_SOLICIT:
-               retn = icmptypestr[43];
-               break;
-            case ND_NEIGHBOR_ADVERT:
-               retn = icmptypestr[44];
-               break;
-            case ND_REDIRECT:
-               retn = icmptypestr[5];
-               break;
+         if (icmp->type < ICMP6_INFOMSG_MASK) {
+            switch (icmp->type) {
+               case ICMP6_DST_UNREACH:
+                  switch (icmp->code) {
+                     case ICMP6_DST_UNREACH_NOROUTE:
+                        retn = "URNR";
+                        break;
+                     case ICMP6_DST_UNREACH_ADMIN:
+                        retn = "URAD";
+                        break;
+                     case ICMP6_DST_UNREACH_BEYONDSCOPE:
+                        retn = "URBS";
+                        break;
+                     case ICMP6_DST_UNREACH_ADDR:
+                        retn = "URAR";
+                        break;
+                     case ICMP6_DST_UNREACH_NOPORT:
+                        retn = "URP";
+                        break;
+                     case ICMP6_DST_UNREACH_SRC_FAIL:
+                        retn = "URSF";
+                        break;
+                     case ICMP6_DST_UNREACH_REJECT_ROUTE:
+                        retn = "URRR";
+                        break;
+                     case ICMP6_DST_UNREACH_ERROR_SRC_ROUTE:
+                        retn = "URES";
+                        break;
+                  }
+                  break;
+               case ICMP6_PACKET_TOO_BIG:
+                  retn = "PTB";
+                  break;
+               case ICMP6_TIME_EXCEEDED:
+                  switch (icmp->code) {
+                     case ICMP6_TIME_EXCEED_TRANSIT:
+                        retn = "TXT";
+                        break;
+                     case ICMP6_TIME_EXCEED_REASSEMBLY:
+                        retn = "TXR";
+                        break;
+                  }
+                  break;
+               case ICMP6_PARAM_PROB:
+                  switch (icmp->code) {
+                     case ICMP6_PARAMPROB_HEADER:
+                        retn = "PPH";
+                        break;
+                     case ICMP6_PARAMPROB_NEXTHEADER:
+                        retn = "PPNH";
+                        break;
+                     case ICMP6_PARAMPROB_OPTION:
+                        retn = "PPO";
+                        break;
+                  }
+                  break;
+            }
 
-            case ICMP6_MEMBERSHIP_REDUCTION:
-            case ICMP6_HOME_AGENT_ADDR_REQUEST:
-            case ICMP6_HOME_AGENT_ADDR_REPLY:
-            case ICMP6_MOBILE_PREFIX_SOL:
-            case ICMP6_MOBILE_PREFIX_ADV:
-            case ICMP6_CERT_PATH_SOL:
-            case ICMP6_CERT_PATH_ADV:
-            case ICMP6_EXPER_MOBILITY:
-            case ICMP6_MULTICAST_ROUTER_ADV:
-            case ICMP6_MULTICAST_ROUTER_SOL:
-               break;
+         } else {
+            switch (icmp->type) {
+               case ICMP6_ECHO_REQUEST:
+                  retn = icmptypestr[8];
+                  break;
+               case ICMP6_ECHO_REPLY:
+                  retn = icmptypestr[0];
+                  break;
+               case ICMP6_MEMBERSHIP_QUERY:
+                  retn = icmptypestr[35];
+                  break;
+               case ICMP6_MEMBERSHIP_REPORT:
+                  retn = icmptypestr[32];
+                  break;
+               case ICMP6_MEMBERSHIP_REPORT_V2:
+                  retn = icmptypestr[32];
+                  break;
+               case ND_ROUTER_SOLICIT:
+                  retn = icmptypestr[41];
+                  break;
+               case ND_ROUTER_ADVERT:
+                  retn = icmptypestr[42];
+                  break;
+               case ND_NEIGHBOR_SOLICIT:
+                  retn = icmptypestr[43];
+                  break;
+               case ND_NEIGHBOR_ADVERT:
+                  retn = icmptypestr[44];
+                  break;
+               case ND_REDIRECT:
+                  retn = icmptypestr[5];
+                  break;
+
+               case ICMP6_MEMBERSHIP_REDUCTION:
+               case ICMP6_HOME_AGENT_ADDR_REQUEST:
+               case ICMP6_HOME_AGENT_ADDR_REPLY:
+               case ICMP6_MOBILE_PREFIX_SOL:
+               case ICMP6_MOBILE_PREFIX_ADV:
+               case ICMP6_CERT_PATH_SOL:
+               case ICMP6_CERT_PATH_ADV:
+               case ICMP6_EXPER_MOBILITY:
+               case ICMP6_MULTICAST_ROUTER_ADV:
+               case ICMP6_MULTICAST_ROUTER_SOL:
+                  break;
+            }
          }
       }
    }
@@ -27652,6 +27911,11 @@ ArgusGetICMPStatus (struct ArgusParserStruct *parser, struct ArgusRecordStruct *
    struct ArgusFlow *flow;
    char ArgusResponseString[256];
    char icmptype[32];
+   int icmpstatus = 0;
+   char *format = NULL; 
+
+   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
+      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
 
    bzero (ArgusResponseString, 256);
    bzero (icmptype, 32);
@@ -27677,6 +27941,7 @@ ArgusGetICMPStatus (struct ArgusParserStruct *parser, struct ArgusRecordStruct *
          ra_icmp_code = icmpFlow->code;
       }
 
+      icmpstatus = (ra_icmp_type << 8) + ra_icmp_code;
       ra_icmp_data = icmpFlow->id;
       
       if (ra_icmp_type < (unsigned char) (ICMP_MAXTYPE + 1)) {
@@ -27889,7 +28154,11 @@ ArgusGetICMPStatus (struct ArgusParserStruct *parser, struct ArgusRecordStruct *
       }
    }
 
-   strncpy (ArgusStatusBuf, icmptype, 32);
+   if (strcmp("%s", format) != 0) {
+      sprintf (ArgusStatusBuf, format, icmpstatus);
+   } else {
+      strncpy (ArgusStatusBuf, icmptype, 32);
+   }
    return (ArgusStatusBuf);
 }
 
@@ -27898,8 +28167,21 @@ char *
 ArgusGetIPStatus (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
    struct ArgusMetricStruct *metric;
+   char *format = NULL; 
 
-   if ((metric = (struct ArgusMetricStruct *)argus->dsrs[ARGUS_METRIC_INDEX]) != NULL) {
+   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
+      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
+
+   if (strcmp("%s", format) != 0) {
+      if ((metric = (void *)argus->dsrs[ARGUS_METRIC_INDEX]) != NULL) {
+         if (metric->src.pkts && metric->dst.pkts)
+            sprintf (ArgusStatusBuf, "3");
+         else
+            sprintf (ArgusStatusBuf, "1");
+      } else
+         sprintf (ArgusStatusBuf, "1");
+   } else
+   if ((metric = (void *)argus->dsrs[ARGUS_METRIC_INDEX]) != NULL) {
       if (metric->src.pkts && metric->dst.pkts)
          sprintf (ArgusStatusBuf, "CON");
       else {
@@ -28112,8 +28394,98 @@ strtof (char *str, char **ptr)
 #endif
 
 
+static void
+ArgusSwapLegacyMacPrp(struct ArgusMacStruct *mac, unsigned int bytes)
+{
+   int i;
+   /* Host/network swaps are symmetric. */
+   if (bytes == sizeof(struct ArgusMacPrpLegacyWire)) {
+      struct ArgusMacPrpLegacyWire *p = (void *)mac;
+      for (i = 0; i < 2; i++) {
+         p->dir[i].flags = ntohl(p->dir[i].flags);
+         p->dir[i].lan_a = ntohl(p->dir[i].lan_a);
+         p->dir[i].lan_b = ntohl(p->dir[i].lan_b);
+      }
+   } else if (bytes == sizeof(struct ArgusMacPrpLegacyWide)) {
+      struct ArgusMacPrpLegacyWide *p = (void *)mac;
+      for (i = 0; i < 2; i++) {
+         p->dir[i].flags = ntohl(p->dir[i].flags);
+         p->dir[i].lan_a = ntohll(p->dir[i].lan_a);
+         p->dir[i].lan_b = ntohll(p->dir[i].lan_b);
+      }
+   }
+}
+
+static void
+ArgusNtoHMacPrpDirection(struct ArgusMacPrpDirection *direction)
+{
+   direction->flags = ntohl(direction->flags);
+   direction->lan_a.packets = ntohll(direction->lan_a.packets);
+   direction->lan_b.packets = ntohll(direction->lan_b.packets);
+   direction->matched_pairs = ntohll(direction->matched_pairs);
+   direction->skew_sum_us = ntohll(direction->skew_sum_us);
+}
+
+
+static void
+ArgusNtoHMacPrpWireDirection(struct ArgusMacPrpWireDirection *direction)
+{
+   direction->flags = ntohl(direction->flags);
+   direction->lan_a.packets = ntohl(direction->lan_a.packets);
+   direction->lan_b.packets = ntohl(direction->lan_b.packets);
+   direction->matched_pairs = ntohl(direction->matched_pairs);
+   direction->skew_sum_us = ntohll(direction->skew_sum_us);
+}
+
+
+static void
+ArgusHtoNMacPrpDirection(struct ArgusMacPrpDirection *direction)
+{
+   direction->flags = htonl(direction->flags);
+   direction->lan_a.packets = htonll(direction->lan_a.packets);
+   direction->lan_b.packets = htonll(direction->lan_b.packets);
+   direction->matched_pairs = htonll(direction->matched_pairs);
+   direction->skew_sum_us = htonll(direction->skew_sum_us);
+}
+
+
+static void
+ArgusHtoNMacPrpWireDirection(struct ArgusMacPrpWireDirection *direction)
+{
+   direction->flags = htonl(direction->flags);
+   direction->lan_a.packets = htonl(direction->lan_a.packets);
+   direction->lan_b.packets = htonl(direction->lan_b.packets);
+   direction->matched_pairs = htonl(direction->matched_pairs);
+   direction->skew_sum_us = htonll(direction->skew_sum_us);
+}
+
+
+static void
+ArgusNtoHPrpSupervision(struct ArgusPrpSupervisionObject *prp)
+{
+   prp->flags = ntohl(prp->flags);
+   prp->version = ntohs(prp->version);
+   prp->sequence = ntohs(prp->sequence);
+}
+
+
+static void
+ArgusHtoNPrpSupervision(struct ArgusPrpSupervisionObject *prp)
+{
+   prp->flags = htonl(prp->flags);
+   prp->version = htons(prp->version);
+   prp->sequence = htons(prp->sequence);
+}
+
+
 void
 ArgusNtoH (struct ArgusRecord *argus)
+{
+   (void)ArgusNtoHChecked(argus);
+}
+
+static int
+ArgusNtoHChecked(struct ArgusRecord *argus)
 {
 #if defined(_LITTLE_ENDIAN)
    struct ArgusRecordHeader *hdr = &argus->hdr;
@@ -28187,16 +28559,21 @@ ArgusNtoH (struct ArgusRecord *argus)
             char *end = (char *)argus + (hdr->len * 4);
             int cnt;
             while ((char *) dsr < end) {
-               cnt = (((dsr->type & ARGUS_IMMEDIATE_DATA) ? (1 * 4) :
-                      ((dsr->subtype & ARGUS_LEN_16BITS)  ? ntohs(dsr->argus_dsrvl16.len) :
-                                                                  dsr->argus_dsrvl8.len))) * 4;
+               /* Immediate DSRs occupy one word and have no TLV payload
+                * or length field to byte-swap. */
+               if (dsr->type & ARGUS_IMMEDIATE_DATA) {
+                  dsr++;
+                  continue;
+               }
+               cnt = ((dsr->subtype & ARGUS_LEN_16BITS) ? ntohs(dsr->argus_dsrvl16.len) :
+                                                          dsr->argus_dsrvl8.len) * 4;
                if (cnt == 0)
-                  break;
+                  return 0;
 
                if (end < ((char *)dsr + cnt))
-                  break;
+                  return 0;
 
-               switch (dsr->type & 0x7F) {
+               switch (dsr->type) {
                   case ARGUS_FLOW_DSR: {
                      struct ArgusFlow *flow = (struct ArgusFlow *) dsr;
 
@@ -28330,11 +28707,15 @@ ArgusNtoH (struct ArgusRecord *argus)
 
                   case ARGUS_ENCAPS_DSR: {
                      struct ArgusEncapsStruct *encaps = (struct ArgusEncapsStruct *) dsr;
+                     if (cnt < 12 || (dsr->subtype & ARGUS_LEN_16BITS))
+                        return 0;
                      encaps->src = ntohl(encaps->src);
                      encaps->dst = ntohl(encaps->dst);
                      if (encaps->hdr.argus_dsrvl8.len > 3) {
                         encaps->slen = ntohs(encaps->slen);
                         encaps->dlen = ntohs(encaps->dlen);
+                        if (ArgusEncapsWords(encaps->slen, encaps->dlen) != cnt / 4)
+                           return 0; /* The next DSR boundary cannot be trusted. */
 		     }
                      break;
                   }
@@ -28541,10 +28922,15 @@ ArgusNtoH (struct ArgusRecord *argus)
                      break;
                   }
 
-                  case ARGUS_NETWORK_DSR: {
-                     struct ArgusNetworkStruct *net = (struct ArgusNetworkStruct *)dsr;
-                     switch (net->hdr.subtype) {
-                        case ARGUS_TCP_INIT: {
+                   case ARGUS_NETWORK_DSR: {
+                      struct ArgusNetworkStruct *net = (struct ArgusNetworkStruct *)dsr;
+                      switch (net->hdr.subtype) {
+                         case ARGUS_NETWORK_SUBTYPE_PRP:
+                            if (cnt == (ARGUS_PRP_SUPERVISION_DSR_LEN * 4))
+                               ArgusNtoHPrpSupervision(&net->net_union.prp);
+                            break;
+
+                         case ARGUS_TCP_INIT: {
                            if (net->hdr.argus_dsrvl8.qual == ARGUS_TCP_INIT_V2) {
                               struct ArgusTCPInitStatus *tcp = (void *)&net->net_union.tcpinit;
                               tcp->status       = ntohl(tcp->status);
@@ -28728,10 +29114,23 @@ ArgusNtoH (struct ArgusRecord *argus)
                   }
 
                   case ARGUS_MAC_DSR: {
-                     struct ArgusMacStruct *mac = (struct ArgusMacStruct *) dsr;
-                     switch (mac->hdr.subtype & 0x3F) {
-                     }
-                     break;
+                      struct ArgusMacStruct *mac = (struct ArgusMacStruct *) dsr;
+
+                      if (mac->hdr.subtype == ARGUS_MAC_DSR_V2) {
+                         if (cnt == (ARGUS_MAC_DSR_V2_WIRE_LEN * 4)) {
+                            struct ArgusMacV2WireStruct *wire = (struct ArgusMacV2WireStruct *)mac;
+
+                            ArgusNtoHMacPrpWireDirection(&wire->src_prp);
+                            ArgusNtoHMacPrpWireDirection(&wire->dst_prp);
+                         } else if (cnt == (ARGUS_MAC_DSR_V2_LEN * 4)) {
+                            struct ArgusMacV2Struct *macv2 = (struct ArgusMacV2Struct *)mac;
+
+                            ArgusNtoHMacPrpDirection(&macv2->src_prp);
+                            ArgusNtoHMacPrpDirection(&macv2->dst_prp);
+                         } else
+                            ArgusSwapLegacyMacPrp(mac, cnt);
+                      }
+                      break;
                   }
 
                   case ARGUS_VLAN_DSR: {
@@ -28806,6 +29205,13 @@ ArgusNtoH (struct ArgusRecord *argus)
                      break;
                   }
 
+                  case ARGUS_CONTEXT_DSR: {
+                     struct ArgusContextStruct *context = (struct ArgusContextStruct *) dsr;
+                     context->ctime.tv_sec  = ntohl(context->ctime.tv_sec);
+                     context->ctime.tv_usec = ntohl(context->ctime.tv_usec);
+                     break;
+                  }
+
                   case ARGUS_SCORE_DSR:
                      break;
 
@@ -28825,6 +29231,7 @@ ArgusNtoH (struct ArgusRecord *argus)
       }
    }
 #endif
+   return 1;
 }
 
 
@@ -28896,7 +29303,11 @@ ArgusHtoN (struct ArgusRecord *argus)
          if (argus->hdr.len > 1) {
             int cnt;
             while ((char *) dsr < ((char *) argus + (hdr->len * 4))) {
-               switch (dsr->type & 0x7F) {
+               if (dsr->type & ARGUS_IMMEDIATE_DATA) {
+                  dsr++;
+                  continue;
+               }
+               switch (dsr->type) {
                   case ARGUS_FLOW_DSR: {
                      struct ArgusFlow *flow = (struct ArgusFlow *) dsr;
 
@@ -29239,10 +29650,15 @@ ArgusHtoN (struct ArgusRecord *argus)
                      break;
                   }
 
-                  case ARGUS_NETWORK_DSR: {
-                     struct ArgusNetworkStruct *net = (struct ArgusNetworkStruct *)dsr;
-                     switch (net->hdr.subtype) {
-                        case ARGUS_TCP_INIT: {
+                   case ARGUS_NETWORK_DSR: {
+                      struct ArgusNetworkStruct *net = (struct ArgusNetworkStruct *)dsr;
+                      switch (net->hdr.subtype) {
+                         case ARGUS_NETWORK_SUBTYPE_PRP:
+                            if (net->hdr.argus_dsrvl8.len == ARGUS_PRP_SUPERVISION_DSR_LEN)
+                               ArgusHtoNPrpSupervision(&net->net_union.prp);
+                            break;
+
+                         case ARGUS_TCP_INIT: {
                            if (net->hdr.argus_dsrvl8.qual == ARGUS_TCP_INIT_V2) {
                               struct ArgusTCPInitStatus *tcp = (void *)&net->net_union.tcpinit;
                               tcp->status       = htonl(tcp->status);
@@ -29427,10 +29843,23 @@ ArgusHtoN (struct ArgusRecord *argus)
                   }
 
                   case ARGUS_MAC_DSR: {
-                     struct ArgusMacStruct *mac = (struct ArgusMacStruct *) dsr;
-                     switch (mac->hdr.subtype & 0x3F) {
-                     }
-                     break;
+                      struct ArgusMacStruct *mac = (struct ArgusMacStruct *) dsr;
+
+                      if (mac->hdr.subtype == ARGUS_MAC_DSR_V2) {
+                         if (mac->hdr.argus_dsrvl8.len == ARGUS_MAC_DSR_V2_WIRE_LEN) {
+                            struct ArgusMacV2WireStruct *wire = (struct ArgusMacV2WireStruct *)mac;
+
+                            ArgusHtoNMacPrpWireDirection(&wire->src_prp);
+                            ArgusHtoNMacPrpWireDirection(&wire->dst_prp);
+                         } else if (mac->hdr.argus_dsrvl8.len == ARGUS_MAC_DSR_V2_LEN) {
+                            struct ArgusMacV2Struct *macv2 = (struct ArgusMacV2Struct *)mac;
+
+                            ArgusHtoNMacPrpDirection(&macv2->src_prp);
+                            ArgusHtoNMacPrpDirection(&macv2->dst_prp);
+                         } else
+                            ArgusSwapLegacyMacPrp(mac, mac->hdr.argus_dsrvl8.len * 4);
+                      }
+                      break;
                   }
 
                   case ARGUS_VLAN_DSR: {
@@ -29505,6 +29934,13 @@ ArgusHtoN (struct ArgusRecord *argus)
                      break;
                   }
 
+                  case ARGUS_CONTEXT_DSR: {
+                     struct ArgusContextStruct *context = (struct ArgusContextStruct *) dsr;
+                     context->ctime.tv_sec  = htonl(context->ctime.tv_sec);
+                     context->ctime.tv_usec = htonl(context->ctime.tv_usec);
+                     break;
+                  }
+
                   case ARGUS_SCORE_DSR:
                      break;
 
@@ -29515,9 +29951,8 @@ ArgusHtoN (struct ArgusRecord *argus)
                   }
                }
 
-               if ((cnt = (((dsr->type & ARGUS_IMMEDIATE_DATA) ? (1 * 4) :
-                           ((dsr->subtype & ARGUS_LEN_16BITS)  ? dsr->argus_dsrvl16.len :
-                                                                 dsr->argus_dsrvl8.len))) * 4) > 0) {
+               if ((cnt = ((dsr->subtype & ARGUS_LEN_16BITS) ? dsr->argus_dsrvl16.len :
+                                                               dsr->argus_dsrvl8.len) * 4) > 0) {
                   if (dsr->subtype & ARGUS_LEN_16BITS)  
                      dsr->argus_dsrvl16.len = htons(dsr->argus_dsrvl16.len);
 
@@ -32421,14 +32856,15 @@ ArgusReadConnection (struct ArgusParserStruct *parser, struct ArgusInput *input,
                                     goto out;
                                  }
 
-                                 if (strncmp((char *)buf, "OK", 2)) {
-                                    if (!strncmp((char *)buf, "SY", 2))
-                                       ArgusLog (LOG_ALERT, "remote filter syntax error.");
-                                    else if (!strncmp((char *)buf, "TI", 2))
-                                       ArgusLog (LOG_ALERT, "remote filter compiler timed out.");
-                                    close(input->fd);
-                                    input->fd = -1;
-                                    goto out;
+                                  if (strncmp((char *)buf, "OK", 2)) {
+                                     if (!strncmp((char *)buf, "SY", 2))
+                                        ArgusLog (LOG_ALERT, "remote filter syntax error.");
+                                     else if (!strncmp((char *)buf, "TI", 2))
+                                        ArgusLog (LOG_ALERT, "remote filter compiler timed out.");
+                                     retn = ARGUS_READ_CONNECTION_FILTER_REJECTED;
+                                     close(input->fd);
+                                     input->fd = -1;
+                                     goto out;
                                  }
                               }
                            }

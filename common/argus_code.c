@@ -66,6 +66,7 @@
 
 #include <setjmp.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <syslog.h>
 
@@ -1094,6 +1095,42 @@ Argusgen_gre(unsigned int proto)
  
 
 static struct ablock *
+Argusgen_prp_mac(void)
+{
+   /* Canonicalization removes MAC v2 when no LAN packets were counted. */
+   return Argusgen_cmp(ARGUS_MAC_INDEX, offsetof(struct ArgusMacV2Struct, hdr.subtype),
+                       NFF_B, ARGUS_MAC_DSR_V2, Q_EQUAL, Q_DEFAULT);
+}
+
+static struct ablock *
+Argusgen_prp_supervision(void)
+{
+   struct ablock *subtype, *present;
+
+   subtype = Argusgen_cmp(ARGUS_NETWORK_INDEX, offsetof(struct ArgusNetworkStruct, hdr.subtype),
+                          NFF_B, ARGUS_NETWORK_SUBTYPE_PRP, Q_EQUAL, Q_DEFAULT);
+   present = Argusgen_mcmp(ARGUS_NETWORK_INDEX, offsetof(struct ArgusNetworkStruct, net_union.prp.flags),
+                           NFF_W, ARGUS_PRP_SUPERVISION_PRESENT, ARGUS_PRP_SUPERVISION_PRESENT,
+                           Q_EQUAL, Q_DEFAULT);
+   Argusgen_and(subtype, present);
+   return present;
+}
+
+static struct ablock *
+Argusgen_prp_lan(unsigned int flag)
+{
+   struct ablock *src, *dst;
+
+   src = Argusgen_mcmp(ARGUS_MAC_INDEX, offsetof(struct ArgusMacV2Struct, src_prp.flags),
+                       NFF_W, flag, flag, Q_EQUAL, Q_DEFAULT);
+   dst = Argusgen_mcmp(ARGUS_MAC_INDEX, offsetof(struct ArgusMacV2Struct, dst_prp.flags),
+                       NFF_W, flag, flag, Q_EQUAL, Q_DEFAULT);
+   Argusgen_or(src, dst);
+   Argusgen_and(Argusgen_prp_mac(), dst);
+   return dst;
+}
+
+static struct ablock *
 Argusgen_linktype(unsigned int proto)
 {
    struct ablock *b1 = NULL;
@@ -1772,6 +1809,19 @@ Argusgen_proto_abbrev(int proto)
 
       case Q_MPLS:
          b1 = Argusgen_mpls(Q_DEFAULT);
+         break;
+
+      case Q_PRP:
+         b1 = Argusgen_prp_supervision();
+         Argusgen_or(Argusgen_prp_mac(), b1);
+         break;
+
+      case Q_PRP_LAN_A:
+         b1 = Argusgen_prp_lan(ARGUS_MAC_PRP_LAN_A);
+         break;
+
+      case Q_PRP_LAN_B:
+         b1 = Argusgen_prp_lan(ARGUS_MAC_PRP_LAN_B);
          break;
 
       case Q_VLAN:
@@ -5295,6 +5345,10 @@ Argusgen_scode(char *name, struct qual q)
          break;
 
       case Q_PROTO:
+         if (proto == Q_DEFAULT && strcmp(name, "prp") == 0) {
+            b = Argusgen_prp_supervision();
+            break;
+         }
          real_proto = Arguslookup_proto(name, proto);
          if (real_proto >= 0)
             b = Argusgen_proto(real_proto, proto, dir);

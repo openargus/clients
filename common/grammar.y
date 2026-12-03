@@ -105,7 +105,7 @@ static struct qual qerr = { Q_UNDEF, Q_UNDEF, Q_UNDEF};
 %type	<i>	pqual dqual lqual aqual iqual ndaqual 
 %type	<f>	fqual
 %type	<a>	arth narth
-%type	<i>	oname pname sname tname pnum relop irelop
+%type	<i>	oname pname named_proto sname tname pnum relop irelop
 %type	<f>	fnum
 %type	<blk>	and or paren not nuf prog
 %type	<rblk>	other
@@ -124,6 +124,7 @@ static struct qual qerr = { Q_UNDEF, Q_UNDEF, Q_UNDEF};
 
 %token  ETHER MPLS VLAN VXLAN GRE GENEVE ANON VID VPRI MPLSID SPI
 %token  RTP RTCP ESP DECNET MOPRC MOPDL
+%token  PRP LAN_A LAN_B
 %token  TK_BROADCAST TK_MULTICAST FRAG FRAG_ONLY 
 %token  ABR PCR RATE LOAD LOSS PLOSS GAP MAXSEG CO 
 %token  INTER INTERACTIVE INTERIDLE JITTER JITTERACTIVE JITTERIDLE
@@ -266,10 +267,10 @@ thead:	  pqual dqual		{ QSET($$.q, $1, $2, Q_DEFAULT); }
 	;
 
 rterm:	  head id		{ $$ = $2; }
-	| head pname		{ $$.b = Argusgen_scode(argus_yytext, $$.q); }
+	| head named_proto	{ $$.b = Argusgen_scode(argus_yytext, $$.q); }
 	| thead tid		{ $$ = $2; }
 	| paren expr ')'	{ $$.b = $2.b; $$.q = $1.q; }
-	| pname			{ $$.b = Argusgen_proto_abbrev($1); $$.q = qerr; }
+	| named_proto		{ $$.b = Argusgen_proto_abbrev($1); $$.q = qerr; }
 	| sname			{ $$.b = Argusgen_proto_abbrev($1); $$.q = qerr; }
 	| tid			{ $$ = $1; }
 	| oid			{ $$ = $1; }
@@ -411,6 +412,13 @@ sname:	  START			{ $$ = Q_START; }
 	| MBR			{ $$ = Q_MBR; }
 	| LVG			{ $$ = Q_LVG; }
 	| COCODE		{ $$ = Q_COCODE; }
+	| LAN_A			{ $$ = Q_PRP_LAN_A; }
+	| LAN_B			{ $$ = Q_PRP_LAN_B; }
+	;
+
+/* PRP is a filter term and protocol name, but not an address or byte-offset qualifier. */
+named_proto: pname
+	| PRP			{ $$ = Q_PRP; }
 	;
 
 pname:	  LINK			{ $$ = Q_LINK; }

@@ -119,6 +119,46 @@ ArgusClampDoubleToInt(double val)
    return (int) val;
 }
 
+static void
+ArgusNormalizeJitterScale(struct ArgusJitterStruct *jitter)
+{
+   struct ArgusStatObject *stats[4] = {
+      &jitter->src.act, &jitter->src.idle,
+      &jitter->dst.act, &jitter->dst.idle
+   };
+   unsigned char scale;
+   double factor;
+   int i;
+
+   scale = jitter->hdr.argus_dsrvl8.qual & ARGUS_JITTER_SCALE_MASK;
+   switch (scale) {
+      case ARGUS_JITTER_SCALE_MICROSECONDS:
+         return;
+
+      case ARGUS_JITTER_SCALE_MILLISECONDS:
+         factor = 1000.0;
+         break;
+
+      case ARGUS_JITTER_SCALE_SECONDS:
+         factor = 1000000.0;
+         break;
+
+      default:
+         return;
+   }
+
+   for (i = 0; i < 4; i++) {
+      if (stats[i]->n > 0) {
+         stats[i]->minval  = (float)(stats[i]->minval * factor);
+         stats[i]->meanval = (float)(stats[i]->meanval * factor);
+         stats[i]->stdev   = (float)(stats[i]->stdev * factor);
+         stats[i]->maxval  = (float)(stats[i]->maxval * factor);
+      }
+   }
+
+   jitter->hdr.argus_dsrvl8.qual &= ~ARGUS_JITTER_SCALE_MASK;
+}
+
 #ifndef ETH_ALEN
 #define ETH_ALEN  6
 #endif
@@ -1686,6 +1726,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
       bzero ((char *)&retn->qhdr, sizeof(retn->qhdr));
 
       retn->status   = 0;
+      retn->relayValidatedLen = 0;
       retn->dsrindex = 0;
       retn->score    = 0;
       retn->input = input;
@@ -1756,9 +1797,30 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                   if (argusend < ((char *)dsr + cnt))
                      break;
 
-                  switch (type & 0x7F) {
+                  /* Stop at a broken ENCAPS boundary, retaining the valid
+                   * prefix. Skipping its advertised length can land inside
+                   * another field and manufacture an unrelated DSR. */
+                  if (type == ARGUS_ENCAPS_DSR) {
+                     struct ArgusEncapsStruct *enc = (struct ArgusEncapsStruct *)dsr;
+                     if ((subtype & ARGUS_LEN_16BITS) || cnt < 12 ||
+                         (cnt > 12 && ArgusEncapsWords(enc->slen, enc->dlen) != cnt / 4))
+                        break;
+                  }
+
+                  /* The decoders below expect TLVs. An immediate DSR has
+                   * only a header, even if its low type bits match a TLV. */
+                  switch (type) {
                      case ARGUS_FLOW_DSR: {
                         struct ArgusFlow *flow = (struct ArgusFlow *) dsr;
+
+                        /* Classify in sensor direction when forwarding the original
+                         * v5 flow. Only the decoder's scratch copy is modified. */
+                        if (parser && parser->ArgusRelayNativeV5 && !parser->ArgusPerformCorrection &&
+                            !parser->ArgusAdjustTime && !parser->ArgusStripFields && input &&
+                            ((input->type & ARGUS_DATA_TYPE) == ARGUS_DATA_SOURCE ||
+                             (input->type & ARGUS_DATA_TYPE) == ARGUS_DOMAIN_SOURCE) &&
+                            hdr->type == (ARGUS_FAR | ARGUS_VERSION_5))
+                           flow->hdr.subtype &= ~ARGUS_REVERSE;
 
                         bzero ((char *)&canon->flow, sizeof(canon->flow));
                         switch (subtype & 0x3F) {
@@ -2026,7 +2088,9 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     arp->op      = tarp->op;
                                     arp->arp_spa = tarp->arp_spa;
                                     arp->arp_tpa = tarp->arp_tpa;
-                                    bcopy ((char *)&arp->haddr, &arp->haddr, arp->hln);
+                                    if (arp->hln <= sizeof(arp->haddr) &&
+                                        cnt >= (char *)&tarp->haddr - (char *)dsr + arp->hln)
+                                       memcpy(&arp->haddr, &tarp->haddr, arp->hln);
                                     break;
                                  }
 
@@ -2089,6 +2153,8 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
 // header buffer, then the 4th int holds the sbuf and dbuf lengths. 
 // if these lengths are > 0, then allocate buffers and copy into sbuf, and dbuf ...
 
+                        /* Short ENCAPS records omit both lengths and buffers. */
+                        memset(cncaps, 0, sizeof(*cncaps));
                         memcpy((char *) cncaps, (char *) encaps, tlen * 4);
                         if (len > 3) {
                            unsigned char *cptr = (void *) &encaps->sbuf;
@@ -2096,7 +2162,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               int clen = encaps->slen;
                               cncaps->sbuf = ArgusCanonSrcEncapsBuffer;
                               memcpy(cncaps->sbuf, cptr, clen);
-                              cptr += clen;
+                              cptr += ((clen + 3) / 4) * 4;
 			   }
 			   if (encaps->dlen > 0) {
                               int clen = encaps->dlen;
@@ -2599,18 +2665,27 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
                               break;
                            }
-                           case ARGUS_RTCP_FLOW: {
-                              struct ArgusRTCPObject *rtcp = (void *) &net->net_union.rtcp;
-                              if (cnt == (sizeof(*rtcp) + 4))
-                                 bcopy((char *)net, (char *)&canon->net, cnt);
+                            case ARGUS_RTCP_FLOW: {
+                               struct ArgusRTCPObject *rtcp = (void *) &net->net_union.rtcp;
+                               if (cnt == (sizeof(*rtcp) + 4))
+                                  bcopy((char *)net, (char *)&canon->net, cnt);
                               else {
                                  retn->dsrs[ARGUS_NETWORK_INDEX] = NULL;
                                  retn->dsrindex &= ~(0x01 << ARGUS_NETWORK_INDEX);
-                              }
-                              break;
-                           }
+                               }
+                               break;
+                            }
 
-                           default:
+                            case ARGUS_NETWORK_SUBTYPE_PRP:
+                               if (cnt == (ARGUS_PRP_SUPERVISION_DSR_LEN * 4))
+                                  bcopy((char *)net, (char *)&canon->net, cnt);
+                               else {
+                                  retn->dsrs[ARGUS_NETWORK_INDEX] = NULL;
+                                  retn->dsrindex &= ~(0x01 << ARGUS_NETWORK_INDEX);
+                               }
+                               break;
+
+                            default:
                            case ARGUS_NETWORK_SUBTYPE_FRAG: {
                               bcopy((char *)net, (char *)&canon->net, cnt);
                               break;
@@ -2706,17 +2781,91 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         break;
                      }
 
-                     case ARGUS_MAC_DSR: {
-                        struct ArgusMacStruct *mac = (struct ArgusMacStruct *) dsr;
+                      case ARGUS_MAC_DSR: {
+                         struct ArgusMacStruct *mac = (struct ArgusMacStruct *) dsr;
+                         struct ArgusMacStruct *cmac = &canon->mac;
+                         int copylen;
 
-                        switch (mac->hdr.subtype & 0x3F) {
-                           default:
-                           case ARGUS_TYPE_ETHER: {
-                              bcopy((char *)mac, (char *)&canon->mac, cnt);
-                              break;
-                           }
+                         switch (mac->hdr.subtype & 0x3F) {
+                            default:
+                            case ARGUS_TYPE_ETHER: {
+                               if ((mac->hdr.subtype == ARGUS_MAC_DSR_V2) &&
+                                   (cnt == (int)sizeof(struct ArgusMacV2WireStruct))) {
+                                  struct ArgusMacV2WireStruct *wire = (struct ArgusMacV2WireStruct *)mac;
+                                  struct ArgusMacV2Struct *macv2 = &canon->macv2;
+
+                                  bzero((char *)macv2, sizeof(*macv2));
+                                  macv2->hdr = wire->hdr;
+                                  macv2->mac = wire->mac;
+                                  macv2->src_prp.flags = wire->src_prp.flags;
+                                  macv2->src_prp.lan_a.packets = wire->src_prp.lan_a.packets;
+                                  macv2->src_prp.lan_b.packets = wire->src_prp.lan_b.packets;
+                                  macv2->src_prp.matched_pairs = wire->src_prp.matched_pairs;
+                                  macv2->src_prp.skew_sum_us = wire->src_prp.skew_sum_us;
+                                  macv2->dst_prp.flags = wire->dst_prp.flags;
+                                  macv2->dst_prp.lan_a.packets = wire->dst_prp.lan_a.packets;
+                                  macv2->dst_prp.lan_b.packets = wire->dst_prp.lan_b.packets;
+                                  macv2->dst_prp.matched_pairs = wire->dst_prp.matched_pairs;
+                                  macv2->dst_prp.skew_sum_us = wire->dst_prp.skew_sum_us;
+                                  macv2->hdr.argus_dsrvl8.len = ARGUS_MAC_DSR_V2_LEN;
+                                   cmac = (struct ArgusMacStruct *)macv2;
+                               } else if (mac->hdr.subtype == ARGUS_MAC_DSR_V2 &&
+                                          (cnt == sizeof(struct ArgusMacPrpLegacyWire) ||
+                                           cnt == sizeof(struct ArgusMacPrpLegacyWide))) {
+                                  struct ArgusMacV2Struct *v = &canon->macv2;
+                                  int j;
+                                  bzero(v, sizeof(*v));
+                                  v->hdr = mac->hdr;
+                                  v->mac = mac->mac;
+                                  v->hdr.argus_dsrvl8.len = ARGUS_MAC_DSR_V2_LEN;
+                                  for (j = 0; j < 2; j++) {
+                                     struct ArgusMacPrpDirection *d = j ? &v->dst_prp : &v->src_prp;
+                                     if (cnt == sizeof(struct ArgusMacPrpLegacyWire)) {
+                                        const struct ArgusMacPrpLegacyWire *p = (void *)mac;
+                                        d->flags = p->dir[j].flags;
+                                        d->lan_a.packets = p->dir[j].lan_a;
+                                        d->lan_b.packets = p->dir[j].lan_b;
+                                     } else {
+                                        const struct ArgusMacPrpLegacyWide *p = (void *)mac;
+                                        d->flags = p->dir[j].flags;
+                                        d->lan_a.packets = p->dir[j].lan_a;
+                                        d->lan_b.packets = p->dir[j].lan_b;
+                                     }
+                                     d->matched_pairs = ARGUS_PRP_PAIRS_UNAVAILABLE;
+                                  }
+                                  cmac = (struct ArgusMacStruct *)v;
+                               } else if ((mac->hdr.subtype == ARGUS_MAC_DSR_V2) &&
+                                          (cnt == (int)sizeof(canon->macv2))) {
+                                  bzero((char *)&canon->macv2, sizeof(canon->macv2));
+                                  bcopy((char *)mac, (char *)&canon->macv2, sizeof(canon->macv2));
+                                  cmac = (struct ArgusMacStruct *)&canon->macv2;
+                               } else {
+                                  copylen = (cnt > (int)sizeof(canon->mac)) ? sizeof(canon->mac) : cnt;
+                                  bzero((char *)cmac, sizeof(canon->mac));
+                                  bcopy((char *)mac, (char *)cmac, copylen);
+                                  if (mac->hdr.subtype == ARGUS_MAC_DSR_V2) {
+                                     cmac->hdr.subtype = ARGUS_MAC_DSR_BASE;
+                                     cmac->hdr.argus_dsrvl8.qual &= ~(ARGUS_MAC_SRC_PRP | ARGUS_MAC_DST_PRP);
+                                     cmac->hdr.argus_dsrvl8.len = ARGUS_MAC_DSR_BASE_LEN;
+                                     retn->status |= ARGUS_RECORD_MODIFIED;
+                                  } else if (cnt > (int)sizeof(canon->mac)) {
+                                     cmac->hdr.argus_dsrvl8.len = copylen / 4;
+                                  }
+                               }
+                               break;
+                            }
+                         }
+                        /* All supported v2 layouts have now been decoded. A malformed
+                         * suffix alone doesn't justify retaining the PRP extension. */
+                        if (cmac->hdr.subtype == ARGUS_MAC_DSR_V2 &&
+                            !canon->macv2.src_prp.lan_a.packets && !canon->macv2.src_prp.lan_b.packets &&
+                            !canon->macv2.dst_prp.lan_a.packets && !canon->macv2.dst_prp.lan_b.packets) {
+                           cmac->hdr.subtype = ARGUS_MAC_DSR_BASE;
+                           cmac->hdr.argus_dsrvl8.len = ARGUS_MAC_DSR_BASE_LEN;
+                           cmac->hdr.argus_dsrvl8.qual &= ~(ARGUS_MAC_SRC_PRP | ARGUS_MAC_DST_PRP);
+                           retn->status |= ARGUS_RECORD_MODIFIED;
                         }
-                        retn->dsrs[ARGUS_MAC_INDEX] = (struct ArgusDSRHeader*) &canon->mac;
+                        retn->dsrs[ARGUS_MAC_INDEX] = (struct ArgusDSRHeader*)cmac;
                         retn->dsrindex |= (0x01 << ARGUS_MAC_INDEX);
                         break;
                      }
@@ -2981,11 +3130,12 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                  tjit++;
                                  break;
                            }
-                        } else
-                           bzero((char *)&jitter->dst.idle, sizeof(jitter->dst.idle));
+                         } else
+                            bzero((char *)&jitter->dst.idle, sizeof(jitter->dst.idle));
 
-                        canon->jitter.hdr.argus_dsrvl8.len = (sizeof(struct ArgusJitterStruct) + 3)/4;
-                        retn->dsrs[ARGUS_JITTER_INDEX] = (struct ArgusDSRHeader*) &canon->jitter;
+                         ArgusNormalizeJitterScale(jitter);
+                         canon->jitter.hdr.argus_dsrvl8.len = (sizeof(struct ArgusJitterStruct) + 3)/4;
+                         retn->dsrs[ARGUS_JITTER_INDEX] = (struct ArgusDSRHeader*) &canon->jitter;
                         retn->dsrindex |= (0x01 << ARGUS_JITTER_INDEX);
 #endif
                         break;
@@ -3033,6 +3183,14 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         break;
                      }
 
+                     case ARGUS_CONTEXT_DSR: {
+                        struct ArgusContextStruct *context = (struct ArgusContextStruct *) dsr;
+                        bcopy((char *)context, (char *)&canon->context, sizeof(*context));
+                        retn->dsrs[ARGUS_CONTEXT_INDEX] = (struct ArgusDSRHeader*) &canon->context;
+                        retn->dsrindex |= (0x01 << ARGUS_CONTEXT_INDEX);
+                        break;
+                     }
+
                      case ARGUS_SCORE_DSR: {
                         struct ArgusScoreStruct *score = (struct ArgusScoreStruct *) dsr;
                         bcopy((char *)score, (char *)&canon->score, sizeof(*score));
@@ -3059,7 +3217,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
 //                      bzero((char *)&canon->label, sizeof(*tlabel));
                         bzero((char *)label, llen + 1);
                         bcopy((char *)&tlabel->hdr, (char *)&canon->label.hdr, 4);
-                        bcopy((char *)&tlabel->l_un.label, label, llen);
+                        memcpy(label, dsr + 1, llen);
                         canon->label.l_un.label = ArgusCanonLabelBuffer;
                         bcopy(label, (char *)ArgusCanonLabelBuffer, llen);
                         ArgusCanonLabelBuffer[llen] = '\0';
@@ -3209,6 +3367,9 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                   break;
                }
             }
+
+            if (retn != NULL && (char *)dsr == argusend)
+               retn->relayValidatedLen = dsrlen;
 
             if (retn != NULL && parser->ArgusStripFields) {
                int x;
@@ -3922,6 +4083,7 @@ ArgusCopyRecordStruct (struct ArgusRecordStruct *rec)
                                  case ARGUS_COR_INDEX: 
                                  case ARGUS_GEO_INDEX: 
                                  case ARGUS_JITTER_INDEX: 
+                                 case ARGUS_CONTEXT_INDEX: 
                                  case ARGUS_LOCAL_INDEX: {
                                     if ((retn->dsrs[i] = ArgusCalloc(1, len * 4)) == NULL)
                                        ArgusLog (LOG_ERR, "ArgusCopyRecordStruct: ArgusCalloc error %s\n", strerror(errno));
@@ -4180,6 +4342,8 @@ ArgusDeleteRecordStruct (struct ArgusParserStruct *parser, struct ArgusRecordStr
          ns->agg = NULL;
       }
 
+      if (ns->relayWire != NULL)
+         ArgusReleaseWireBuffer(ns->relayWire);
       ArgusFree(ns);
    }
 #ifdef ARGUSDEBUG
@@ -6470,6 +6634,125 @@ ArgusMergeAddress(unsigned int *a1, unsigned int *a2, int type, int dir, unsigne
 }
 
 
+static void
+ArgusMergeJitterStats(struct ArgusStatObject *stats1, const struct ArgusStatObject *stats2)
+{
+   double n1, n2, n, delta, m2, meanval, variance;
+
+   if (stats2->n <= 0)
+      return;
+
+   if (stats1->n <= 0) {
+      bcopy((const char *)stats2, (char *)stats1, sizeof(*stats1));
+      return;
+   }
+
+   n1 = stats1->n;
+   n2 = stats2->n;
+   n = n1 + n2;
+   delta = (double)stats2->meanval - (double)stats1->meanval;
+   meanval = (double)stats1->meanval + (delta * n2 / n);
+   m2 = n1 * (double)stats1->stdev * (double)stats1->stdev;
+   m2 += n2 * (double)stats2->stdev * (double)stats2->stdev;
+   m2 += delta * delta * n1 * n2 / n;
+   variance = m2 / n;
+
+   stats1->n       = ArgusClampDoubleToInt(n);
+   stats1->meanval = (float)meanval;
+   stats1->stdev   = (float)sqrt((variance > 0.0) ? variance : 0.0);
+   if (stats1->minval > stats2->minval)
+      stats1->minval = stats2->minval;
+   if (stats1->maxval < stats2->maxval)
+      stats1->maxval = stats2->maxval;
+}
+
+
+static void
+ArgusMergeMacPrpDirection(struct ArgusMacPrpDirection *direction1,
+                           const struct ArgusMacPrpDirection *direction2)
+{
+   direction1->flags |= direction2->flags;
+   direction1->lan_a.packets += direction2->lan_a.packets;
+   direction1->lan_b.packets += direction2->lan_b.packets;
+   if (direction1->matched_pairs == ARGUS_PRP_PAIRS_UNAVAILABLE ||
+       direction2->matched_pairs == ARGUS_PRP_PAIRS_UNAVAILABLE) {
+      direction1->matched_pairs = ARGUS_PRP_PAIRS_UNAVAILABLE;
+      direction1->skew_sum_us = 0;
+      return;
+   }
+   direction1->matched_pairs += direction2->matched_pairs;
+   direction1->skew_sum_us = (long long)((unsigned long long)direction1->skew_sum_us + direction2->skew_sum_us);
+}
+
+
+
+static void
+ArgusMergePrpSupervisionClaim(struct ArgusPrpSupervisionObject *prp1,
+                              unsigned char *target, unsigned int flag,
+                              const struct ArgusPrpSupervisionObject *prp2,
+                              const unsigned char *value)
+{
+   if (!(prp2->flags & flag))
+      return;
+
+   if (!(prp1->flags & flag)) {
+      bcopy(value, target, 6);
+   } else if (bcmp(target, value, 6)) {
+      prp1->flags |= ARGUS_PRP_SUPERVISION_CLAIM_CONFLICT;
+   }
+}
+
+
+/*
+ * Supervision identities are bounded observations, not a topology database.
+ * Retain the first value seen for each distinct role and make a later,
+ * incompatible claim explicit instead of coalescing roles or overwriting it.
+ */
+static void
+ArgusMergePrpSupervision(struct ArgusPrpSupervisionObject *prp1,
+                         const struct ArgusPrpSupervisionObject *prp2)
+{
+   if (prp2->flags & ARGUS_PRP_SUPERVISION_VALID) {
+      if (!(prp1->flags & ARGUS_PRP_SUPERVISION_VALID)) {
+         prp1->version = prp2->version;
+         prp1->path = prp2->path;
+      } else if ((prp1->version != prp2->version) ||
+                 (prp1->path != prp2->path)) {
+         prp1->flags |= ARGUS_PRP_SUPERVISION_CLAIM_CONFLICT;
+      }
+   }
+
+   if (prp2->node_mode != 0) {
+      if (prp1->node_mode == 0)
+         prp1->node_mode = prp2->node_mode;
+      else if (prp1->node_mode != prp2->node_mode)
+         prp1->flags |= ARGUS_PRP_SUPERVISION_CLAIM_CONFLICT;
+   }
+
+   /* This is the supervision-header sequence, never an RCT sequence.  Like
+    * the sensor's report-window summary, retain the latest merged value. */
+   if (prp2->flags & ARGUS_PRP_SUPERVISION_HAS_SEQUENCE)
+      prp1->sequence = prp2->sequence;
+
+   ArgusMergePrpSupervisionClaim(prp1, prp1->reporter,
+                                 ARGUS_PRP_SUPERVISION_REPORTER, prp2,
+                                 prp2->reporter);
+   ArgusMergePrpSupervisionClaim(prp1, prp1->node_a,
+                                 ARGUS_PRP_SUPERVISION_NODE_A, prp2,
+                                 prp2->node_a);
+   ArgusMergePrpSupervisionClaim(prp1, prp1->node_b,
+                                 ARGUS_PRP_SUPERVISION_NODE_B, prp2,
+                                 prp2->node_b);
+   ArgusMergePrpSupervisionClaim(prp1, prp1->redbox,
+                                 ARGUS_PRP_SUPERVISION_REDBOX, prp2,
+                                 prp2->redbox);
+   ArgusMergePrpSupervisionClaim(prp1, prp1->vdan,
+                                 ARGUS_PRP_SUPERVISION_VDAN, prp2,
+                                 prp2->vdan);
+
+   prp1->flags |= prp2->flags;
+}
+
 void
 ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                    struct ArgusRecordStruct *ns1, struct ArgusRecordStruct *ns2)
@@ -7187,24 +7470,52 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                     break;
                                  }
 
-                                 case ARGUS_ESP_DSR: {
-                                    struct ArgusESPObject *e1 = &n1->net_union.esp;
-                                    struct ArgusESPObject *e2 = &n2->net_union.esp;
+                                  case ARGUS_ESP_DSR: {
+                                     struct ArgusESPObject *e1 = &n1->net_union.esp;
+                                     struct ArgusESPObject *e2 = &n2->net_union.esp;
 
                                     n1->hdr.argus_dsrvl8.qual |= n2->hdr.argus_dsrvl8.qual;
 
                                     e1->lastseq = e2->lastseq;
                                     e1->lostseq += e2->lostseq;
-                                    if (e1->spi != e2->spi) {
-                                       e1->spi = 0;
-                                    }
-                                 }
-                              }
+                                     if (e1->spi != e2->spi) {
+                                        e1->spi = 0;
+                                      }
+                                     break;
+                                  }
+                                  case ARGUS_NETWORK_SUBTYPE_PRP: {
+                                     struct ArgusPrpSupervisionObject *p1 =
+                                        &n1->net_union.prp;
+                                     const struct ArgusPrpSupervisionObject *p2 =
+                                        &n2->net_union.prp;
 
-                           }
-                        }
-                        break;
-                     }
+                                     if ((n1->hdr.argus_dsrvl8.len == ARGUS_PRP_SUPERVISION_DSR_LEN) &&
+                                         (n2->hdr.argus_dsrvl8.len == ARGUS_PRP_SUPERVISION_DSR_LEN))
+                                        ArgusMergePrpSupervision(p1, p2);
+                                     else {
+                                        ArgusFree(ns1->dsrs[i]);
+                                        ns1->dsrs[i] = NULL;
+                                        ns1->dsrindex &= ~(0x01 << i);
+                                     }
+                                     break;
+                                  }
+                               }
+
+                            }
+                         } else if ((n1 == NULL) && (n2 != NULL) &&
+                                    (n2->hdr.subtype == ARGUS_NETWORK_SUBTYPE_PRP) &&
+                                    (n2->hdr.argus_dsrvl8.len == ARGUS_PRP_SUPERVISION_DSR_LEN)) {
+                            int len = ARGUS_PRP_SUPERVISION_DSR_LEN * 4;
+
+                            if ((ns1->dsrs[i] = ArgusCalloc(1, len)) == NULL) {
+                               ArgusLog(LOG_ERR, "ArgusMergeRecords: ArgusCalloc error %s", strerror(errno));
+                            } else {
+                               bcopy((char *)n2, (char *)ns1->dsrs[i], len);
+                               ns1->dsrindex |= (0x01 << i);
+                            }
+                         }
+                         break;
+                      }
 
 // Merging IP Attribute objects involves
 // of rollover any time soon, as we're working with 64 bit
@@ -7580,42 +7891,20 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
 
                      case ARGUS_JITTER_INDEX: {
                         struct ArgusJitterStruct *j1 = (struct ArgusJitterStruct *) ns1->dsrs[ARGUS_JITTER_INDEX];
-                        struct ArgusJitterStruct *j2 = (struct ArgusJitterStruct *) ns2->dsrs[ARGUS_JITTER_INDEX];
+                         struct ArgusJitterStruct *j2 = (struct ArgusJitterStruct *) ns2->dsrs[ARGUS_JITTER_INDEX];
 
-                        if (j1 && j2) {
-                           if (j1->hdr.argus_dsrvl8.len == 0) {
-                              bcopy ((char *) j2, (char *) j1, sizeof (*j1));
-                              break;
-                           }
+                          if (j1 && j2) {
+                             ArgusNormalizeJitterScale(j1);
+                             ArgusNormalizeJitterScale(j2);
+                             j1->hdr.argus_dsrvl8.qual |= j2->hdr.argus_dsrvl8.qual & ARGUS_JITTER_DIRECTION_MASK;
 
-                           if (j2->src.act.n > 0) {
-                              unsigned int n, stdev = 0;
-                              double meanval, sumsqrd = 0.0;
-                              
-                              n = (j1->src.act.n + j2->src.act.n);
-                              meanval = (((double)j1->src.act.meanval * (double)j1->src.act.n) +
-                                         ((double)j2->src.act.meanval * (double)j2->src.act.n)) / n;
+                            if (j1->hdr.argus_dsrvl8.len == 0) {
+                               bcopy ((char *) j2, (char *) j1, sizeof (*j1));
+                               break;
+                            }
 
-                              if (j1->src.act.n) {
-                                 double sum = (double)j1->src.act.meanval * (double)j1->src.act.n;
-                                 sumsqrd += (j1->src.act.n * ((double)j1->src.act.stdev * (double)j1->src.act.stdev)) +
-                                            (sum * sum)/j1->src.act.n;
-                              }
-
-                              if (j2->src.act.n) {
-                                 double sum  =  (double)j2->src.act.meanval * (double)j2->src.act.n;
-                                 sumsqrd += (j2->src.act.n * ((double)j2->src.act.stdev * (double)j2->src.act.stdev)) +
-                                            (sum * sum)/j2->src.act.n;
-                              }
-                              stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
-
-                              j1->src.act.n       = n;
-                              j1->src.act.meanval = (unsigned int) meanval;
-                              j1->src.act.stdev   = stdev;
-                              if (j1->src.act.minval > j2->src.act.minval)
-                                 j1->src.act.minval = j2->src.act.minval;
-                              if (j1->src.act.maxval < j2->src.act.maxval)
-                                 j1->src.act.maxval = j2->src.act.maxval;
+                            if (j2->src.act.n > 0) {
+                               ArgusMergeJitterStats(&j1->src.act, &j2->src.act);
 
                               switch (j1->hdr.subtype & (ARGUS_HISTO_EXP | ARGUS_HISTO_LINEAR)) {
                                  case ARGUS_HISTO_EXP: {
@@ -7642,36 +7931,10 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                     break;
                                  }
                               }
-                           }
+                            }
 
-                           if (j2->src.idle.n > 0) {
-                              unsigned int n, stdev = 0;
-                              double meanval, sumsqrd = 0.0;
-                              
-                              n = (j1->src.idle.n + j2->src.idle.n);
-                              meanval  = (((double) j1->src.idle.meanval * (double) j1->src.idle.n) +
-                                          ((double) j2->src.idle.meanval * (double) j2->src.idle.n)) / n;
-
-                              if (j1->src.idle.n) {
-                                 double sum  =  (double) j1->src.idle.meanval * (double) j1->src.idle.n;
-                                 sumsqrd += (j1->src.idle.n * ((double)j1->src.idle.stdev * (double)j1->src.idle.stdev)) +
-                                            ((double)sum *(double)sum)/j1->src.idle.n;
-                              }
-
-                              if (j2->src.idle.n) {
-                                 double sum  =  (double) j2->src.idle.meanval * (double) j2->src.idle.n;
-                                 sumsqrd += (j2->src.idle.n * ((double)j2->src.idle.stdev * (double)j2->src.idle.stdev)) +
-                                            ((double)sum *(double)sum)/j2->src.idle.n;
-                              }
-                              stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
-
-                              j1->src.idle.n       = n;
-                              j1->src.idle.meanval = (unsigned int) meanval;
-                              j1->src.idle.stdev   = stdev;
-                              if (j1->src.idle.minval > j2->src.idle.minval)
-                                 j1->src.idle.minval = j2->src.idle.minval;
-                              if (j1->src.idle.maxval < j2->src.idle.maxval)
-                                 j1->src.idle.maxval = j2->src.idle.maxval;
+                            if (j2->src.idle.n > 0) {
+                               ArgusMergeJitterStats(&j1->src.idle, &j2->src.idle);
 
                               switch (j1->hdr.subtype & (ARGUS_HISTO_EXP | ARGUS_HISTO_LINEAR)) {
                                  case ARGUS_HISTO_EXP: {
@@ -7698,36 +7961,10 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                     break;
                                  }
                               }  
-                           }
+                            }
 
-                           if (j2->dst.act.n > 0) {
-                              unsigned int n, stdev = 0;
-                              double meanval, sumsqrd = 0.0;
-                              
-                              n = (j1->dst.act.n + j2->dst.act.n);
-                              meanval  = (((double) j1->dst.act.meanval * (double) j1->dst.act.n) +
-                                          ((double) j2->dst.act.meanval * (double) j2->dst.act.n)) / n;
-
-                              if (j1->dst.act.n) {
-                                 double sum  =  (double)j1->dst.act.meanval * j1->dst.act.n;
-                                 sumsqrd += (j1->dst.act.n * ((double)j1->dst.act.stdev * (double)j1->dst.act.stdev)) +
-                                            (sum * sum)/j1->dst.act.n;
-                              }
-
-                              if (j2->dst.act.n) {
-                                 double sum  =  (double) j2->dst.act.meanval * (double) j2->dst.act.n;
-                                 sumsqrd += (j2->dst.act.n * ((double)j2->dst.act.stdev * (double)j2->dst.act.stdev)) +
-                                            ((double)sum *(double)sum)/j2->dst.act.n;
-                              }
-                              stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
-
-                              j1->dst.act.n       = n;
-                              j1->dst.act.meanval = (unsigned int) meanval;
-                              j1->dst.act.stdev   = stdev;
-                              if (j1->dst.act.minval > j2->dst.act.minval)
-                                 j1->dst.act.minval = j2->dst.act.minval;
-                              if (j1->dst.act.maxval < j2->dst.act.maxval)
-                                 j1->dst.act.maxval = j2->dst.act.maxval;
+                            if (j2->dst.act.n > 0) {
+                               ArgusMergeJitterStats(&j1->dst.act, &j2->dst.act);
 
                               switch (j1->hdr.subtype & (ARGUS_HISTO_EXP | ARGUS_HISTO_LINEAR)) {
                                  case ARGUS_HISTO_EXP: {
@@ -7754,36 +7991,10 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                     break;
                                  }
                               }  
-                           }
+                            }
 
-                           if (j2->dst.idle.n > 0) {
-                              unsigned int n, stdev = 0;
-                              double meanval, sumsqrd = 0.0;
-                              
-                              n = (j1->dst.idle.n + j2->dst.idle.n);
-                              meanval  = (((double) j1->dst.idle.meanval * (double) j1->dst.idle.n) +
-                                          ((double) j2->dst.idle.meanval * (double) j2->dst.idle.n)) / n;
-
-                              if (j1->dst.idle.n) {
-                                 int sum  =  (double) j1->dst.idle.meanval * (double) j1->dst.idle.n;
-                                 sumsqrd += (j1->dst.idle.n * ((double)j1->dst.idle.stdev * (double)j1->dst.idle.stdev)) +
-                                            ((double)sum *(double)sum)/j1->dst.idle.n;
-                              }
-
-                              if (j2->dst.idle.n) {
-                                 double sum  =  (double) j2->dst.idle.meanval * (double) j2->dst.idle.n;
-                                 sumsqrd += (j2->dst.idle.n * ((double)j2->dst.idle.stdev * (double)j2->dst.idle.stdev)) +
-                                            ((double)sum *(double)sum)/j2->dst.idle.n;
-                              }
-                              stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
-
-                              j1->dst.idle.n       = n;
-                              j1->dst.idle.meanval = (unsigned int) meanval;
-                              j1->dst.idle.stdev   = stdev;
-                              if (j1->dst.idle.minval > j2->dst.idle.minval)
-                                 j1->dst.idle.minval = j2->dst.idle.minval;
-                              if (j1->dst.idle.maxval < j2->dst.idle.maxval)
-                                 j1->dst.idle.maxval = j2->dst.idle.maxval;
+                            if (j2->dst.idle.n > 0) {
+                               ArgusMergeJitterStats(&j1->dst.idle, &j2->dst.idle);
 
                               switch (j1->hdr.subtype & (ARGUS_HISTO_EXP | ARGUS_HISTO_LINEAR)) {
                                  case ARGUS_HISTO_EXP: {
@@ -7812,11 +8023,12 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                               }  
                            }
 
-                        } else {
-                           if (!j1 && j2) {
-                              if ((j1 = (void *) ArgusCalloc (1, sizeof(*j1))) == NULL)
-                                 ArgusLog (LOG_ERR, "ArgusMergeRecords: ArgusCalloc error %s", strerror(errno));
-                              bcopy ((char *) j2, (char *)j1, sizeof (*j1));
+                         } else {
+                            if (!j1 && j2) {
+                               if ((j1 = (void *) ArgusCalloc (1, sizeof(*j1))) == NULL)
+                                  ArgusLog (LOG_ERR, "ArgusMergeRecords: ArgusCalloc error %s", strerror(errno));
+                               ArgusNormalizeJitterScale(j2);
+                               bcopy ((char *) j2, (char *)j1, sizeof (*j1));
                               ns1->dsrs[i] = (struct ArgusDSRHeader *) j1;
                               ns1->dsrindex |= (0x01 << i);
                            }
@@ -7889,9 +8101,9 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                         break;
                      }
 
-                     case ARGUS_MAC_INDEX: {
-                        struct ArgusMacStruct *m1 = (struct ArgusMacStruct *) ns1->dsrs[ARGUS_MAC_INDEX];
-                        struct ArgusMacStruct *m2 = (struct ArgusMacStruct *) ns2->dsrs[ARGUS_MAC_INDEX];
+                      case ARGUS_MAC_INDEX: {
+                         struct ArgusMacStruct *m1 = (struct ArgusMacStruct *) ns1->dsrs[ARGUS_MAC_INDEX];
+                         struct ArgusMacStruct *m2 = (struct ArgusMacStruct *) ns2->dsrs[ARGUS_MAC_INDEX];
 
                         if (m1 && m2) {
                            if (m1->hdr.subtype == m2->hdr.subtype) {
@@ -7907,13 +8119,26 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                     if (bcmp(&e1->ether_dhost, &e2->ether_dhost, sizeof(e1->ether_dhost)))
                                        bzero ((char *)&e1->ether_dhost, sizeof(e1->ether_dhost));
 
-                                    if (e1->ether_type != e2->ether_type) 
-                                       e1->ether_type = 0;
-                                    break;
-                                 }
-                              }
+                                     if (e1->ether_type != e2->ether_type)
+                                        e1->ether_type = 0;
+                                     break;
+                                  }
+                               }
 
-                           } else {
+                               if ((m1->hdr.subtype == ARGUS_MAC_DSR_V2) &&
+                                   (m1->hdr.argus_dsrvl8.len == ARGUS_MAC_DSR_V2_LEN) &&
+                                   (m2->hdr.argus_dsrvl8.len == ARGUS_MAC_DSR_V2_LEN)) {
+                                  struct ArgusMacV2Struct *mac1 = (struct ArgusMacV2Struct *)m1;
+                                  const struct ArgusMacV2Struct *mac2 = (const struct ArgusMacV2Struct *)m2;
+
+                                  mac1->hdr.argus_dsrvl8.qual |=
+                                     mac2->hdr.argus_dsrvl8.qual &
+                                     (ARGUS_MAC_SRC_PRP | ARGUS_MAC_DST_PRP);
+                                  ArgusMergeMacPrpDirection(&mac1->src_prp, &mac2->src_prp);
+                                  ArgusMergeMacPrpDirection(&mac1->dst_prp, &mac2->dst_prp);
+                               }
+
+                            } else {
                               ArgusFree(ns1->dsrs[ARGUS_MAC_INDEX]);
                               ns1->dsrs[ARGUS_MAC_INDEX] = NULL;
                               ns1->dsrindex &= ~(0x01 << i);
@@ -8523,128 +8748,28 @@ ArgusIntersectRecords (struct ArgusAggregatorStruct *na, struct ArgusRecordStruc
 
             case ARGUS_JITTER_INDEX: {
                struct ArgusJitterStruct *j1 = (struct ArgusJitterStruct *) ns1->dsrs[ARGUS_JITTER_INDEX];
-               struct ArgusJitterStruct *j2 = (struct ArgusJitterStruct *) ns2->dsrs[ARGUS_JITTER_INDEX];
+                struct ArgusJitterStruct *j2 = (struct ArgusJitterStruct *) ns2->dsrs[ARGUS_JITTER_INDEX];
 
-               if (j1 && j2) {
-                  if (j2->src.act.n > 0) {
-                     unsigned int n, stdev = 0;
-                     double meanval, sumsqrd = 0.0;
-                     
-                     n = (j1->src.act.n + j2->src.act.n);
-                     meanval  = (((double)j1->src.act.meanval * (double)j1->src.act.n) +
-                                 ((double)j2->src.act.meanval * (double)j2->src.act.n)) / n;
+                 if (j1 && j2) {
+                    ArgusNormalizeJitterScale(j1);
+                    ArgusNormalizeJitterScale(j2);
+                    j1->hdr.argus_dsrvl8.qual |= j2->hdr.argus_dsrvl8.qual & ARGUS_JITTER_DIRECTION_MASK;
 
-                     if (j1->src.act.n) {
-                        double sum  =  (double)j1->src.act.meanval * (double)j1->src.act.n;
-                        sumsqrd += (j1->src.act.n * ((double)j1->src.act.stdev * (double)j1->src.act.stdev)) +
-                                   (sum * sum)/j1->src.act.n;
-                     }
+                    if (j2->src.act.n > 0) {
+                      ArgusMergeJitterStats(&j1->src.act, &j2->src.act);
+                   }
 
-                     if (j2->src.act.n) {
-                        double sum  =  (double)j2->src.act.meanval * (double)j2->src.act.n;
-                        sumsqrd += (j2->src.act.n * ((double)j2->src.act.stdev * (double)j2->src.act.stdev)) +
-                                   (sum * sum)/j2->src.act.n;
-                     }
-                     stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
+                   if (j2->src.idle.n > 0) {
+                      ArgusMergeJitterStats(&j1->src.idle, &j2->src.idle);
+                   }
 
-                     j1->src.act.n       = n;
-                     j1->src.act.meanval = (unsigned int) meanval;
-                     j1->src.act.stdev   = stdev;
-                     if (j1->src.act.minval > j2->src.act.minval)
-                        j1->src.act.minval = j2->src.act.minval;
-                     if (j1->src.act.maxval < j2->src.act.maxval)
-                        j1->src.act.maxval = j2->src.act.maxval;
-                  }
+                   if (j2->dst.act.n > 0) {
+                      ArgusMergeJitterStats(&j1->dst.act, &j2->dst.act);
+                   }
 
-                  if (j2->src.idle.n > 0) {
-                     unsigned int n, stdev = 0;
-                     double meanval, sumsqrd = 0.0;
-                     
-                     n = (j1->src.idle.n + j2->src.idle.n);
-                     meanval  = (((double) j1->src.idle.meanval * (double) j1->src.idle.n) +
-                                 ((double) j2->src.idle.meanval * (double) j2->src.idle.n)) / n;
-
-                     if (j1->src.idle.n) {
-                        double sum  =  (double) j1->src.idle.meanval * (double) j1->src.idle.n;
-                        sumsqrd += (j1->src.idle.n * ((double)j1->src.idle.stdev * (double)j1->src.idle.stdev)) +
-                                   ((double)sum *(double)sum)/j1->src.idle.n;
-                     }
-
-                     if (j2->src.idle.n) {
-                        double sum  =  (double) j2->src.idle.meanval * (double) j2->src.idle.n;
-                        sumsqrd += (j2->src.idle.n * ((double)j2->src.idle.stdev * (double)j2->src.idle.stdev)) +
-                                   ((double)sum *(double)sum)/j2->src.idle.n;
-                     }
-                     stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
-
-                     j1->src.idle.n       = n;
-                     j1->src.idle.meanval = (unsigned int) meanval;
-                     j1->src.idle.stdev   = stdev;
-                     if (j1->src.idle.minval > j2->src.idle.minval)
-                        j1->src.idle.minval = j2->src.idle.minval;
-                     if (j1->src.idle.maxval < j2->src.idle.maxval)
-                        j1->src.idle.maxval = j2->src.idle.maxval;
-                  }
-
-                  if (j2->dst.act.n > 0) {
-                     unsigned int n, stdev = 0;
-                     double meanval, sumsqrd = 0.0;
-                     
-                     n = (j1->dst.act.n + j2->dst.act.n);
-                     meanval  = (((double) j1->dst.act.meanval * (double) j1->dst.act.n) +
-                                 ((double) j2->dst.act.meanval * (double) j2->dst.act.n)) / n;
-
-                     if (j1->dst.act.n) {
-                        double sum  =  (double)j1->dst.act.meanval * j1->dst.act.n;
-                        sumsqrd += (j1->dst.act.n * ((double)j1->dst.act.stdev * (double)j1->dst.act.stdev)) +
-                                   (sum * sum)/j1->dst.act.n;
-                     }
-
-                     if (j2->dst.act.n) {
-                        double sum  =  (double) j2->dst.act.meanval * (double) j2->dst.act.n;
-                        sumsqrd += (j2->dst.act.n * ((double)j2->dst.act.stdev * (double)j2->dst.act.stdev)) +
-                                   ((double)sum *(double)sum)/j2->dst.act.n;
-                     }
-                     stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
-
-                     j1->dst.act.n       = n;
-                     j1->dst.act.meanval = (unsigned int) meanval;
-                     j1->dst.act.stdev   = stdev;
-                     if (j1->dst.act.minval > j2->dst.act.minval)
-                        j1->dst.act.minval = j2->dst.act.minval;
-                     if (j1->dst.act.maxval < j2->dst.act.maxval)
-                        j1->dst.act.maxval = j2->dst.act.maxval;
-                  }
-
-                  if (j2->dst.idle.n > 0) {
-                     unsigned int n, stdev = 0;
-                     double meanval, sumsqrd = 0.0;
-                     
-                     n = (j1->dst.idle.n + j2->dst.idle.n);
-                     meanval  = (((double) j1->dst.idle.meanval * (double) j1->dst.idle.n) +
-                                 ((double) j2->dst.idle.meanval * (double) j2->dst.idle.n)) / n;
-
-                     if (j1->dst.idle.n) {
-                        int sum  =  (double) j1->dst.idle.meanval * (double) j1->dst.idle.n;
-                        sumsqrd += (j1->dst.idle.n * ((double)j1->dst.idle.stdev * (double)j1->dst.idle.stdev)) +
-                                   ((double)sum *(double)sum)/j1->dst.idle.n;
-                     }
-
-                     if (j2->dst.idle.n) {
-                        double sum  =  (double) j2->dst.idle.meanval * (double) j2->dst.idle.n;
-                        sumsqrd += (j2->dst.idle.n * ((double)j2->dst.idle.stdev * (double)j2->dst.idle.stdev)) +
-                                   ((double)sum *(double)sum)/j2->dst.idle.n;
-                     }
-                     stdev = (int) sqrt (fabs((sumsqrd/n) - ((double)meanval * (double)meanval)));
-
-                     j1->dst.idle.n       = n;
-                     j1->dst.idle.meanval = (unsigned int) meanval;
-                     j1->dst.idle.stdev   = stdev;
-                     if (j1->dst.idle.minval > j2->dst.idle.minval)
-                        j1->dst.idle.minval = j2->dst.idle.minval;
-                     if (j1->dst.idle.maxval < j2->dst.idle.maxval)
-                        j1->dst.idle.maxval = j2->dst.idle.maxval;
-                  }
+                   if (j2->dst.idle.n > 0) {
+                      ArgusMergeJitterStats(&j1->dst.idle, &j2->dst.idle);
+                   }
 
                } else
                   ns1->dsrs[ARGUS_JITTER_INDEX] = NULL;
@@ -11789,6 +11914,45 @@ ArgusFetchLastTime (struct ArgusRecordStruct *ns)
    return (retn);
 }
 
+long long
+ArgusFetchCreateuSecTime (struct ArgusRecordStruct *ns)
+{
+   long long retn = 0;
+   long long sec = 0, usec = 0;
+
+   if (ns->hdr.type & ARGUS_MAR) {
+      struct ArgusRecord *rec = (struct ArgusRecord *) ns->dsrs[0];
+      if (rec != NULL) {
+         sec  = rec->argus_mar.now.tv_sec;
+         usec = rec->argus_mar.now.tv_usec;
+      }
+
+   } else {
+      struct ArgusContextStruct *context = (void *)ns->dsrs[ARGUS_CONTEXT_INDEX];
+
+      if (context != NULL) {
+         struct ArgusTime *ctime = &context->ctime;
+         sec  = ctime->tv_sec;
+         usec = ctime->tv_usec;
+
+         if (usec >= 1000000)
+            usec /= 1000;
+      }
+   }
+
+   retn = (sec * 1000000LL) + usec;
+   return(retn);
+}
+
+double
+ArgusFetchCreateTime (struct ArgusRecordStruct *ns)
+{
+   double retn = ArgusFetchCreateuSecTime(ns) / 1000000.0;
+   return (retn);
+}
+
+
+
 double
 ArgusFetchMean (struct ArgusRecordStruct *ns)
 {
@@ -11947,6 +12111,14 @@ ArgusFetchDuration (struct ArgusRecordStruct *ns)
    double retn = dur;
    return (retn);
 }
+
+double
+ArgusFetchTotalDuration (struct ArgusRecordStruct *ns)
+{  
+   float dur = RaGetFloatTotalDuration(ns);
+   double retn = dur;
+   return (retn);
+}  
 
 double
 ArgusFetchSrcDuration (struct ArgusRecordStruct *ns)
@@ -13284,9 +13456,20 @@ ArgusFetchRetrans (struct ArgusRecordStruct *ns)
       } else {
          struct ArgusNetworkStruct *net = (void *) ns->dsrs[ARGUS_NETWORK_INDEX];
 
-         if ((net != NULL) && (net->hdr.subtype == ARGUS_UDT_FLOW)) {
-            struct ArgusUDTObject *udt = (void *)&net->net_union.udt;
-            retn = (udt->src.retrans) * 1.0;
+         if (net != NULL) {
+            switch (net->hdr.subtype) {
+               case ARGUS_TCP_PERF: {
+                  struct ArgusTCPObject *tcp = (void *)&net->net_union.tcp;
+                  retn = (tcp->src.retrans + tcp->dst.retrans) * 1.0;
+                  break;
+               }
+
+               case ARGUS_UDT_FLOW: {
+                  struct ArgusUDTObject *udt = (void *)&net->net_union.udt;
+                  retn = (udt->src.retrans) * 1.0;
+                  break;
+               }
+            }
          }
       }
    }
@@ -13305,10 +13488,21 @@ ArgusFetchSrcRetrans (struct ArgusRecordStruct *ns)
       } else {
          struct ArgusNetworkStruct *net = (void *) ns->dsrs[ARGUS_NETWORK_INDEX];
 
-         if ((net != NULL) && (net->hdr.subtype == ARGUS_UDT_FLOW)) {
-            struct ArgusUDTObject *udt = (void *)&net->net_union.udt;
-            retn = (udt->src.retrans) * 1.0;
-         }                    
+         if (net != NULL) {
+            switch (net->hdr.subtype) {
+               case ARGUS_TCP_PERF: {
+                  struct ArgusTCPObject *tcp = (void *)&net->net_union.tcp;
+                  retn = tcp->src.retrans * 1.0;
+                  break;
+               }
+
+               case ARGUS_UDT_FLOW: {
+                  struct ArgusUDTObject *udt = (void *)&net->net_union.udt;
+                  retn = udt->src.retrans * 1.0;
+                  break;
+               }
+            }
+         }
       }
    }
 
@@ -13326,8 +13520,10 @@ ArgusFetchDstRetrans (struct ArgusRecordStruct *ns)
       } else {
          struct ArgusNetworkStruct *net = (void *) ns->dsrs[ARGUS_NETWORK_INDEX];
 
-         if ((net != NULL) && (net->hdr.subtype == ARGUS_UDT_FLOW)) {
-         }                    
+         if ((net != NULL) && (net->hdr.subtype == ARGUS_TCP_PERF)) {
+            struct ArgusTCPObject *tcp = (void *)&net->net_union.tcp;
+            retn = tcp->dst.retrans * 1.0;
+         }
       }
    }
 
@@ -15559,43 +15755,113 @@ ArgusFetchIpId (struct ArgusRecordStruct *ns)
 double
 ArgusFetchLocality (struct ArgusRecordStruct *ns)
 {
+   return ArgusResolveLocality (ArgusParser, ns, ARGUS_SRC_LOCAL | ARGUS_DST_LOCAL);
+}
+
+double
+ArgusFetchNdir (struct ArgusRecordStruct *ns)
+{
    double retn = 0;
+
+   if (ns->hdr.type & ARGUS_MAR) {
+   } else {
+      struct ArgusMetricStruct *metric = (struct ArgusMetricStruct *)ns->dsrs[ARGUS_METRIC_INDEX];
+      struct ArgusFlow *flow = (struct ArgusFlow *)ns->dsrs[ARGUS_FLOW_INDEX];
+      struct ArgusNetworkStruct *net = (struct ArgusNetworkStruct *)ns->dsrs[ARGUS_NETWORK_INDEX];
+      int type, src_count = 0, dst_count = 0;
+
+      int sloc = ArgusFetchSrcLocality(ns);
+      int dloc = ArgusFetchDstLocality(ns);
+      int dValue = 1, dFactor = 0;
+
+      if (sloc >= dloc)
+         dFactor = 1;
+      if (sloc < dloc)
+         dFactor = -1;
+
+      if (flow != NULL) {
+         switch (flow->hdr.subtype & 0x3F) {
+            case ARGUS_FLOW_CLASSIC5TUPLE: {
+               switch (type = (flow->hdr.argus_dsrvl8.qual & 0x1F)) {
+                  case ARGUS_TYPE_IPV4:
+                     switch (flow->ip_flow.ip_p) {
+                        case IPPROTO_TCP: {
+                           if (net != NULL) {
+                              struct ArgusTCPObject *tcp = (struct ArgusTCPObject *)&net->net_union.tcp;
+                              if (!((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT))) {
+                                 dFactor *= 1;
+                              }
+                              if ((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT)) {
+                                 if (flow->hdr.subtype & ARGUS_REVERSE) {
+                                    dFactor *= -1;
+                                 } else {
+                                    dFactor *=  1;
+                                 }
+                              }
+                           }
+                        }
+                        break;
+                     }
+                     break;  
+
+                  case ARGUS_TYPE_IPV6:
+                     switch (flow->ipv6_flow.ip_p) {
+                        case IPPROTO_TCP: {
+                           if (net != NULL) {
+                              struct ArgusTCPObject *tcp = (struct ArgusTCPObject *)&net->net_union.tcp;
+                              if (!((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT))) {
+                                 dFactor *= 1;
+                              } else {
+                                 if ((tcp->status & ARGUS_SAW_SYN) || (tcp->status & ARGUS_SAW_SYN_SENT)) {
+                                    if (flow->hdr.subtype & ARGUS_REVERSE) {
+                                       dFactor *= -1;
+                                    } else {
+                                       dFactor *=  1;
+                                    }
+                                 }
+                              }
+                           }
+                        }
+                        break;
+                     }
+                     break;  
+               } 
+               break;
+            }
+         }
+      }
+/*            
+   2 is for both directions
+   3 payloads in both directions
+*/            
+      src_count = metric->src.pkts;
+      dst_count = metric->dst.pkts;
+
+      if (dst_count == src_count) {
+         dValue = 0;
+      }
+      if ((dst_count > 0) && (src_count > 0)) {
+         dValue = 2;
+         if ((ArgusFetchSrcAppByteCount(ns) > 0) && (ArgusFetchDstAppByteCount(ns) > 0)) {
+            dValue = 3;
+         }
+      }
+      retn = (dFactor * dValue) * 1.0;
+   }
+
+#ifdef ARGUSDEBUG
+   ArgusDebug (10, "ArgusFetchNdir (%p) returning %f", ns, retn);
+#endif
    return (retn);
 }
 
 double
 ArgusFetchSrcLocality (struct ArgusRecordStruct *ns)
 {
-   struct ArgusNetspatialStruct *local = (struct ArgusNetspatialStruct *) ns->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusLabelerStruct *labeler;
    double retn = 0;
 
-   if (ns->hdr.type & ARGUS_MAR) {
-   } else {
-      int locValue = -1;
-
-      if (local != NULL) {
-         locValue = local->sloc;
-      } else {
-         struct ArgusFlow *flow = (struct ArgusFlow *)ns->dsrs[ARGUS_FLOW_INDEX];
-         if (flow != NULL) {
-            switch (flow->hdr.subtype & 0x3F) {
-               case ARGUS_FLOW_CLASSIC5TUPLE:
-               case ARGUS_FLOW_LAYER_3_MATRIX: {
-                  switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                     case ARGUS_TYPE_IPV4: {
-                        if ((labeler = ArgusParser->ArgusLocalLabeler) != NULL) {
-                           locValue = RaFetchAddressLocality (ArgusParser, labeler, &flow->ip_flow.ip_src, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                           break;
-                        }
-                     }
-                  }
-               }
-            }
-         }
-      }
-      retn = locValue;
-   }
+   if (!(ns->hdr.type & ARGUS_MAR))
+      retn = ArgusResolveLocality (ArgusParser, ns, ARGUS_SRC_LOCAL);
 
 #ifdef ARGUSDEBUG
    ArgusDebug (10, "ArgusFetchSrcLocality (%p) returning %f", ns, retn);
@@ -15606,36 +15872,10 @@ ArgusFetchSrcLocality (struct ArgusRecordStruct *ns)
 double
 ArgusFetchDstLocality (struct ArgusRecordStruct *ns)
 {
-   struct ArgusNetspatialStruct *local = (struct ArgusNetspatialStruct *) ns->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusLabelerStruct *labeler;
    double retn = 0;
 
-   if (ns->hdr.type & ARGUS_MAR) {
-   } else {
-      int locValue = -1;
-
-      if (local != NULL) {
-         locValue = local->dloc;
-      } else {
-         struct ArgusFlow *flow = (struct ArgusFlow *)ns->dsrs[ARGUS_FLOW_INDEX];
-         if (flow != NULL) {
-            switch (flow->hdr.subtype & 0x3F) {
-               case ARGUS_FLOW_CLASSIC5TUPLE:
-               case ARGUS_FLOW_LAYER_3_MATRIX: {
-                  switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                     case ARGUS_TYPE_IPV4: {
-                        if ((labeler = ArgusParser->ArgusLocalLabeler) != NULL) {
-                           locValue = RaFetchAddressLocality (ArgusParser, labeler, &flow->ip_flow.ip_dst, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                           break;
-                        }
-                     }
-                  }
-               }
-            }
-         }
-      }
-      retn = locValue;
-   }
+   if (!(ns->hdr.type & ARGUS_MAR))
+      retn = ArgusResolveLocality (ArgusParser, ns, ARGUS_DST_LOCAL);
 
 #ifdef ARGUSDEBUG
    ArgusDebug (10, "ArgusFetchDstLocality (%p) returning %f", ns, retn);
@@ -16214,9 +16454,25 @@ ArgusSortDuration (struct ArgusRecordStruct *n2, struct ArgusRecordStruct *n1)
 
    if (n1)
       d1 = ArgusFetchDuration(n1);
+ 
+   if (n2) 
+      d2 = ArgusFetchDuration(n2);
+ 
+   retn = (d1 > d2) ? 1 : ((d1 == d2) ? 0 : -1);
+   return (ArgusReverseSortDir ? ((retn > 0) ? -1 : ((retn == 0) ? 0 : 1)) : retn);
+}
+
+int
+ArgusSortTotalDuration (struct ArgusRecordStruct *n2, struct ArgusRecordStruct *n1)
+{
+   double d1 = 0.0, d2 = 0.0;
+   int retn = 0;
+
+   if (n1)
+      d1 = ArgusFetchTotalDuration(n1);
 
    if (n2)
-      d2 = ArgusFetchDuration(n2);
+      d2 = ArgusFetchTotalDuration(n2);
 
    retn = (d1 > d2) ? 1 : ((d1 == d2) ? 0 : -1);
    return (ArgusReverseSortDir ? ((retn > 0) ? -1 : ((retn == 0) ? 0 : 1)) : retn);
@@ -18006,16 +18262,9 @@ ArgusSortDstASNum (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *a
 int
 ArgusSortLocality (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2)
 {
-   struct ArgusNetspatialStruct *nss1 = (void *)argus1->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusNetspatialStruct *nss2 = (void *)argus2->dsrs[ARGUS_LOCAL_INDEX];
-   int retn = 0, sloc1 = 0, sloc2 = 0, dloc1 = 0, dloc2 = 0, value;
+   double value = ArgusFetchLocality (argus1) - ArgusFetchLocality (argus2);
+   int retn;
 
-   if (nss1 && (nss1->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) sloc1 = nss1->sloc;
-   if (nss1 && (nss1->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) dloc1 = nss1->dloc;
-   if (nss2 && (nss2->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) sloc2 = nss2->sloc;
-   if (nss2 && (nss2->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) dloc2 = nss2->dloc;
-
-   value = ((sloc1 > dloc1) ? sloc1 : dloc1) - ((sloc2 > dloc2) ? sloc2 : dloc2);
    retn = (value < 0) ? 1 : ((value == 0) ? 0 : -1);
    retn = ArgusReverseSortDir ? ((retn < 0) ? 1 : ((retn == 0) ? 0 : -1)) : retn;
 

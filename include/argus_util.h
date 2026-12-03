@@ -48,8 +48,8 @@ extern "C" {
 #include <argus/cons_out.h>
 #include <argus/cflowd.h>
 
-#define ARGUS_MAX_PRINT_ALG     	256
-#define MAX_PRINT_ALG_TYPES     	256
+#define ARGUS_MAX_PRINT_ALG     	259
+#define MAX_PRINT_ALG_TYPES     	259
 
 #define ARGUS_PTYPE_INT         0
 #define ARGUS_PTYPE_UINT        1
@@ -469,6 +469,8 @@ void ArgusPrintSsid (struct ArgusParserStruct *, char *, struct ArgusRecordStruc
 void ArgusPrintCause (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintStartDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+void ArgusPrintCreateDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+void ArgusPrintTotalDuration (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintSrcStartDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintSrcLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintDstStartDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
@@ -744,6 +746,8 @@ void ArgusPrintSsidLabel (struct ArgusParserStruct *, char *, int);
 void ArgusPrintCauseLabel (struct ArgusParserStruct *, char *, int);
 void ArgusPrintStartDateLabel (struct ArgusParserStruct *, char *, int);
 void ArgusPrintLastDateLabel (struct ArgusParserStruct *, char *, int);
+void ArgusPrintCreateDateLabel (struct ArgusParserStruct *, char *, int);
+void ArgusPrintTotalDurationLabel (struct ArgusParserStruct *, char *, int);
 void ArgusPrintSrcStartDateLabel (struct ArgusParserStruct *, char *, int);
 void ArgusPrintSrcLastDateLabel (struct ArgusParserStruct *, char *, int);
 void ArgusPrintDstStartDateLabel (struct ArgusParserStruct *, char *, int);
@@ -1104,7 +1108,7 @@ RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES] = {
 #define ARGUSPRINTDSTMACADDRESS		42
    { "dmac", "", 18 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTDSTMACADDRESS, ArgusPrintDstMacAddress, ArgusPrintDstMacAddressLabel, "varchar(24)", 0},
 #define ARGUSPRINTDIR			43
-   { "dir", "%s", 5 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTDIR, ArgusPrintDirection, ArgusPrintDirectionLabel, "varchar(3)", 0},
+   { "dir",  "%s", 5 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTDIR, ArgusPrintDirection, ArgusPrintDirectionLabel, "varchar(3)", 0},
 #define ARGUSPRINTSRCINTPKT		44
    { "sintpkt", "", 12 , 1, ARGUS_PTYPE_DOUBLE, ARGUSPRINTSRCINTPKT, ArgusPrintSrcIntPkt, ArgusPrintSrcIntPktLabel, "double", 0},
 #define ARGUSPRINTDSTINTPKT		45
@@ -1156,7 +1160,7 @@ RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES] = {
 #define ARGUSPRINTIDLEDSTJITTER		68
    { "djitidl", "", 12 , 1, ARGUS_PTYPE_DOUBLE, ARGUSPRINTIDLEDSTJITTER, ArgusPrintIdleDstJitter, ArgusPrintIdleDstJitterLabel, "double", 0},
 #define ARGUSPRINTSTATE			69
-   { "state", "", 5 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSTATE, ArgusPrintState, ArgusPrintStateLabel, "varchar(32)", 0},
+   { "state", "%s", 5 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSTATE, ArgusPrintState, ArgusPrintStateLabel, "varchar(32)", 0},
 #define ARGUSPRINTDELTADURATION		70
    { "dldur", "", 12 , 1, ARGUS_PTYPE_DOUBLE, ARGUSPRINTDELTADURATION, ArgusPrintDeltaDuration, ArgusPrintDeltaDurationLabel, "double", 0},
 #define ARGUSPRINTDELTASTARTTIME	71
@@ -1529,6 +1533,12 @@ RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES] = {
    { "dencbuf", "", 12 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTDSTENCAPSBUFFER, ArgusPrintDstEncapsBuffer, ArgusPrintDstEncapsBufferLabel, "varchar(32)", 0},
 #define ARGUSPRINTDSRS			255
    { "dsrs", "", 32 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTDSRS, ArgusPrintDsrs, ArgusPrintDsrsLabel, "varchar(128)", 0},
+#define ARGUSPRINTCREATEDATE		256
+   { "ctime", "%T.%f", 12 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTCREATEDATE, ArgusPrintCreateDate, ArgusPrintCreateDateLabel, "double(18,6) unsigned not null", 0},
+#define ARGUSPRINTTOTALDUR		257
+   { "tdur", "%f", 10 , 1, ARGUS_PTYPE_DOUBLE, ARGUSPRINTTOTALDUR, ArgusPrintTotalDuration, ArgusPrintTotalDurationLabel, "double(18,6) not null", 0},
+#define ARGUSPRINTNDIR			258
+   { "ndir", "%d", 5 , 1, ARGUS_PTYPE_INT,    ARGUSPRINTDIR, ArgusPrintDirection, ArgusPrintDirectionLabel, "tinyint", 0},
 };
 
 
@@ -1665,6 +1675,7 @@ int RaProcessAddressLocality (struct ArgusParserStruct *, struct ArgusLabelerStr
 char *RaFetchAddressLocalityLabel (struct ArgusParserStruct *, struct ArgusLabelerStruct *, unsigned int *, int, int, int);
 char *RaFetchAddressLocalityGroup (struct ArgusParserStruct *, struct ArgusLabelerStruct *, unsigned int *, int, int, int);
 int RaFetchAddressLocality (struct ArgusParserStruct *, struct ArgusLabelerStruct *, unsigned int *, int, int, int);
+int ArgusResolveLocality (struct ArgusParserStruct *, struct ArgusRecordStruct *, int);
 
 struct ArgusQueueStruct *ArgusNewQueue (void);
 void ArgusDeleteQueue (struct ArgusQueueStruct *);
@@ -2010,6 +2021,8 @@ void ArgusInputFromFile(struct ArgusInput *input, struct ArgusFileInput *afi);
 #define ARGUSPRINTSRCENCAPSBUFFER	253
 #define ARGUSPRINTDSTENCAPSBUFFER	254
 #define ARGUSPRINTDSRS			255
+#define ARGUSPRINTCREATEDATE		256
+#define ARGUSPRINTTOTALDUR		257
 
 
 extern struct ArgusPrintFieldStruct RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES];
@@ -2094,6 +2107,7 @@ extern int RaProcessAddressLocality (struct ArgusParserStruct *, struct ArgusLab
 extern char *RaFetchAddressLocalityLabel (struct ArgusParserStruct *, struct ArgusLabelerStruct *, unsigned int *, int, int, int);
 extern char *RaFetchAddressLocalityGroup (struct ArgusParserStruct *, struct ArgusLabelerStruct *, unsigned int *, int, int, int);
 extern int RaFetchAddressLocality (struct ArgusParserStruct *, struct ArgusLabelerStruct *, unsigned int *, int, int, int);
+extern int ArgusResolveLocality (struct ArgusParserStruct *, struct ArgusRecordStruct *, int);
 
 extern struct ArgusQueueStruct *ArgusNewQueue (void);
 extern void ArgusDeleteQueue (struct ArgusQueueStruct *);
