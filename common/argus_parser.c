@@ -337,8 +337,14 @@ ArgusCloseParser(struct ArgusParserStruct *parser)
    if (parser->ArgusMatchGroup != NULL) {
       free(parser->ArgusMatchGroup);
       parser->ArgusMatchGroup = NULL;
-      regfree(&parser->sgpreg);
-      regfree(&parser->dgpreg);
+      if (parser->ArgusMatchSrcGroup) {
+         regfree(&parser->sgpreg);
+         parser->ArgusMatchSrcGroup = 0;
+      }
+      if (parser->ArgusMatchDstGroup) {
+         regfree(&parser->dgpreg);
+         parser->ArgusMatchDstGroup = 0;
+      }
    }
 
 /*

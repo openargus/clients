@@ -75,13 +75,14 @@ include/argus_config.h
 /examples/radhcp/example-libargus_dhcp
 
 # pythonlib
+/pythonlib/__pycache__/
 /pythonlib/argusWgan.py
 /pythonlib/argusWgan_wrap.c
 /pythonlib/build/
 /pythonlib/swig.stamp
 /pythonlib/argusPython.py
 /pythonlib/argusPython_wrap.c
-/pythonlib/_argusPython.cpython-314-darwin.so
+/pythonlib/_argusPython*.so
 
 # security-review fuzz harness build artifacts (rebuilt by build.sh / CI, not committed)
 /security-review/fuzz/build/

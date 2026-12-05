@@ -3867,23 +3867,27 @@ ArgusHandleRecord (struct ArgusParserStruct *parser, struct ArgusInput *input, s
                                     char *labelbuf;
 
                                     if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                                       if ((labelbuf = RaFetchAddressLocalityLabel (parser, labeler, &flow->ip_flow.ip_src, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH)) != NULL) {
-                                          if (regexec(&parser->sgpreg, labelbuf, 0, NULL, 0)) {
+                                       if (parser->ArgusMatchSrcGroup) {
+                                          if ((labelbuf = RaFetchAddressLocalityGroup (parser, labeler, &flow->ip_flow.ip_src, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH)) != NULL) {
+                                             if (regexec(&parser->sgpreg, labelbuf, 0, NULL, 0)) {
+                                                free(labelbuf);
+                                                return (argus->hdr.len * 4);
+                                             }
                                              free(labelbuf);
+                                          } else
                                              return (argus->hdr.len * 4);
-                                          }
-                                          free(labelbuf);
-                                       } else
-                                          return (argus->hdr.len * 4);
+                                       }
 
-                                       if ((labelbuf = RaFetchAddressLocalityLabel (parser, labeler, &flow->ip_flow.ip_dst, flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH)) != NULL) {
-                                          if (regexec(&parser->dgpreg, labelbuf, 0, NULL, 0)) {
+                                       if (parser->ArgusMatchDstGroup) {
+                                          if ((labelbuf = RaFetchAddressLocalityGroup (parser, labeler, &flow->ip_flow.ip_dst, flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH)) != NULL) {
+                                             if (regexec(&parser->dgpreg, labelbuf, 0, NULL, 0)) {
+                                                free(labelbuf);
+                                                return (argus->hdr.len * 4);
+                                             }
                                              free(labelbuf);
+                                          } else
                                              return (argus->hdr.len * 4);
-                                          }
-                                          free(labelbuf);
-                                       } else
-                                          return (argus->hdr.len * 4);
+                                       }
                                        break;
                                     }
                                  }
@@ -15811,6 +15815,8 @@ ArgusPrintSrcGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
    struct ArgusLabelerStruct *labeler;
    struct ArgusLabelStruct *label;
    char *labelbuf = NULL, *lbuf = NULL;
+   char tmpbuf[256];
+   int allocbuf = 0;
 
    if (argus->hdr.type & ARGUS_MAR) {
       if (parser->ArgusPrintXml) {
@@ -15822,7 +15828,16 @@ ArgusPrintSrcGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
          if ((lbuf = label->l_un.label) != NULL) {
             char *ptr;
             if ((ptr = strstr(lbuf, "sgrp=")) != NULL) {
-               labelbuf = &lbuf[5];
+               char *end;
+               size_t glen;
+               ptr += 5;
+               end = strchr(ptr, ':');
+               glen = end ? (size_t)(end - ptr) : strlen(ptr);
+               if (glen >= sizeof(tmpbuf))
+                  glen = sizeof(tmpbuf) - 1;
+               memcpy(tmpbuf, ptr, glen);
+               tmpbuf[glen] = '\0';
+               labelbuf = tmpbuf;
             }
          }
       }
@@ -15836,7 +15851,8 @@ ArgusPrintSrcGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
                   switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
                      case ARGUS_TYPE_IPV4: {
                         if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                           labelbuf = RaFetchAddressLocalityGroup (parser, labeler, &flow->ip_flow.ip_src, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
+                           if ((labelbuf = RaFetchAddressLocalityGroup (parser, labeler, &flow->ip_flow.ip_src, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH)) != NULL)
+                              allocbuf = 1;
                            break;
                         }
                      }
@@ -15864,6 +15880,8 @@ ArgusPrintSrcGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
                sprintf (buf, "%s ", labelbuf);
          }
       }
+      if (allocbuf)
+         free(labelbuf);
    }
 
 #ifdef ARGUSDEBUG
@@ -15879,6 +15897,8 @@ ArgusPrintDstGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
    struct ArgusLabelerStruct *labeler;
    struct ArgusLabelStruct *label;
    char *labelbuf = NULL, *lbuf = NULL;
+   char tmpbuf[256];
+   int allocbuf = 0;
 
    if (argus->hdr.type & ARGUS_MAR) {
       if (parser->ArgusPrintXml) {
@@ -15890,7 +15910,16 @@ ArgusPrintDstGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
          if ((lbuf = label->l_un.label) != NULL) {
             char *ptr;
             if ((ptr = strstr(lbuf, "dgrp=")) != NULL) {
-               labelbuf = &lbuf[5];
+               char *end;
+               size_t glen;
+               ptr += 5;
+               end = strchr(ptr, ':');
+               glen = end ? (size_t)(end - ptr) : strlen(ptr);
+               if (glen >= sizeof(tmpbuf))
+                  glen = sizeof(tmpbuf) - 1;
+               memcpy(tmpbuf, ptr, glen);
+               tmpbuf[glen] = '\0';
+               labelbuf = tmpbuf;
             }
          }
       }
@@ -15904,7 +15933,8 @@ ArgusPrintDstGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
                   switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
                      case ARGUS_TYPE_IPV4: {
                         if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                           labelbuf = RaFetchAddressLocalityGroup (parser, labeler, &flow->ip_flow.ip_dst, flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
+                           if ((labelbuf = RaFetchAddressLocalityGroup (parser, labeler, &flow->ip_flow.ip_dst, flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH)) != NULL)
+                              allocbuf = 1;
                            break;
                         }
                      }
@@ -15932,6 +15962,8 @@ ArgusPrintDstGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
                sprintf (buf, "%s ", labelbuf);
          }
       }
+      if (allocbuf)
+         free(labelbuf);
    }
 
 #ifdef ARGUSDEBUG
@@ -35263,16 +35295,18 @@ ArgusProcessGroupOptions(struct ArgusParserStruct *parser, char *group)
          if ((retn = regcomp(&parser->sgpreg, sgrp, options)) != 0) {
             char errbuf[256];
             if (regerror(retn, &parser->sgpreg, errbuf, 256))
-               ArgusLog (LOG_ERR, "ArgusProcessLabelOption: label regex error %s", errbuf);
-         }
+               ArgusLog (LOG_ERR, "ArgusProcessGroupOptions: group regex error %s", errbuf);
+         } else
+            parser->ArgusMatchSrcGroup = 1;
       }
 
       if (dgrp != NULL) {
          if ((retn = regcomp(&parser->dgpreg, dgrp, options)) != 0) {
             char errbuf[256];
             if (regerror(retn, &parser->dgpreg, errbuf, 256))
-               ArgusLog (LOG_ERR, "ArgusProcessLabelOption: label regex error %s", errbuf);
-         }
+               ArgusLog (LOG_ERR, "ArgusProcessGroupOptions: group regex error %s", errbuf);
+         } else
+            parser->ArgusMatchDstGroup = 1;
       }
    }
 }

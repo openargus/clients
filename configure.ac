@@ -1,5 +1,5 @@
 # 
-#  Argus-5.0 Client Software. Tools to read, analyze and manage Argus data.
+#  Argus-5.2 Client Software. Tools to read, analyze and manage Argus data.
 #  Copyright (c) 2000-2024 QoSient, LLC
 #  All rights reserved.
 # 
@@ -31,7 +31,7 @@ m4_include([m4/python.m4])
 
 
 AC_PREREQ([2.69])
-AC_INIT([Argus-5.0 Client Programs],[5.0.4],[bug-report@qosient.com],[argus-clients],[http://qosient.com/argus])
+AC_INIT([Argus-5.2 Client Programs],[5.2.0],[bug-report@qosient.com],[argus-clients],[http://qosient.com/argus])
 PACKAGE_RELEASE='3.6'
 AC_CONFIG_MACRO_DIR([./m4])
 AC_CONFIG_SRCDIR([clients/ra.c])

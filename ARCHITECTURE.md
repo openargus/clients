@@ -443,11 +443,12 @@ real capture data (e.g. `ra`/`radump`/`radns` against a known-good `.argus` file
 - [argus.8](../man/man8/argus.8) - Daemon command reference
 - [argus.conf.5](../man/man5/argus.conf.5) - Configuration reference
 - [../ARCHITECTURE.md](../ARCHITECTURE.md) - Daemon architecture
+- [Release Notes](RELEASE_NOTES.md) - What's new and upgrade notes for Argus Clients 5.2.0
 - [INSTALL](INSTALL) - Build instructions
 - [CONTRIBUTING.md](CONTRIBUTING.md) - Development guidelines
 - [docs/decisions/0001-radsrs-wire-record-capture.md](docs/decisions/0001-radsrs-wire-record-capture.md) - raw record capture contract for radsrs
 
 ---
 
-*Last updated: 2026-09-08*
-*Argus Clients Version: 5.0.4*
+*Last updated: 2026-12-04*
+*Argus Clients Version: 5.2.0*

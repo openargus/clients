@@ -1,5 +1,5 @@
 # 
-#  Argus-5.0 Client Software. Tools to read, analyze and manage Argus data.
+#  Argus-5.2 Client Software. Tools to read, analyze and manage Argus data.
 #  Copyright (c) 2000-2024 QoSient, LLC
 #  All rights reserved.
 # 
@@ -45,7 +45,7 @@ perlextlib = @PERL_EXT_LIB@
 
 srcdir = @srcdir@
 incdir = @prefix@/include
-docdir = @datadir@/doc/argus-clients-5.0
+docdir = @datadir@/doc/argus-clients-5.2
 
 #### End of system configuration section. ####
 
@@ -57,9 +57,11 @@ OSXPACKAGE_INSTDIRS = ./clients ./examples/rabehave ./examples/ratop ./examples/
 CLEANDIRS = @DIRS@ ./pkg ./perllib
 
 
-DISTFILES = AUTHORS CHANGES CREDITS ChangeLog INSTALL MANIFEST Makefile.in \
-	include lib man support aclocal.m4 acsite.m4 config configure configure.ac \
-	.threads bin clients examples common debian docs pkg perllib pythonlib README.rst VERSION
+DISTFILES = AUTHORS CHANGES COPYING CREDITS INSTALL INSTALL.debian MANIFEST \
+	README.md README.orig README.rst RELEASE_NOTES.md ARCHITECTURE.md \
+	CODE_OF_CONDUCT.md SECURITY.md VERSION Makefile.in \
+	include lib logo m4 man support aclocal.m4 acsite.m4 config configure \
+	configure.ac .threads bin clients examples common debian pkg perllib pythonlib
 
 .c.o:
 	$(CC) -c $(CPPFLAGS) $(DEFS) $(CFLAGS) $<
@@ -178,6 +180,7 @@ install: install-perl force installdirs
 	[ -d $(DESTDIR)$(docdir) ] || \
 		(mkdir -p $(DESTDIR)$(docdir); chmod 755 $(DESTDIR)$(docdir))
 	$(INSTALL) -m 0644 $(srcdir)/README.rst $(DESTDIR)$(docdir)
+	$(INSTALL) -m 0644 $(srcdir)/RELEASE_NOTES.md $(DESTDIR)$(docdir)
 
 install-perl:
 	@set -e ; \

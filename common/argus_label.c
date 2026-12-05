@@ -2837,7 +2837,7 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
    struct ArgusCIDRAddr *cidr, scidr, dcidr;
    char *sptr = NULL, *eptr = NULL, *ptr = NULL;
    char *tstrbuf, *tptr = NULL, *label = NULL, *group = NULL;
-   int retn = 0, locality = -1, asn = -1;
+   int retn = 0, locality = -1;
    long long i, step = 0, arange;
    unsigned int masklen = 32;
    double mstep = 0;
@@ -2907,25 +2907,10 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
 
             case ARGUS_PARSING_GROUP: {
                if (sptr != NULL) {
-                  if (strstr(sptr, "//")) {
-                     state = ARGUS_PARSING_DONE;
-                  } else
+                  if (!strstr(sptr, "//"))
                      group = sptr;
-               } else
-                  state = ARGUS_PARSING_DONE;
-               break;
-            }
-
-            case ARGUS_PARSING_ASN: {
-               if (sptr != NULL) {
-                  char *endptr = NULL;
-                  if (strstr(sptr, "//")) {
-                     state = ARGUS_PARSING_DONE;
-                  } else {
-                     asn = strtod(sptr, &endptr);
-                  }
-               } else
-                  state = ARGUS_PARSING_DONE;
+               }
+               state = ARGUS_PARSING_DONE;
                break;
             }
 
@@ -3029,10 +3014,6 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                   if (locality >= 0) {
                      labeler->prune |= ARGUS_TREE_PRUNE_LOCALITY;
                      RaLabelAddressLocality(saddr, locality);
-                  }
-                  if (asn >= 0) {
-                     labeler->prune |= ARGUS_TREE_PRUNE_ASN;
-                     RaLabelAddressAsn(saddr, asn);
                   }
                   if (group != NULL) {
                      labeler->prune |= ARGUS_TREE_PRUNE_GROUP;
@@ -4922,20 +4903,16 @@ RaAddressLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argu
 }
 
 
-static char RaLocalityLabelBuffer[256];
-
 char *
 RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
    struct ArgusLabelerStruct *labeler;
    struct RaAddressStruct *saddr = NULL, *daddr = NULL;
    char *retn = NULL;
-   int found = 0;
 
    if ((labeler = parser->ArgusLocalLabeler) != NULL) {
       if (labeler->ArgusAddrTree) {
          struct ArgusFlow *flow = (struct ArgusFlow *) argus->dsrs[ARGUS_FLOW_INDEX];
-         int slen = 0;
 
          if (flow != NULL) {
             switch(flow->hdr.subtype & 0x3F) {
@@ -4985,29 +4962,6 @@ RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
                                     }
                                  }
                               }
-                           
-                              if (saddr->asn > 0) {
-                                 struct ArgusAsnStruct *asn = (struct ArgusAsnStruct *) argus->dsrs[ARGUS_ASN_INDEX];
-
-                                 if (asn == NULL) {
-                                    if ((asn = ArgusCalloc(1, sizeof(*asn))) == NULL)
-                                       ArgusLog (LOG_ERR, "RaProcessRecord: ArgusCalloc error %s", strerror(errno));
-
-                                    asn->hdr.type              = ARGUS_ASN_DSR;
-                                    asn->hdr.subtype           = ARGUS_ASN_LOCAL;
-                                    asn->hdr.argus_dsrvl8.qual = 0;
-                                    asn->hdr.argus_dsrvl8.len  = 3;
-
-                                    argus->dsrs[ARGUS_ASN_INDEX] = (struct ArgusDSRHeader *) asn;
-                                    argus->dsrindex |= (0x01 << ARGUS_ASN_INDEX);
-
-                                    asn->src_as = saddr->asn;
-
-                                 } else {
-                                    asn->hdr.subtype   = ARGUS_ASN_LOCAL;
-                                    asn->src_as        = saddr->asn;
-                                 }
-                              }
                            }
                         }
 
@@ -5044,29 +4998,6 @@ RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
                                        nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
                                        nss->dloc = daddr->locality;
                                     }
-                                 }
-                              }
-
-                              if (daddr->asn > 0) {
-                                 struct ArgusAsnStruct *asn = (struct ArgusAsnStruct *) argus->dsrs[ARGUS_ASN_INDEX];
-
-                                 if (asn == NULL) {
-                                    if ((asn = ArgusCalloc(1, sizeof(*asn))) == NULL)
-                                       ArgusLog (LOG_ERR, "RaProcessRecord: ArgusCalloc error %s", strerror(errno));
-
-                                    asn->hdr.type              = ARGUS_ASN_DSR;
-                                    asn->hdr.subtype           = ARGUS_ASN_LOCAL;
-                                    asn->hdr.argus_dsrvl8.qual = 0;
-                                    asn->hdr.argus_dsrvl8.len  = 3;
-
-                                    argus->dsrs[ARGUS_ASN_INDEX] = (struct ArgusDSRHeader *) asn;
-                                    argus->dsrindex |= (0x01 << ARGUS_ASN_INDEX);
-
-                                    asn->dst_as = daddr->asn;
-
-                                 } else {
-                                    asn->hdr.subtype   = ARGUS_ASN_LOCAL;
-                                    asn->dst_as        = daddr->asn;
                                  }
                               }
                            }
@@ -5133,7 +5064,7 @@ RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
 
                      case ARGUS_TYPE_ARP:
                         arpsaddr = &flow->arp_flow.arp_spa;
-                        arpdaddr = &flow->arp_flow.arp_spa;
+                        arpdaddr = &flow->arp_flow.arp_tpa;
 
                         struct RaAddressStruct node;
 
@@ -5177,29 +5108,6 @@ RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
                                     }
                                  }
                               }
-                           
-                              if (saddr->asn > 0) {
-                                 struct ArgusAsnStruct *asn = (struct ArgusAsnStruct *) argus->dsrs[ARGUS_ASN_INDEX];
-
-                                 if (asn == NULL) {
-                                    if ((asn = ArgusCalloc(1, sizeof(*asn))) == NULL)
-                                       ArgusLog (LOG_ERR, "RaProcessRecord: ArgusCalloc error %s", strerror(errno));
-
-                                    asn->hdr.type              = ARGUS_ASN_DSR;
-                                    asn->hdr.subtype           = ARGUS_ASN_LOCAL;
-                                    asn->hdr.argus_dsrvl8.qual = 0;
-                                    asn->hdr.argus_dsrvl8.len  = 3;
-
-                                    argus->dsrs[ARGUS_ASN_INDEX] = (struct ArgusDSRHeader *) asn;
-                                    argus->dsrindex |= (0x01 << ARGUS_ASN_INDEX);
-
-                                    asn->src_as = saddr->asn;
-
-                                 } else {
-                                    asn->hdr.subtype   = ARGUS_ASN_LOCAL;
-                                    asn->src_as        = saddr->asn;
-                                 }
-                              }
                            }
                         }
 
@@ -5238,29 +5146,6 @@ RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
                                     }
                                  }
                               }
-
-                              if (daddr->asn > 0) {
-                                 struct ArgusAsnStruct *asn = (struct ArgusAsnStruct *) argus->dsrs[ARGUS_ASN_INDEX];
-
-                                 if (asn == NULL) {
-                                    if ((asn = ArgusCalloc(1, sizeof(*asn))) == NULL)
-                                       ArgusLog (LOG_ERR, "RaProcessRecord: ArgusCalloc error %s", strerror(errno));
-
-                                    asn->hdr.type              = ARGUS_ASN_DSR;
-                                    asn->hdr.subtype           = ARGUS_ASN_LOCAL;
-                                    asn->hdr.argus_dsrvl8.qual = 0;
-                                    asn->hdr.argus_dsrvl8.len  = 3;
-
-                                    argus->dsrs[ARGUS_ASN_INDEX] = (struct ArgusDSRHeader *) asn;
-                                    argus->dsrindex |= (0x01 << ARGUS_ASN_INDEX);
-
-                                    asn->dst_as = daddr->asn;
-
-                                 } else {
-                                    asn->hdr.subtype   = ARGUS_ASN_LOCAL;
-                                    asn->dst_as        = daddr->asn;
-                                 }
-                              }
                            }
                         }
                         break;
@@ -5268,23 +5153,8 @@ RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
                }
             }
          }
-
-         if (saddr && saddr->label) {
-            slen = snprintf(RaLocalityLabelBuffer, sizeof(RaLocalityLabelBuffer),
-                            "sloc=%s", saddr->label);
-            found++;
-         }
-         if (daddr && daddr->label) {
-            snprintf(&RaLocalityLabelBuffer[slen],
-                     sizeof(RaLocalityLabelBuffer) - slen,
-                     "%sdloc=%s", found ? ":" : "", daddr->label);
-            found++;
-         }
       }
    }
-
-   if (found)
-      retn = RaLocalityLabelBuffer;
 
    return (retn);
 }

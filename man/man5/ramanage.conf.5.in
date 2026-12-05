@@ -4,7 +4,7 @@
 .\" All rights reserved.
 .\"
 .\"
-.TH RAMANAGE.CONF 5 "13 November 2018" "ramanage.conf 5.0.3"
+.TH RAMANAGE.CONF 5 "December 4, 2026" "ramanage.conf 5.2.0"
 .SH NAME
 \fBramanage.conf\fP \- \fBramanage\fP configuration options
 .SH SYNOPSIS

@@ -4,7 +4,7 @@
 .\" All rights reserved.
 .\"
 .\"
-.TH RALABEL.CONF 1 "02 June 2016" "ralabel.conf 5.0.3"
+.TH RALABEL.CONF 5 "December 4, 2026" "ralabel.conf 5.2.0"
 .SH NAME
 \fBralabel.conf\fP \- \fBralabel\fP resource file.
 .SH SYNOPSIS
@@ -115,6 +115,21 @@ a match,  add a "cont" to the end of the matching rule.
 .nf
 \fBRALABEL_ARGUS_FLOW\fP=yes
 \fBRALABEL_ARGUS_FLOW_FILE\fP="/usr/local/argus/argus-flow-file"
+.fi
+
+
+.SH Netspatial Locality and Group Labeling
+
+Locality scoring and hierarchical group classification assign 8-bit locality
+scores (\fB0-255\fP) to the \fBlocal\fP DSR (\fBsloc\fP, \fBdloc\fP) and optional
+group classification names printed and matched via \fBsgrp\fP and \fBdgrp\fP.
+By default, locality values fill in unset fields without overwriting existing
+scores unless \fBRALABEL_LOCALITY_OVERWRITE=yes\fP is specified in the locality
+configuration file.
+
+.nf
+\fBRALABEL_LOCALITY\fP=yes
+\fBRALABEL_LOCALITY_FILE\fP="/usr/local/argus/ralocality.conf"
 .fi
 
 

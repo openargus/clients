@@ -43,6 +43,11 @@ per-fix-test pattern.
   DSR fixtures and verifies byte-order conversion, JSON role visibility, exact-length
   canonicalization, raw pass-through, role-preserving `racluster` conflict behavior, and
   `rmon` non-reversal of reporter/claimed identities.
+- **Netspatial locality & group (`sgrp`/`dgrp`) labeling**: `test_locality_and_groups.sh`
+  verifies `ralocality.conf` parsing, `RaLocalityLabel` `sloc`/`dloc` and `loc = min(sloc, dloc)`
+  scoring without `ASN` or `label` side effects, fill-if-empty vs. `RALABEL_LOCALITY_OVERWRITE=yes`
+  behavior, ARP `arp_tpa` destination locality lookup, `:`-delimited `sgrp=`/`dgrp=` label
+  extraction, and `-M group=...` regex filtering.
 
 ## Running locally
 
