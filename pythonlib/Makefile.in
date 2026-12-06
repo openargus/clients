@@ -64,10 +64,10 @@ $(EXTENSION): swig.stamp
 # multiple targets (left side of the colon) seems to confuse parallel make.
 # create intermediate file swig.stamp instead.
 argusPython_wrap.c: swig.stamp
-swig.stamp: argusPython.i argusPython.c argusPython_reader.c argusPython_reader.h setup.py ../lib/argus_common.a ../lib/argus_client.a
+swig.stamp: argusPython.i argusPython.c argusPython_reader.c argusPython_reader.h setup.py Makefile ../lib/argus_common.a ../lib/argus_client.a
 	swig -python argusPython.i
 	# setup.py invokes its own compiler, so forward configure's compiler and linker flags.
-	CPPFLAGS="$(CPPFLAGS) $(INCLS)" ARGUS_PYTHON_LINK_ARGS="$(COMPATLIB) $(MYSQLLIB)" $(PYTHON) setup.py build_ext --inplace --force
+	CPPFLAGS="$(CPPFLAGS) $(INCLS)" ARGUS_PYTHON_LINK_ARGS="$(COMPATLIB) $(MYSQLLIB) @LIBCURL@" $(PYTHON) setup.py build_ext --inplace --force
 	touch swig.stamp
 
 install: $(EXTENSION)

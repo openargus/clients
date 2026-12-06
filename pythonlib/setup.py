@@ -18,7 +18,7 @@ if sys.platform == "darwin":
 
 
 ROOT = Path(__file__).resolve().parent.parent
-libraries = ["m", "z", "curl"]
+libraries = ["m", "z"]
 if sys.platform != "darwin":
     libraries.append("dl")
 
