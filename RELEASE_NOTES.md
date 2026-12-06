@@ -52,15 +52,16 @@ For the complete commit history, see `git log` or <https://github.com/openargus/
 
 ### Reliability & Bug Fixes
 
+- **`radium` output rotation ([#46](https://github.com/openargus/clients/issues/46))**: `radium` now writes the initial Management Audit Record (MAR) to each new Argus output file after rotation, so `ra` can read the flows that follow. Verified on Debian across two consecutive rotations with synthetic flows and no `radium` restart.
 - **TCP Retransmission Printing**: Fixed `retrans`, `sretrans`, and `dretrans` formatters to read TCP performance DSR retransmission counters rather than inspecting only UDT DSRs.
 - **Scale-Aware Jitter DSR Merging**: Normalized millisecond- and second-scaled Jitter DSRs to microseconds prior to `racluster` aggregation, preserved directional qualifier bits, and widened intermediate sample-count arithmetic to avoid overflow.
 - **`racount` OOM / JSON Merge Leak & WLAN Protocol Tallying**: Fixed a JSON metadata-merging memory leak in `json_merge_value()` that caused out-of-memory faults in `racount` (and `racluster`) on large JSON-annotated streams, isolated `ARGUS_TYPE_WLAN` flow aggregation from `ARGUS_TYPE_ETHER` fallthrough in `racount`, and widened the EtherType tally loop across the full `0x10000` protocol table.
-- **`ratimerange` Empty-Input Handling & `rabehave` Baseline Docs**: Suppressed bogus timestamp range output in `ratimerange` when zero flow records match the input stream, and documented `-M baseline=<flowFile>` in `rabehave.1`.
+- **`ratimerange` Empty-Input Handling & `rabehave` Baseline Docs**: `ratimerange` exits successfully without printing a range when no records match or the input contains only the initial MAR. Documented `-M baseline=<flowFile>` in `rabehave.1`.
 
 ### Build, Packaging, CI & Documentation
 
 - **Build & Packaging**:
-  - Fixed top-level `Makefile.in` `install` targets so sub-make failures abort immediately (`set -e`) rather than being masked (`F-CL-52`), and resolved `offsetof()` portability via `<stddef.h>`.
+  - Fixed the top-level and nested examples `install` loops so sub-make failures abort immediately (`F-CL-52`), and resolved `offsetof()` portability via `<stddef.h>`.
   - Updated `VERSION`, `configure.ac` / `configure`, `include/argus_def.h` / `include/argus_main.h` (`MINOR_VERSION_2`), `Makefile.in` (`DISTFILES` and `docdir` `share/doc/argus-clients-5.2`), `lib/argus-clients.spec.in`, `bin/argusclientbug`, and all 41 man pages under `man/man1/`, `man/man5/`, and `man/man8/` for `5.2.0`.
   - Replaced the legacy `ChangeLog` stub with `RELEASE_NOTES.md` (with full commit history tracked via `git log`), and added a top-level `README.md`.
 - **Automated Regression & Fuzz Testing**:

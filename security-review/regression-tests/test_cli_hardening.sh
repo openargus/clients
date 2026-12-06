@@ -2,8 +2,8 @@
 # CLI regression tests for pre-5.2.0 client signal, grep, and radium relay hardening.
 #
 # Verifies:
-# 1. bin/ratimerange exits cleanly on SIGTERM when reading an idle live stream
-#    with zero flow records (RaTimeRangeFlows == 0).
+# 1. bin/ratimerange prints no range for an initial MAR alone and exits
+#    cleanly on SIGTERM when reading an idle live stream.
 # 2. bin/ragrep -f <expression-file> handles multi-line backslash-continued
 #    patterns, comments, and oversized lines (> ARGUS_GREP_BUFFER) cleanly.
 # 3. bin/radium with RADIUM_CLASSIFIER_FILE (ralabel/ralocality) merges
@@ -54,22 +54,36 @@ if [ ! -f "$FIXTURE" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 1. ratimerange clean exit on SIGTERM with 0 flow records
+# 1. ratimerange with an initial MAR alone, on disk and on a live stream
 # ---------------------------------------------------------------------------
 HOLD_READY="$TMPDIR_TEST/hold.port"
 TR_OUT="$TMPDIR_TEST/ratimerange.out"
 TR_ERR="$TMPDIR_TEST/ratimerange.err"
 
-python3 - "$FIXTURE" "$HOLD_READY" <<'PY' >"$TMPDIR_TEST/server.log" 2>&1 &
+MAR_ONLY="$TMPDIR_TEST/initial-mar.argus"
+python3 - "$FIXTURE" "$MAR_ONLY" <<'PY' || exit 1
+from pathlib import Path
+import sys
+
+blob = Path(sys.argv[1]).read_bytes()
+length = 4 * int.from_bytes(blob[2:4], "big")
+assert blob[:2] == b"\x85\x10" and 4 < length <= len(blob)
+Path(sys.argv[2]).write_bytes(blob[:length])
+PY
+
+if HOME="$HOME_TEST" "$RATIMERANGE_BIN" -X -u -r "$MAR_ONLY" >"$TR_OUT" 2>"$TR_ERR" && [ ! -s "$TR_OUT" ]; then
+   pass "ratimerange returned success without printing a range for an initial MAR alone"
+else
+   fail "ratimerange should exit 0 with empty stdout for an initial MAR alone"
+fi
+
+python3 - "$MAR_ONLY" "$HOLD_READY" <<'PY' >"$TMPDIR_TEST/server.log" 2>&1 &
 import socket
-import struct
 import sys
 import time
 
-fixture_path, ready_path = sys.argv[1:]
-blob = open(fixture_path, "rb").read()
-mar_words = struct.unpack_from("!H", blob, 2)[0]
-mar_only = blob[: mar_words * 4]
+mar_path, ready_path = sys.argv[1:]
+mar_only = open(mar_path, "rb").read()
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -113,7 +127,7 @@ else
       # With 0 FAR records, ArgusExitStatus may be 0 or 1 depending on MAR state,
       # but ratimerange must terminate promptly without hanging or crashing on signal.
       if [ "$RC" -lt 128 ]; then
-         pass "ratimerange exited promptly on SIGTERM when RaTimeRangeFlows == 0"
+         pass "ratimerange exited promptly on SIGTERM with no flow records"
       else
          fail "ratimerange died with signal exit status $RC"
       fi
@@ -121,7 +135,7 @@ else
       kill -9 "$CLIENT_PID" 2>/dev/null
       wait "$CLIENT_PID" 2>/dev/null
       CLIENT_PID=""
-      fail "ratimerange hung after SIGTERM when RaTimeRangeFlows == 0"
+      fail "ratimerange hung after SIGTERM with no flow records"
    fi
 fi
 

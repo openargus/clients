@@ -41,13 +41,12 @@
 #endif
 
 #include <ctype.h>
-#include <stddef.h>
+#include <stdlib.h>
 
 #include "argus_debug.h"
 #include "argus_json.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 void skip_whitespace(const char**);

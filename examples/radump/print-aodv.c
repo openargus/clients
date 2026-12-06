@@ -36,7 +36,6 @@
 
 #include <unistd.h>
 #include <stdlib.h>
-#include <stddef.h>
 
 #include <rabins.h>
 #include <argus_util.h>

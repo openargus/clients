@@ -11,7 +11,6 @@
 #ifndef ARGUS_RADSRS_H
 #define ARGUS_RADSRS_H
 
-#include <stddef.h>
 #include <stdio.h>
 
 struct ArgusRecordStruct;

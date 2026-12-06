@@ -94,7 +94,7 @@ ratimerange: ../common
 ratemplate: ../common
 
 install:  force
-	@for i in  $(DIRS) ; do \
+	@set -e ; for i in  $(DIRS) ; do \
 		if [ -d $$i ] ; then \
 		echo "making in $$i"; \
 		(cd $$i > /dev/null; $(MAKE) install ); \

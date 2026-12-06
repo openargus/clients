@@ -47,9 +47,7 @@
 #include <signal.h>
 #include <ctype.h>
 
-long long RaTimeRangeFlows = 0;
-struct timeval RaStartTime = {0x7FFFFFFF, 0x7FFFFFFF};
-struct timeval RaEndTime   = {0x00000000, 0x00000000};
+static struct timeval RaStartTime, RaEndTime;
 
 void
 ArgusClientInit (struct ArgusParserStruct *parser)
@@ -86,19 +84,15 @@ RaParseComplete (int sig)
 {
    if ((sig >= 0) && (ArgusParser != NULL)) {
       if (!ArgusParser->RaParseCompleting++) {
-         if (RaTimeRangeFlows > 0) {
+         if (RaStartTime.tv_sec && RaEndTime.tv_sec) {
             char sbuf[128], ebuf[128];
 
-            sbuf[0] = '\0';
-            ebuf[0] = '\0';
+            sbuf[0] = ebuf[0] = '\0';
+            ArgusPrintTime(ArgusParser, sbuf, sizeof(sbuf), &RaStartTime);
+            ArgusPrintTime(ArgusParser, ebuf, sizeof(ebuf), &RaEndTime);
 
-            if (ArgusParser->ArgusTotalRecords > 0) {
-               ArgusPrintTime(ArgusParser, sbuf, sizeof(sbuf), &RaStartTime);
-               ArgusPrintTime(ArgusParser, ebuf, sizeof(ebuf), &RaEndTime);
-
-               printf ("%s - %s\n", sbuf, ebuf);
-               fflush (stdout);
-            }
+            printf ("%s - %s\n", sbuf, ebuf);
+            fflush (stdout);
          }
 
 #ifdef ARGUSDEBUG
@@ -195,30 +189,34 @@ usage ()
 }
 
 
+static void
+RaUpdateStartTime(const struct ArgusTime *time)
+{
+   struct timeval stamp = {time->tv_sec, time->tv_usec};
+
+   if (stamp.tv_sec && (!RaStartTime.tv_sec || timercmp(&stamp, &RaStartTime, <)))
+      RaStartTime = stamp;
+}
+
+static void
+RaUpdateEndTime(const struct ArgusTime *time)
+{
+   struct timeval stamp = {time->tv_sec, time->tv_usec};
+
+   if (stamp.tv_sec && (!RaEndTime.tv_sec || timercmp(&stamp, &RaEndTime, >)))
+      RaEndTime = stamp;
+}
+
 void
 RaProcessRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
    switch (argus->hdr.type & 0xF0) {
       case ARGUS_MAR: {
          struct ArgusRecord *rec = (struct ArgusRecord *)argus->dsrs[0];
-         if ((rec->hdr.cause & 0xF0) == ARGUS_START) {
-            if (rec->ar_un.mar.now.tv_sec)
-               if ((RaStartTime.tv_sec  > rec->ar_un.mar.now.tv_sec) ||
-                  ((RaStartTime.tv_sec == rec->ar_un.mar.now.tv_sec) &&
-                  (RaStartTime.tv_usec > rec->ar_un.mar.now.tv_usec))) {
-                  RaStartTime.tv_sec  = rec->ar_un.mar.now.tv_sec;
-                  RaStartTime.tv_usec = rec->ar_un.mar.now.tv_usec;
-               }
-
-         } else 
-            if (rec->ar_un.mar.now.tv_sec)
-               if ((RaEndTime.tv_sec  < rec->ar_un.mar.now.tv_sec) ||
-                  ((RaEndTime.tv_sec == rec->ar_un.mar.now.tv_sec) &&
-                  (RaEndTime.tv_usec < rec->ar_un.mar.now.tv_usec))) {
-                  RaEndTime.tv_sec  = rec->ar_un.mar.now.tv_sec;
-                  RaEndTime.tv_usec = rec->ar_un.mar.now.tv_usec;
-               }
-         RaTimeRangeFlows++;
+         if ((rec->hdr.cause & 0xF0) == ARGUS_START)
+            RaUpdateStartTime(&rec->ar_un.mar.now);
+         else
+            RaUpdateEndTime(&rec->ar_un.mar.now);
          break;
       }
 
@@ -232,55 +230,12 @@ RaProcessRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
          struct ArgusTimeObject *time = (void *)argus->dsrs[ARGUS_TIME_INDEX];
 
          if (time != NULL) {
-            if (time->src.start.tv_sec) 
-            if ((RaStartTime.tv_sec  > time->src.start.tv_sec) ||
-               ((RaStartTime.tv_sec == time->src.start.tv_sec) &&
-                (RaStartTime.tv_usec > time->src.start.tv_usec))) {
-               RaStartTime.tv_sec  = time->src.start.tv_sec;
-               RaStartTime.tv_usec = time->src.start.tv_usec;
-            }
-
-            if (time->dst.start.tv_sec) 
-            if ((RaStartTime.tv_sec  > time->dst.start.tv_sec) ||
-               ((RaStartTime.tv_sec == time->dst.start.tv_sec) &&
-                (RaStartTime.tv_usec > time->dst.start.tv_usec))) {
-               RaStartTime.tv_sec  = time->dst.start.tv_sec;
-               RaStartTime.tv_usec = time->dst.start.tv_usec;
-            }
-
-            if (time->src.start.tv_sec) 
-            if ((RaEndTime.tv_sec  < time->src.start.tv_sec) ||
-               ((RaEndTime.tv_sec == time->src.start.tv_sec) &&
-                (RaEndTime.tv_usec < time->src.start.tv_usec))) {
-               RaEndTime.tv_sec  = time->src.start.tv_sec;
-               RaEndTime.tv_usec = time->src.start.tv_usec;
-            }
-
-            if (time->src.end.tv_sec) 
-            if ((RaEndTime.tv_sec  < time->src.end.tv_sec) ||
-               ((RaEndTime.tv_sec == time->src.end.tv_sec) &&
-                (RaEndTime.tv_usec < time->src.end.tv_usec))) {
-               RaEndTime.tv_sec  = time->src.end.tv_sec;
-               RaEndTime.tv_usec = time->src.end.tv_usec;
-            }
-
-            if (time->dst.start.tv_sec) 
-            if ((RaEndTime.tv_sec  < time->dst.start.tv_sec) ||
-               ((RaEndTime.tv_sec == time->dst.start.tv_sec) &&
-                (RaEndTime.tv_usec < time->dst.start.tv_usec))) {
-               RaEndTime.tv_sec  = time->dst.start.tv_sec;
-               RaEndTime.tv_usec = time->dst.start.tv_usec;
-            }
-
-            if (time->dst.end.tv_sec) 
-            if ((RaEndTime.tv_sec  < time->dst.end.tv_sec) ||
-               ((RaEndTime.tv_sec == time->dst.end.tv_sec) &&
-                (RaEndTime.tv_usec < time->dst.end.tv_usec))) {
-               RaEndTime.tv_sec  = time->dst.end.tv_sec;
-               RaEndTime.tv_usec = time->dst.end.tv_usec;
-            }
-
-            RaTimeRangeFlows++;
+            RaUpdateStartTime(&time->src.start);
+            RaUpdateStartTime(&time->dst.start);
+            RaUpdateEndTime(&time->src.start);
+            RaUpdateEndTime(&time->src.end);
+            RaUpdateEndTime(&time->dst.start);
+            RaUpdateEndTime(&time->dst.end);
          }
          break;
       }
