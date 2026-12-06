@@ -155,6 +155,11 @@ ArgusInitializeParser(struct ArgusParserStruct *parser)
       parser->ArgusOutputs[i] = NULL;
    }
 
+   parser->ArgusFilterFiledes[0] = -1;
+   parser->ArgusFilterFiledes[1] = -1;
+   parser->ArgusControlFiledes[0] = -1;
+   parser->ArgusControlFiledes[1] = -1;
+
    parser->ArgusListens = 0;
 
    parser->ArgusInputList = ArgusNewList();
@@ -297,8 +302,42 @@ ArgusCloseParser(struct ArgusParserStruct *parser)
    if (parser->ArgusProgramOptions != NULL)
       free(parser->ArgusProgramOptions);
 
+   if (parser->ArgusGeneratorConfig != NULL)
+      free(parser->ArgusGeneratorConfig);
+
    if (parser->MySQLDBEngine != NULL)
-      free(ArgusParser->MySQLDBEngine);
+      free(parser->MySQLDBEngine);
+
+   if (parser->estr != NULL) {
+      int i;
+      free(parser->estr);
+      parser->estr = NULL;
+      for (i = 0; i < parser->ArgusRegExItems; i++)
+         regfree(&parser->upreg[i]);
+      parser->ArgusRegExItems = 0;
+   }
+
+   if (parser->ArgusMatchLabel != NULL) {
+      free(parser->ArgusMatchLabel);
+      parser->ArgusMatchLabel = NULL;
+   }
+   if (parser->ArgusMatchLabelCompiled) {
+      regfree(&parser->lpreg);
+      parser->ArgusMatchLabelCompiled = 0;
+   }
+
+   if (parser->ArgusMatchGroup != NULL) {
+      free(parser->ArgusMatchGroup);
+      parser->ArgusMatchGroup = NULL;
+   }
+   if (parser->ArgusMatchSrcGroup) {
+      regfree(&parser->sgpreg);
+      parser->ArgusMatchSrcGroup = 0;
+   }
+   if (parser->ArgusMatchDstGroup) {
+      regfree(&parser->dgpreg);
+      parser->ArgusMatchDstGroup = 0;
+   }
 
    parser->debugflag = 0;
 
@@ -320,32 +359,6 @@ ArgusCloseParser(struct ArgusParserStruct *parser)
    }
  
    totaltime = (double) timediff.tv_sec + (((double) timediff.tv_usec)/1000000.0);
-
-   if (parser->estr != NULL) {
-      int i;
-      free(parser->estr);
-      for (i = 0; i < parser->ArgusRegExItems; i++)
-         regfree(&parser->upreg[i]);
-   }
-
-   if (parser->ArgusMatchLabel != NULL) {
-      free(parser->ArgusMatchLabel);
-      parser->ArgusMatchLabel = NULL;
-      regfree(&parser->lpreg);
-   }
-
-   if (parser->ArgusMatchGroup != NULL) {
-      free(parser->ArgusMatchGroup);
-      parser->ArgusMatchGroup = NULL;
-      if (parser->ArgusMatchSrcGroup) {
-         regfree(&parser->sgpreg);
-         parser->ArgusMatchSrcGroup = 0;
-      }
-      if (parser->ArgusMatchDstGroup) {
-         regfree(&parser->dgpreg);
-         parser->ArgusMatchDstGroup = 0;
-      }
-   }
 
 /*
    {

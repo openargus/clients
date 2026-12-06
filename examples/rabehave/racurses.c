@@ -910,7 +910,9 @@ ArgusProcessTerminator(WINDOW *win, int status, int ch)
                      }
                   } else
                   if ((tzptr = strstr (tok, "label=")) != NULL) {
-                     parser->ArgusMatchLabel++;
+                     if (parser->ArgusMatchLabel != NULL)
+                        free(parser->ArgusMatchLabel);
+                     parser->ArgusMatchLabel = strdup(&tok[6]);
                      ArgusProcessLabelOptions(parser, &tok[6]);
                   } else
                   if ((tzptr = strstr (tok, "dsrs=")) != NULL) {
@@ -3946,13 +3948,14 @@ argus_command_string(void)
                free(ArgusParser->estr);
             ArgusParser->estr = strdup(RaCommandInputStr);
 
-            if ((ArgusParser->estr[0] == 's') && (ArgusParser->estr[1] == ':')) {
+            if (ArgusParser->estr != NULL) {
+               if ((ArgusParser->estr[0] == 's') && (ArgusParser->estr[1] == ':')) {
                   ArgusParser->ArgusGrepDestination = 0;
-                  ArgusParser->estr = &ArgusParser->estr[2];
-            }
-            if ((ArgusParser->estr[0] == 'd') && (ArgusParser->estr[1] == ':')) {
+                  memmove(ArgusParser->estr, &ArgusParser->estr[2], strlen(&ArgusParser->estr[2]) + 1);
+               } else if ((ArgusParser->estr[0] == 'd') && (ArgusParser->estr[1] == ':')) {
                   ArgusParser->ArgusGrepSource = 0;
-                  ArgusParser->estr = &ArgusParser->estr[2];
+                  memmove(ArgusParser->estr, &ArgusParser->estr[2], strlen(&ArgusParser->estr[2]) + 1);
+               }
             }
 
             break;

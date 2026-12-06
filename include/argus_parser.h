@@ -436,8 +436,10 @@ struct ArgusParserStruct {
    char RaOutputStarted; 
    char ArgusGrepSource;
    char ArgusGrepDestination;
+   char ArgusMatchLabelCompiled;
    char ArgusMatchSrcGroup;
    char ArgusMatchDstGroup;
+   char ArgusNoPopen;
    char ArgusAutoId;
    char ArgusPrintPortZero;
    char ArgusPrintHashZero;

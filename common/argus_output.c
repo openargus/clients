@@ -196,12 +196,12 @@ ArgusReleaseWireBuffer(struct ArgusWireFmtBuffer *awf)
 static void
 DrainArgusSocketQueue(struct ArgusClientData *client)
 {
-   struct ArgusSocketStruct *asock = client->sock;
-   struct ArgusListStruct *list = asock->ArgusOutputList;
+   struct ArgusSocketStruct *asock = client ? client->sock : NULL;
+   struct ArgusListStruct *list;
    struct ArgusWireFmtBuffer *awf;
    struct ArgusQueueNode *node;
 
-   if (asock == NULL)
+   if (asock == NULL || (list = asock->ArgusOutputList) == NULL)
       return;
 
    while ((node = (struct ArgusQueueNode *)ArgusPopFrontList(list, ARGUS_NOLOCK)) != NULL) {
@@ -2167,19 +2167,26 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 
                      case ARGUS_LABEL_INDEX: {
                         struct ArgusLabelStruct *label  = (struct ArgusLabelStruct *) dsr;
-                        int labelen = 0, slen = 0;
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
+                        int labelen = 0, slen = 0, words = 0;
 
                         if (label->l_un.label != NULL)
                            slen = strlen(label->l_un.label);
+                        if (slen > 254 * 4)
+                           slen = 254 * 4;
                         
                         if (slen > 0) {
-                           labelen = (label->hdr.argus_dsrvl8.len - 1) * 4;
-                           *dsrptr++ = *(unsigned int *)dsr;
+                           words = (slen + 3) / 4;
+                           labelen = words * 4;
+                           *dsrptr = *(unsigned int *)dsr;
+                           hdr->subtype &= ~ARGUS_LEN_16BITS;
+                           hdr->argus_dsrvl8.len = 1 + words;
+                           dsrptr++;
                            bcopy ((char *)label->l_un.label, (char *)dsrptr, slen);
                            if (labelen > slen)
                               bzero(&((char *)dsrptr)[slen], labelen - slen);
-                           dsrptr += (labelen + 3)/4;
-                           len = 1 + ((labelen + 3)/4);
+                           dsrptr += words;
+                           len = 1 + words;
                         } else
                            len = 0;
                         break;
@@ -2196,7 +2203,8 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         *dsrptr++ = encaps->dst;
                         len = 3;
 
-                        if ((encaps->slen > 0) || (encaps->dlen > 0)) {
+                        if (((encaps->slen > 0) || (encaps->dlen > 0)) &&
+                            ArgusEncapsWords(encaps->slen, encaps->dlen) <= 255) {
                            slen = (encaps->slen + 3) / 4;
                            dlen = (encaps->dlen + 3) / 4;
 
@@ -2206,6 +2214,8 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (slen > 0) {
                               if (encaps->sbuf != NULL)
                                  bcopy((char *)encaps->sbuf, (char *)dsrptr, encaps->slen);
+                              else
+                                 bzero((char *)dsrptr, encaps->slen);
                               if ((slen * 4) > encaps->slen)
                                  bzero(&((char *)dsrptr)[encaps->slen], (slen * 4) - encaps->slen);
                               dsrptr += slen;
@@ -2214,12 +2224,15 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (dlen > 0) {
                               if (encaps->dbuf != NULL)
                                  bcopy((char *)encaps->dbuf, (char *)dsrptr, encaps->dlen);
+                              else
+                                 bzero((char *)dsrptr, encaps->dlen);
                               if ((dlen * 4) > encaps->dlen)
                                  bzero(&((char *)dsrptr)[encaps->dlen], (dlen * 4) - encaps->dlen);
                               dsrptr += dlen;
                               len += dlen;
                            }
                         }
+                        hdr->subtype &= ~ARGUS_LEN_16BITS;
                         hdr->argus_dsrvl8.len = len;
                         break;
                      }
@@ -2431,8 +2444,13 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         break;
 
                      case ARGUS_CONTEXT_INDEX: {
-                        for (x = 0; x < len; x++)
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
+                        int words = (int)(sizeof(struct ArgusContextStruct) / 4);
+                        for (x = 0; x < words; x++)
                            *dsrptr++ = ((unsigned int *)rec->dsrs[y])[x];
+                        hdr->subtype &= ~ARGUS_LEN_16BITS;
+                        hdr->argus_dsrvl8.len = words;
+                        len = words;
                         break;
                      }
 
@@ -3098,19 +3116,26 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 
                      case ARGUS_LABEL_INDEX: {
                         struct ArgusLabelStruct *label  = (struct ArgusLabelStruct *) dsr;
-                        int labelen = 0, slen = 0;
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
+                        int labelen = 0, slen = 0, words = 0;
 
                         if (label->l_un.label != NULL)
                            slen = strlen(label->l_un.label);
+                        if (slen > 254 * 4)
+                           slen = 254 * 4;
                         
                         if (slen > 0) {
-                           labelen = (label->hdr.argus_dsrvl8.len - 1) * 4;
-                           *dsrptr++ = *(unsigned int *)dsr;
+                           words = (slen + 3) / 4;
+                           labelen = words * 4;
+                           *dsrptr = *(unsigned int *)dsr;
+                           hdr->subtype &= ~ARGUS_LEN_16BITS;
+                           hdr->argus_dsrvl8.len = 1 + words;
+                           dsrptr++;
                            bcopy ((char *)label->l_un.label, (char *)dsrptr, slen);
                            if (labelen > slen)
                               bzero(&((char *)dsrptr)[slen], labelen - slen);
-                           dsrptr += (labelen + 3)/4;
-                           len = 1 + ((labelen + 3)/4);
+                           dsrptr += words;
+                           len = 1 + words;
                         } else
                            len = 0;
                         break;
@@ -3127,7 +3152,8 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         *dsrptr++ = encaps->dst;
                         len = 3;
 
-                        if ((encaps->slen > 0) || (encaps->dlen > 0)) {
+                        if (((encaps->slen > 0) || (encaps->dlen > 0)) &&
+                            ArgusEncapsWords(encaps->slen, encaps->dlen) <= 255) {
                            slen = (encaps->slen + 3) / 4;
                            dlen = (encaps->dlen + 3) / 4;
 
@@ -3137,6 +3163,8 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (slen > 0) {
                               if (encaps->sbuf != NULL)
                                  bcopy((char *)encaps->sbuf, (char *)dsrptr, encaps->slen);
+                              else
+                                 bzero((char *)dsrptr, encaps->slen);
                               if ((slen * 4) > encaps->slen)
                                  bzero(&((char *)dsrptr)[encaps->slen], (slen * 4) - encaps->slen);
                               dsrptr += slen;
@@ -3145,12 +3173,15 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (dlen > 0) {
                               if (encaps->dbuf != NULL)
                                  bcopy((char *)encaps->dbuf, (char *)dsrptr, encaps->dlen);
+                              else
+                                 bzero((char *)dsrptr, encaps->dlen);
                               if ((dlen * 4) > encaps->dlen)
                                  bzero(&((char *)dsrptr)[encaps->dlen], (dlen * 4) - encaps->dlen);
                               dsrptr += dlen;
                               len += dlen;
                            }
                         }
+                        hdr->subtype &= ~ARGUS_LEN_16BITS;
                         hdr->argus_dsrvl8.len = len;
                         break;
                      }

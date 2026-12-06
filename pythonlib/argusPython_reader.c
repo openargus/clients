@@ -39,7 +39,9 @@
 
 #define ARGUS_PYTHON_READER_CAPSULE "argusPython.Reader"
 #define ARGUS_PYTHON_DEFAULT_BATCH_SIZE 65536UL
-#define ARGUS_PYTHON_DEFAULT_MAX_BYTES (8UL * 1024UL * 1024UL)
+#define ARGUS_PYTHON_MAX_BATCH_SIZE     (1UL << 20)
+#define ARGUS_PYTHON_DEFAULT_MAX_BYTES  (8UL * 1024UL * 1024UL)
+#define ARGUS_PYTHON_MAX_RAW_BYTES      (512UL * 1024UL * 1024UL)
 
 #define READER_FIELD_SEQUENCE       (1U << 0)
 #define READER_FIELD_RECORD_TYPE    (1U << 1)
@@ -114,6 +116,7 @@ struct ArgusPythonReaderBatch {
 
 struct ArgusPythonReader {
    struct ArgusParserStruct *parser;
+   struct ArgusParserStruct *saved_parser;
    struct ArgusPythonReaderSource *sources;
    struct ArgusPythonReaderSource *sources_tail;
    struct ArgusPythonReaderBatch batch;
@@ -581,7 +584,8 @@ ArgusPythonReaderFinish(struct ArgusPythonReader *reader)
       parser->ArgusLocalFilter = NULL;
       ArgusCloseParser(parser);
       if (ArgusParser == parser)
-         ArgusParser = NULL;
+         ArgusParser = reader->saved_parser;
+      reader->saved_parser = NULL;
       reader->parser = NULL;
    }
    reader->mode = ARGUS_PYTHON_READER_IDLE;
@@ -639,6 +643,11 @@ ArgusPythonReaderAddSource(struct ArgusPythonReader *reader,
 
    if (reader->closed) {
       PyErr_SetString(PyExc_RuntimeError, "Reader is closed");
+      return -1;
+   }
+   if (ArgusPythonActiveReader == reader) {
+      PyErr_SetString(PyExc_RuntimeError,
+                      "cannot add sources while Reader.run() is active");
       return -1;
    }
    source = calloc(1, sizeof(*source));
@@ -735,7 +744,7 @@ ArgusPythonReaderRejectCompressed(FILE *file, const char *path)
    }
    rewind(file);
    if ((count >= 2 && magic[0] == 0x1f &&
-        (magic[1] == 0x8b || magic[1] == 0x9d)) ||
+        (magic[1] == 0x8b || magic[1] == 0x9d || magic[1] == 0x1e)) ||
        (count >= 3 && magic[0] == 'B' && magic[1] == 'Z' && magic[2] == 'h') ||
        (count >= 6 && magic[0] == 0xfd && magic[1] == 0x37 &&
         magic[2] == 0x7a && magic[3] == 0x58 && magic[4] == 0x5a &&
@@ -924,16 +933,16 @@ static int
 ArgusPythonReaderBegin(struct ArgusPythonReader *reader, PyObject *callback,
                        enum ArgusPythonReaderMode mode)
 {
-   struct ArgusParserStruct *parser;
-   char *filter;
+   struct ArgusParserStruct *parser = NULL;
+   char *filter = NULL;
 
    if (reader->closed) {
       PyErr_SetString(PyExc_RuntimeError, "Reader is closed");
       return -1;
    }
-   if (ArgusPythonActiveReader != NULL || ArgusParser != NULL) {
+   if (ArgusPythonActiveReader != NULL) {
       PyErr_SetString(PyExc_RuntimeError,
-                      "only one Argus reader or legacy parser may be active");
+                      "only one Argus reader may run at a time");
       return -1;
    }
    if (!PyCallable_Check(callback)) {
@@ -948,9 +957,11 @@ ArgusPythonReaderBegin(struct ArgusPythonReader *reader, PyObject *callback,
       PyErr_NoMemory();
       return -1;
    }
+   reader->saved_parser = ArgusParser;
    ArgusParser = parser;
    reader->parser = parser;
    parser->RaWriteOut = 0;
+   parser->ArgusNoPopen = 1;
    parser->RaInitialized = 1;
    parser->uid = getuid();
    parser->pid = getpid();
@@ -965,23 +976,23 @@ ArgusPythonReaderBegin(struct ArgusPythonReader *reader, PyObject *callback,
       parser->ArgusRemoteFilter = strdup(reader->filter);
       if ((parser->ArgusLocalFilter == NULL) || (parser->ArgusRemoteFilter == NULL)) {
          PyErr_NoMemory();
-         return -1;
+         goto failed;
       }
       filter = strdup(reader->filter);
       if (filter == NULL) {
          PyErr_NoMemory();
-         return -1;
+         goto failed;
       }
       if (ArgusFilterCompile(&parser->ArgusFilterCode, filter, parser->Oflag) < 0) {
-         free(filter);
          PyErr_SetString(PyExc_ValueError, "invalid Argus filter expression");
-         return -1;
+         goto failed;
       }
       free(filter);
+      filter = NULL;
    }
    if (mode == ARGUS_PYTHON_READER_BATCHES &&
        ArgusPythonReaderBatchReset(reader) < 0)
-      return -1;
+      goto failed;
    reader->sequence = 0;
    reader->records = 0;
    reader->remote_filter_fallback = 0;
@@ -990,6 +1001,11 @@ ArgusPythonReaderBegin(struct ArgusPythonReader *reader, PyObject *callback,
    Py_INCREF(callback);
    ArgusPythonActiveReader = reader;
    return 0;
+
+failed:
+   free(filter);
+   ArgusPythonReaderFinish(reader);
+   return -1;
 }
 
 static PyObject *
@@ -1000,10 +1016,8 @@ ArgusPythonReaderRun(struct ArgusPythonReader *reader, PyObject *callback,
    unsigned long records;
    int status = 0;
 
-   if (ArgusPythonReaderBegin(reader, callback, mode) < 0) {
-      ArgusPythonReaderFinish(reader);
+   if (ArgusPythonReaderBegin(reader, callback, mode) < 0)
       return NULL;
-   }
    for (source = reader->sources; source != NULL && status == 0;
         source = source->next) {
       if (source->type == ARGUS_PYTHON_SOURCE_FILE)
@@ -1035,9 +1049,18 @@ argus_reader_open(char *filter, PyObject *fields, unsigned long batch_size,
       batch_size = ARGUS_PYTHON_DEFAULT_BATCH_SIZE;
    if (max_bytes == 0)
       max_bytes = ARGUS_PYTHON_DEFAULT_MAX_BYTES;
-   if (batch_size > (unsigned long)PY_SSIZE_T_MAX ||
+   if (batch_size > ARGUS_PYTHON_MAX_BATCH_SIZE ||
+       batch_size >= (unsigned long)PY_SSIZE_T_MAX) {
+      PyErr_Format(PyExc_ValueError,
+                   "batch_size (%lu) exceeds maximum (%lu)",
+                   batch_size, ARGUS_PYTHON_MAX_BATCH_SIZE);
+      return NULL;
+   }
+   if (max_bytes > ARGUS_PYTHON_MAX_RAW_BYTES ||
        max_bytes > (unsigned long)PY_SSIZE_T_MAX) {
-      PyErr_SetString(PyExc_OverflowError, "batch_size or max_bytes is too large");
+      PyErr_Format(PyExc_ValueError,
+                   "max_bytes (%lu) exceeds maximum (%lu)",
+                   max_bytes, ARGUS_PYTHON_MAX_RAW_BYTES);
       return NULL;
    }
    reader = calloc(1, sizeof(*reader));

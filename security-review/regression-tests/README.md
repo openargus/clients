@@ -48,6 +48,16 @@ per-fix-test pattern.
   scoring without `ASN` or `label` side effects, fill-if-empty vs. `RALABEL_LOCALITY_OVERWRITE=yes`
   behavior, ARP `arp_tpa` destination locality lookup, `:`-delimited `sgrp=`/`dgrp=` label
   extraction, and `-M group=...` regex filtering.
+- **C unit hardening suite**: `test_c_unit_hardening.sh` compiles and runs ASan/UBSan C unit
+  harnesses against `lib/argus_*.a` covering DSR wire/canonicalization bounds (`ENCAPS`, `ARP`,
+  `RARP`, `LABEL`, `LOCAL`, `DATA`, `JITTER`), `radsrs` raw-record validation and country-code
+  formatting, `argus_json` parsing/vector/merge ownership, `ArgusFilterCompile` syntax-error
+  sentinel handling, and `ArgusReadConnection` `ArgusNoPopen` decompression blocking.
+- **CLI signal, grep, and Radium relay hardening**: `test_cli_hardening.sh` verifies that
+  `bin/ratimerange` exits cleanly on `SIGTERM` when reading an idle live stream with zero flow
+  records, `bin/ragrep -f` handles backslash-continued and `>16 KiB` expression lines without
+  buffer overruns, and `bin/radium` with `RADIUM_CLASSIFIER_FILE` merges `LOCAL`/`LABEL`
+  metadata DSRs while preserving immutable sensor flow and metric fields.
 
 ## Running locally
 

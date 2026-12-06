@@ -54,6 +54,9 @@ struct timeval RaEndTime   = {0x00000000, 0x00000000};
 void
 ArgusClientInit (struct ArgusParserStruct *parser)
 {
+   if (parser == NULL)
+      return;
+
    parser->RaWriteOut = 1;
 
    if (!(parser->RaInitialized)) {
@@ -81,7 +84,7 @@ void RaArgusInputComplete (struct ArgusInput *input) { return; }
 void
 RaParseComplete (int sig)
 {
-   if (sig >= 0) {
+   if ((sig >= 0) && (ArgusParser != NULL)) {
       if (!ArgusParser->RaParseCompleting++) {
          if (RaTimeRangeFlows > 0) {
             char sbuf[128], ebuf[128];
@@ -96,42 +99,43 @@ RaParseComplete (int sig)
                printf ("%s - %s\n", sbuf, ebuf);
                fflush (stdout);
             }
+         }
 
 #ifdef ARGUSDEBUG
-            ArgusDebug (2, "RaParseComplete(caught signal %d)\n", sig);
+         ArgusDebug (2, "RaParseComplete(caught signal %d)\n", sig);
 #endif
-            switch (sig) {
-               case SIGHUP:
-               case SIGINT:
-               case SIGTERM:
-               case SIGQUIT: {
-                  struct ArgusWfileStruct *wfile = NULL;
+         switch (sig) {
+            case SIGHUP:
+            case SIGINT:
+            case SIGTERM:
+            case SIGQUIT:
+            case SIGPIPE: {
+               struct ArgusWfileStruct *wfile = NULL;
 
-                  ArgusShutDown(sig);
+               ArgusShutDown(sig);
 
-                  if (ArgusParser->ArgusWfileList != NULL) {
-                     struct ArgusListObjectStruct *lobj = NULL;
-                     int i, count = ArgusParser->ArgusWfileList->count;
+               if (ArgusParser->ArgusWfileList != NULL) {
+                  struct ArgusListObjectStruct *lobj = NULL;
+                  int i, count = ArgusParser->ArgusWfileList->count;
 
-                     if ((lobj = ArgusParser->ArgusWfileList->start) != NULL) {
-                        for (i = 0; i < count; i++) {
-                           if ((wfile = (struct ArgusWfileStruct *) lobj) != NULL) {
-                              if (wfile->fd != NULL) {
+                  if ((lobj = ArgusParser->ArgusWfileList->start) != NULL) {
+                     for (i = 0; i < count; i++) {
+                        if ((wfile = (struct ArgusWfileStruct *) lobj) != NULL) {
+                           if (wfile->fd != NULL) {
 #ifdef ARGUSDEBUG
-                                 ArgusDebug (2, "RaParseComplete: closing %s\n", wfile->filename);
+                              ArgusDebug (2, "RaParseComplete: closing %s\n", wfile->filename);
 #endif
-                                 fflush (wfile->fd);
-                                 fclose (wfile->fd);
-                                 wfile->fd = NULL;
-                              }
+                              fflush (wfile->fd);
+                              fclose (wfile->fd);
+                              wfile->fd = NULL;
                            }
-                           lobj = lobj->nxt;
                         }
+                        lobj = lobj->nxt;
                      }
                   }
-                  exit(0);
-                  break;
                }
+               exit(0);
+               break;
             }
          }
       }
@@ -155,11 +159,15 @@ void
 usage ()
 {
    extern char version[];
+   const char *progname = ((ArgusParser != NULL) &&
+                           (ArgusParser->ArgusProgramName != NULL))
+                             ? ArgusParser->ArgusProgramName
+                             : "ratimerange";
 
    fprintf (stdout, "Ratemplate Version %s\n", version);
-   fprintf (stdout, "usage: %s \n", ArgusParser->ArgusProgramName);
-   fprintf (stdout, "usage: %s [ra-options] -S remoteServer [- filter-expression]\n", ArgusParser->ArgusProgramName);
-   fprintf (stdout, "usage: %s [ra-options] -r argusDataFile [- filter-expression]\n\n", ArgusParser->ArgusProgramName);
+   fprintf (stdout, "usage: %s \n", progname);
+   fprintf (stdout, "usage: %s [ra-options] -S remoteServer [- filter-expression]\n", progname);
+   fprintf (stdout, "usage: %s [ra-options] -r argusDataFile [- filter-expression]\n\n", progname);
 
    fprintf (stdout, "options: -C <[host]:port>   specify remote Cisco Netflow source.\n");
 #if defined (ARGUSDEBUG)

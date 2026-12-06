@@ -63,12 +63,14 @@ int json_merge_value(ArgusJsonValue *, ArgusJsonValue *);
 void
 vector_init(vector* v, size_t data_size) {
    if (v == NULL) return;
-   
+
+   v->status = 0;
+   v->capacity = 0;
+   v->data_size = data_size;
+   v->size = 0;
    v->data = malloc(data_size);
    if (v->data != NULL) {
       v->capacity = 1;
-      v->data_size = data_size;
-      v->size = 0; 
    }
 }
 
@@ -78,6 +80,8 @@ vector_free(vector* v) {
    if (v) {
       free(v->data);
       v->data = NULL;
+      v->size = 0;
+      v->capacity = 0;
    }
 }
 
@@ -85,6 +89,8 @@ void
 vector_zero(vector* v) {
    if (v) {
       v->data = NULL;
+      v->size = 0;
+      v->capacity = 0;
    }
 }
 
@@ -97,6 +103,8 @@ vector_get(const vector* v, size_t index) {
 // Return the element at index, return NULL if index is out of range for the vector
 void *
 vector_get_checked(const vector* v, size_t index) {
+   if ((v == NULL) || (v->data == NULL))
+      return NULL;
    return (index < v->size) ? &(v->data[index * v->data_size]) : NULL;
 }
 
@@ -207,8 +215,12 @@ vector_foreach(const vector* v, ArgusJsonValue *parent, vector_foreach_t fp) {
 
 void
 skip_whitespace(const char** cursor) {
-   if (**cursor == '\0') return;
-   while (iscntrl(**cursor) || isspace(**cursor)) ++(*cursor);
+   if ((cursor == NULL) || (*cursor == NULL))
+      return;
+   while ((**cursor != '\0') &&
+          (iscntrl((unsigned char)**cursor) || isspace((unsigned char)**cursor))) {
+      ++(*cursor);
+   }
 }
 
 int
@@ -230,11 +242,11 @@ json_parse_object(const char** cursor, ArgusJsonValue *parent) {
       ArgusJsonValue value = { .type = ARGUS_JSON_NULL };
       retn = json_parse_value(cursor, &key);
       retn = retn && has_char(cursor, ':');
-      retn = 0;
-      retn = json_parse_value(cursor, &value);
+      retn = retn && json_parse_value(cursor, &value);
 
 #ifdef ARGUSDEBUG
-      ArgusDebug (7, "json_parse_object: pushing (%s)", key.value.string);
+      if (key.value.string != NULL)
+         ArgusDebug (7, "json_parse_object: pushing (%s)", key.value.string);
 #endif
 
       if (retn) {
@@ -242,7 +254,9 @@ json_parse_object(const char** cursor, ArgusJsonValue *parent) {
          vector_push_back(&result.value.object, &value);
       } else {
          json_free_value(&key);
+         json_free_value(&value);
       }
+      if (!retn) break;
       skip_whitespace(cursor);
       if (has_char(cursor, '}')) break;
       else if (has_char(cursor, ',')) continue;
@@ -256,7 +270,6 @@ json_parse_object(const char** cursor, ArgusJsonValue *parent) {
    }
 
    return retn;
-   return 1;
 }
 
 int
@@ -344,15 +357,25 @@ json_parse_value(const char** cursor, ArgusJsonValue *parent) {
       case '"': {
          ++*cursor;
          const char *start = *cursor;
-         char *end = strchr(*cursor, '"');
-         if (end != NULL) {
-            while ((end[-1] == '\\') && (end[-2] != '\\')) {
-               end = strchr(++end, '"');
+         const char *end = strchr(start, '"');
+         while (end != NULL) {
+            size_t bs = 0;
+            const char *p = end;
+            while ((p > start) && (p[-1] == '\\')) {
+               ++bs;
+               --p;
             }
+            if ((bs % 2) == 0)
+               break;
+            end = strchr(end + 1, '"');
          }
-         if (end) {
-            size_t len = end - start;
+         if (end != NULL) {
+            size_t len = (size_t)(end - start);
             char *new_string = malloc((len + 1) * sizeof(char));
+            if (new_string == NULL) {
+               retn = 0;
+               break;
+            }
             memcpy(new_string, start, len);
             new_string[len] = '\0';
 
@@ -424,9 +447,14 @@ json_parse_value(const char** cursor, ArgusJsonValue *parent) {
             *cursor = end;
             retn = 1;
          } else {
-            if ((end = strchr(*cursor, ',')) || (end = strchr(*cursor, '}'))) {
-               size_t len = end - start;
+            const char *ustr = NULL;
+            if ((ustr = strchr(*cursor, ',')) || (ustr = strchr(*cursor, '}'))) {
+               size_t len = (size_t)(ustr - start);
                char *new_string = malloc((len + 1) * sizeof(char));
+               if (new_string == NULL) {
+                  retn = 0;
+                  break;
+               }
                memcpy(new_string, start, len);
                new_string[len] = '\0';
 
@@ -440,7 +468,7 @@ json_parse_value(const char** cursor, ArgusJsonValue *parent) {
                   parent->type = ARGUS_JSON_STRING;
                }
                parent->value.string = new_string;
-               *cursor = end + 1;
+               *cursor = ustr;
                retn = 1;
             }
          }
@@ -454,6 +482,9 @@ json_print_value(ArgusJsonValue *parent, char *buf, int len) {
    char *retn = NULL;
    int slen;
 
+   if ((parent == NULL) || (buf == NULL) || (len <= 0))
+      return retn;
+
    switch (parent->type) {
       case ARGUS_JSON_BOOL:
          snprintf (buf, len, "%s", parent->value.boolean ? "true" : "false");
@@ -465,25 +496,31 @@ json_print_value(ArgusJsonValue *parent, char *buf, int len) {
          snprintf (buf, len, "%f", parent->value.number);
          break;
       case ARGUS_JSON_KEY: {
-         snprintf (buf, len, "\"%s\":", parent->value.string);
+         snprintf (buf, len, "\"%s\":", parent->value.string ? parent->value.string : "");
          break;
       }
       case ARGUS_JSON_STRING: {
-         snprintf (buf, len, "\"%s\"", parent->value.string);
+         snprintf (buf, len, "\"%s\"", parent->value.string ? parent->value.string : "");
          break;
       }
       case ARGUS_JSON_ARRAY: {
          snprintf (buf, len, "[");
-         vector_foreach_print(&(parent->value.array), parent, (vector_foreach_print_t)json_print_value, buf + 1, len - 1);
-         slen = strlen(buf);
-         snprintf (&buf[slen], len - slen, "]");
+         if (len > 1) {
+            vector_foreach_print(&(parent->value.array), parent, (vector_foreach_print_t)json_print_value, buf + 1, len - 1);
+         }
+         slen = (int)strlen(buf);
+         if (slen < len)
+            snprintf (&buf[slen], len - slen, "]");
          break;
       }
       case ARGUS_JSON_OBJECT: {
          snprintf (buf, len, "{");
-         vector_foreach_print(&(parent->value.array), parent, (vector_foreach_print_t)json_print_value, buf + 1, len - 1);
-         slen = strlen(buf);
-         snprintf (&buf[slen], len - slen, "}");
+         if (len > 1) {
+            vector_foreach_print(&(parent->value.array), parent, (vector_foreach_print_t)json_print_value, buf + 1, len - 1);
+         }
+         slen = (int)strlen(buf);
+         if (slen < len)
+            snprintf (&buf[slen], len - slen, "}");
          break;
       }
    }
@@ -495,14 +532,16 @@ int json_add_value(ArgusJsonValue *, ArgusJsonValue *);
 int
 json_add_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
    int retn = 0;
+
+   if ((p1 == NULL) || (p2 == NULL))
+      return retn;
+
    if ((p1->type != ARGUS_JSON_OBJECT) && (p1->type != ARGUS_JSON_ARRAY)) {
       ArgusJsonValue v1 = { .type = p1->type };
       ArgusJsonValue v2 = { .type = p2->type };
 
       bcopy(p1, &v1, sizeof(v1));
       bcopy(p2, &v2, sizeof(v2));
-
-      p1->type = ARGUS_JSON_ARRAY;
 
       switch (p2->type) {
          case ARGUS_JSON_BOOL:
@@ -511,17 +550,23 @@ json_add_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
             break;
 
          case ARGUS_JSON_STRING:
+            if (p2->value.string == NULL)
+               return retn;
             v2.value.string = strdup(p2->value.string);
+            if (v2.value.string == NULL)
+               return retn;
             break;
       }
 
-      vector_init(&p1->value.object, sizeof(ArgusJsonValue));
+      p1->type = ARGUS_JSON_ARRAY;
+      vector_init(&p1->value.array, sizeof(ArgusJsonValue));
       vector_push_back(&p1->value.array, &v1);
       vector_push_back(&p1->value.array, &v2);
       p1->status |= ARGUS_JSON_MODIFIED;
 
-   } else {
+   } else if (p1->type == ARGUS_JSON_ARRAY) {
       vector_push_back(&p1->value.array, p2);
+      p2->type = ARGUS_JSON_NULL;
       p1->status |= ARGUS_JSON_MODIFIED;
    }
    return retn;
@@ -530,6 +575,9 @@ json_add_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
 int
 json_merge_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
    int retn = 0;
+
+   if ((p1 == NULL) || (p2 == NULL))
+      return retn;
 
    if (p1->type == p2->type) {
       switch (p1->type) {
@@ -548,10 +596,12 @@ json_merge_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
                p1->status |= ARGUS_JSON_MODIFIED;
             break;
          case ARGUS_JSON_STRING: {
-            if (strcmp(p1->value.string, p2->value.string)) {
-               json_add_value(p1, p2);
-            } else
-               p1->status |= ARGUS_JSON_MODIFIED;
+            if ((p1->value.string != NULL) && (p2->value.string != NULL)) {
+               if (strcmp(p1->value.string, p2->value.string)) {
+                  json_add_value(p1, p2);
+               } else
+                  p1->status |= ARGUS_JSON_MODIFIED;
+            }
             break;
          }
          case ARGUS_JSON_KEY: {
@@ -586,13 +636,14 @@ json_merge_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
                                  }
                                  break;
                               case ARGUS_JSON_STRING: {
-                                 if (strcmp(v1item->value.string, v2item->value.string) == 0) {
+                                 if ((v1item->value.string != NULL) &&
+                                     (v2item->value.string != NULL) &&
+                                     (strcmp(v1item->value.string, v2item->value.string) == 0)) {
                                     p2valuefound = 1;
                                  }
                                  break;
                               }
                               case ARGUS_JSON_KEY: {
-                                 printf ("\"%s\" ... \"%s\"", p1->value.string, p2->value.string);
                                  break;
                               }
                            }
@@ -617,11 +668,14 @@ json_merge_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
             size_t i, p1size = p1->value.object.size;
             size_t x, p2size = p2->value.object.size;
 
-            for (i = 0; (i < p1size); i += 2) {
+            for (i = 0; (p1data != NULL) && (i + 1 < p1size); i += 2) {
                char *key = p1data[i].value.string;
-               ArgusJsonValue *p1value = &p1data[i +1];
+               ArgusJsonValue *p1value = &p1data[i + 1];
 
-               for (x = 0; x < p2size; x += 2) {
+               if (key == NULL)
+                  continue;
+
+               for (x = 0; (p2data != NULL) && (x + 1 < p2size); x += 2) {
                   if ((p2data[x].type == ARGUS_JSON_KEY) &&
                       (p2data[x].value.string != NULL) &&
                       (strcmp(p2data[x].value.string, key) == 0)) {
@@ -641,7 +695,7 @@ json_merge_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
                }
             }
 
-            for (x = 0; x < p2size; x += 2) {
+            for (x = 0; (p2data != NULL) && (x + 1 < p2size); x += 2) {
                if (((ArgusJsonValue *)&p2data[x])->type) {
                   vector_push_back(&p1->value.array, &p2data[x]);
                   ((ArgusJsonValue *)&p2data[x])->type = ARGUS_JSON_NULL;
@@ -656,48 +710,102 @@ json_merge_value(ArgusJsonValue *p1, ArgusJsonValue *p2) {
 
    } else {
       if ((p1->type == ARGUS_JSON_ARRAY) || (p2->type == ARGUS_JSON_ARRAY)) {
-         ArgusJsonValue *array = (p1->type == ARGUS_JSON_ARRAY) ? p1 : p2;
-         ArgusJsonValue *value = (p1->type != ARGUS_JSON_ARRAY) ? p1 : p2;
+         if (p1->type == ARGUS_JSON_ARRAY) {
+            vector *v = json_value_to_array(p1);
+            ArgusJsonValue *aitem = (ArgusJsonValue *)v->data;
+            size_t i, asize = v->size;
+            int found = 0;
 
-         vector *v = json_value_to_array(array);
-         ArgusJsonValue *aitem = (ArgusJsonValue *)v->data;
-         size_t i, asize = v->size;
-         int found = 0;
+            for (i = 0; (aitem != NULL) && (i < asize) && !found; i++) {
+               if (aitem->type == p2->type) {
+                  switch (aitem->type) {
+                     case ARGUS_JSON_BOOL:
+                        if (aitem->value.boolean == p2->value.boolean) {
+                           found = 1;
+                        }
+                        break;
 
-         for (i = 0; (i < asize) && !found; i++) {
-            if (aitem->type == value->type) {
-               switch (aitem->type) {
-                  case ARGUS_JSON_BOOL:
-                     if (aitem->value.boolean == value->value.boolean) {
-                        found = 1;
+                     case ARGUS_JSON_INTEGER:
+                     case ARGUS_JSON_DOUBLE:
+                        if (aitem->value.number == p2->value.number) {
+                           found = 1;
+                        }
+                        break;
+                     case ARGUS_JSON_STRING: {
+                        if ((aitem->value.string != NULL) &&
+                            (p2->value.string != NULL) &&
+                            (strcmp(aitem->value.string, p2->value.string) == 0)) {
+                           found = 1;
+                        }
+                        break;
                      }
-                     break;
-
-                  case ARGUS_JSON_INTEGER:
-                  case ARGUS_JSON_DOUBLE:
-                     if (aitem->value.number == value->value.number) {
-                        found = 1;
+                     case ARGUS_JSON_KEY: {
+                        break;
                      }
-                     break;
-                  case ARGUS_JSON_STRING: {
-                     if (strcmp(aitem->value.string, value->value.string) == 0) {
-                        found = 1;
-                     }
-                     break;
-                  }
-                  case ARGUS_JSON_KEY: {
-                     break;
                   }
                }
+               aitem++;
             }
-            aitem++;
-         }
-         if (!found) {
-            vector_push_back(v, value);
-            value->type = ARGUS_JSON_NULL;
-            array->status |= ARGUS_JSON_MODIFIED;
-         } else
+            if (!found) {
+               vector_push_back(v, p2);
+               p2->type = ARGUS_JSON_NULL;
+            }
             p1->status |= ARGUS_JSON_MODIFIED;
+         } else {
+            ArgusJsonValue orig_p1;
+            vector *v2 = json_value_to_array(p2);
+            ArgusJsonValue *v2item = (ArgusJsonValue *)v2->data;
+            size_t i, asize = v2->size;
+            int found = 0;
+
+            bcopy(p1, &orig_p1, sizeof(orig_p1));
+
+            for (i = 0; (v2item != NULL) && (i < asize) && !found; i++) {
+               if (v2item->type == orig_p1.type) {
+                  switch (v2item->type) {
+                     case ARGUS_JSON_BOOL:
+                        if (v2item->value.boolean == orig_p1.value.boolean) {
+                           found = 1;
+                        }
+                        break;
+
+                     case ARGUS_JSON_INTEGER:
+                     case ARGUS_JSON_DOUBLE:
+                        if (v2item->value.number == orig_p1.value.number) {
+                           found = 1;
+                        }
+                        break;
+                     case ARGUS_JSON_STRING: {
+                        if ((v2item->value.string != NULL) &&
+                            (orig_p1.value.string != NULL) &&
+                            (strcmp(v2item->value.string, orig_p1.value.string) == 0)) {
+                           found = 1;
+                        }
+                        break;
+                     }
+                     case ARGUS_JSON_KEY: {
+                        break;
+                     }
+                  }
+               }
+               v2item++;
+            }
+
+            p1->type = ARGUS_JSON_ARRAY;
+            vector_init(&p1->value.array, sizeof(ArgusJsonValue));
+            if (!found) {
+               vector_push_back(&p1->value.array, &orig_p1);
+            } else {
+               json_free_value(&orig_p1);
+            }
+            v2item = (ArgusJsonValue *)v2->data;
+            for (i = 0; (v2item != NULL) && (i < asize); i++) {
+               vector_push_back(&p1->value.array, v2item);
+               v2item->type = ARGUS_JSON_NULL;
+               v2item++;
+            }
+            p1->status |= ARGUS_JSON_MODIFIED;
+         }
       }
    }
    return retn;
@@ -707,6 +815,9 @@ ArgusJsonValue *
 ArgusJsonParse(const char* input, ArgusJsonValue *result) {
    ArgusJsonValue *retn = NULL;
 
+   if ((input == NULL) || (result == NULL))
+      return NULL;
+
    if (json_parse_value(&input, result))
       retn = result;
 
@@ -715,6 +826,9 @@ ArgusJsonParse(const char* input, ArgusJsonValue *result) {
 
 char *
 ArgusJsonPrint(ArgusJsonValue *result, char *buf, int len) {
+   if ((buf == NULL) || (len <= 0))
+      return NULL;
+   buf[0] = '\0';
    json_print_value(result, buf, len);
    return buf;
 }
@@ -759,20 +873,24 @@ json_value_to_object(ArgusJsonValue *value) {
 
 ArgusJsonValue *
 json_value_at(const ArgusJsonValue *root, size_t index) {
-   if (root->value.array.size < index) {
-      return vector_get_checked(&root->value.array,index);
-   }
-   else {
+   if ((root == NULL) || (root->type != ARGUS_JSON_ARRAY))
+      return NULL;
+   if (index < root->value.array.size) {
+      return vector_get_checked(&root->value.array, index);
+   } else {
       return NULL;
    }
 }
 
 ArgusJsonValue *
 json_value_with_key(const ArgusJsonValue *root, const char* key) {
+   if ((root == NULL) || (key == NULL) || (root->type != ARGUS_JSON_OBJECT))
+      return NULL;
    ArgusJsonValue *data = (ArgusJsonValue*)root->value.object.data;
    size_t i, size = root->value.object.size;
-   for (i = 0; i < size; i += 2) {
-      if (strcmp(data[i].value.string, key) == 0) {
+   for (i = 0; (data != NULL) && (i + 1 < size); i += 2) {
+      if ((data[i].value.string != NULL) &&
+          (strcmp(data[i].value.string, key) == 0)) {
          return &data[i + 1];
       }
    }

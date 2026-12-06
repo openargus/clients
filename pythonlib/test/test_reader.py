@@ -155,6 +155,113 @@ class ReaderTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reader.run(lambda _: None)
 
+    def test_reader_lifecycle_and_reentrancy_guards(self):
+        with self.assertRaises(ValueError):
+            argusPython.Reader(batch_size=(1 << 21))
+
+        reader = argusPython.Reader()
+        reader.close()
+        with self.assertRaises(RuntimeError):
+            reader.add_file(FIXTURE)
+        with self.assertRaises(RuntimeError):
+            reader.set_filter("udp")
+        with self.assertRaises(RuntimeError):
+            reader.run(lambda _: None)
+
+        seen = []
+        with argusPython.Reader() as active_reader:
+            active_reader.add_file(FIXTURE)
+
+            def on_record(rec):
+                seen.append(rec.sequence)
+                if len(seen) == 1:
+                    with self.assertRaises(RuntimeError):
+                        active_reader.add_file(FIXTURE)
+                    with self.assertRaises(RuntimeError):
+                        active_reader.set_filter("tcp")
+                    with self.assertRaises(RuntimeError):
+                        active_reader.run(lambda _: None)
+                    with self.assertRaises(RuntimeError):
+                        argusPython.readArgusData(FIXTURE)
+
+            delivered = active_reader.run(on_record)
+        self.assertEqual(delivered, 2)
+        self.assertEqual(seen, [0, 1])
+
+    def test_record_batch_raw_index_validation(self):
+        batches = []
+        with argusPython.Reader(batch_size=8) as reader:
+            reader.add_file(FIXTURE)
+            reader.run_batches(batches.append)
+
+        self.assertEqual(len(batches), 1)
+        batch = batches[0]
+        self.assertEqual(batch.count, 2)
+        self.assertGreater(len(batch.raw(0)), 0)
+
+        with self.assertRaises(TypeError):
+            batch.raw(True)
+        with self.assertRaises(TypeError):
+            batch.raw("0")
+        with self.assertRaises(IndexError):
+            batch.raw(-1)
+        with self.assertRaises(IndexError):
+            batch.raw(batch.count)
+
+        no_raw_batches = []
+        with argusPython.Reader(fields=("sequence",)) as reader:
+            reader.add_file(FIXTURE)
+            reader.run_batches(no_raw_batches.append)
+        with self.assertRaises(KeyError):
+            no_raw_batches[0].raw(0)
+
+    def test_legacy_scoring_and_time_validation(self):
+        import warnings
+        import numpy as np
+
+        self.assertEqual(argusPython.argusInit(), 0)
+        self.assertEqual(
+            argusPython.setArgusSchema("SrcAddr,DstAddr,Proto,Sport,Dport,SrcPkts,DstPkts"),
+            1,
+        )
+        self.assertEqual(argusPython.setArgusBaseline(FIXTURE), 1)
+        self.assertEqual(argusPython.readArgusData(FIXTURE), 1)
+
+        rc, start, end = argusPython.argustime("2025/01/02.03:04:05+1h")
+        self.assertEqual(rc, 1)
+        self.assertGreater(start, 0)
+        self.assertEqual(end - start, 3600)
+
+        bad_rc, bad_start, bad_end = argusPython.argustime("not-a-valid-time-range")
+        self.assertEqual(bad_rc, 0)
+        self.assertEqual(bad_start, -1)
+        self.assertEqual(bad_end, -1)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+
+            with self.assertRaises(TypeError):
+                argusPython.argus_critic([1.0, 2.0], [1.0, 2.0])
+            with self.assertRaises(ValueError):
+                argusPython.argus_critic(np.ones((4,), dtype=np.float64), np.ones((4,), dtype=np.float64))
+            with self.assertRaises(ValueError):
+                argusPython.argus_critic(np.ones((2, 3), dtype=np.float64), np.ones((2, 4), dtype=np.float64))
+
+            valid_matrix = np.array(
+                [[0x0A000001, 0x0A000002, 17.0, 53.0, 53.0, 10.0, 10.0]],
+                dtype=np.float64,
+            )
+            critic_out = argusPython.argus_critic(valid_matrix, valid_matrix)
+            self.assertEqual(critic_out.shape, (1, 7))
+
+            with self.assertRaises(TypeError):
+                argusPython.argus_match([1.0, 2.0])
+            with self.assertRaises(ValueError):
+                argusPython.argus_match(np.ones((3,), dtype=np.float64))
+
+            match_out = argusPython.argus_match(valid_matrix)
+            self.assertEqual(match_out.shape, (1,))
+
 
 if __name__ == "__main__":
     unittest.main()

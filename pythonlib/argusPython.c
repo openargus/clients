@@ -21,6 +21,8 @@
 
 #define argusPython
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
+#define PY_ARRAY_UNIQUE_SYMBOL ARGUS_PYTHON_ARRAY_API
+#define NO_IMPORT_ARRAY
 
 #include <Python.h>
 #include <numpy/arrayobject.h>
@@ -100,7 +102,12 @@ typedef char *(*func_ptr_t)(void);
 static int
 ArgusPythonLegacyParserAvailable(void)
 {
-   return !ArgusPythonReaderIsActive();
+   if (ArgusPythonReaderIsActive()) {
+      PyErr_SetString(PyExc_RuntimeError,
+                      "legacy parser APIs cannot run while Reader.run() is active");
+      return 0;
+   }
+   return 1;
 }
 
 char *RaConvertDaemonModes[RASCII_MAXMODES] = {
@@ -116,7 +123,7 @@ argusInit(void) {
       return -1;
    if ((parser = ArgusParser) == NULL) {
       if ((ArgusParser = ArgusNewParser("argusPython")) == NULL)
-         ArgusLog (LOG_ERR, "ArgusNewParser failed %s", strerror(errno));
+         return -1;
       parser = ArgusParser;
       ArgusClientInit (parser);
    }
@@ -237,7 +244,9 @@ RaProcessRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *ns)
             ArgusDeleteRecordStruct(parser, tns);
             
          } else {
-            struct ArgusAggregatorStruct *agg = parser->ArgusAggregator;
+            struct ArgusAggregatorStruct *agg = ArgusProcessingBaseline
+               ? ArgusBaselineAggregator
+               : parser->ArgusAggregator;
          
             if (flow && agg && agg->ArgusMatrixMode) {
                if (agg->mask & ((0x01LL << ARGUS_MASK_SADDR) | (0x01LL << ARGUS_MASK_DADDR))) {
@@ -321,7 +330,9 @@ RaProcessRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *ns)
 void
 RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
-   struct ArgusAggregatorStruct *agg = parser->ArgusAggregator;
+   struct ArgusAggregatorStruct *agg = ArgusProcessingBaseline
+      ? ArgusBaselineAggregator
+      : parser->ArgusAggregator;
    struct ArgusHashStruct *hstruct = NULL;
    int found = 0;
 
@@ -667,10 +678,8 @@ ArgusClientInit(struct ArgusParserStruct *parser)
    struct ArgusModeStruct *mode = NULL;
    int i, x, ind;
 
-   parser->debugflag = 3;
-
 #ifdef ARGUSDEBUG
-   ArgusDebug (0, "ArgusPythonClientInit()");
+   ArgusDebug (1, "ArgusPythonClientInit()");
 #endif
 
    if (parser->ver3flag)
@@ -687,6 +696,7 @@ ArgusClientInit(struct ArgusParserStruct *parser)
                switch (ind) {
                   case RASCIIDEBUG:
                      if ((mode = mode->nxt) == NULL)
+                        return;
                      break;
                }
             }
@@ -748,7 +758,7 @@ ArgusClientInit(struct ArgusParserStruct *parser)
    ArgusParser->ArgusInitCon.argus_mar.startime.tv_sec   = ArgusParser->ArgusRealTime.tv_sec;
    ArgusParser->ArgusInitCon.argus_mar.startime.tv_usec  = ArgusParser->ArgusRealTime.tv_usec;
    ArgusParser->ArgusInitCon.argus_mar.now.tv_sec        = ArgusParser->ArgusRealTime.tv_sec;
-   ArgusParser->ArgusInitCon.argus_mar.now.tv_sec        = ArgusParser->ArgusRealTime.tv_usec;
+   ArgusParser->ArgusInitCon.argus_mar.now.tv_usec       = ArgusParser->ArgusRealTime.tv_usec;
 
    ArgusParser->ArgusInitCon.argus_mar.major_version     = VERSION_MAJOR;
    ArgusParser->ArgusInitCon.argus_mar.minor_version     = VERSION_MINOR;
@@ -795,18 +805,27 @@ RaConvertParseTitleString (char *str)
    char *buf, *ptr, *obj;
    int i, len = 0, items = 0;
 
+   if (str == NULL)
+      return;
+
    if ((buf = ArgusCalloc(1, MAXSTRLEN)) == NULL)
-      ArgusLog(LOG_ERR, "RaConvertParseTitleString ArgusCalloc error %s", strerror(errno));
+      return;
 
    bzero ((char *)RaParseLabelAlgorithms, sizeof(RaParseLabelAlgorithms));
    bzero ((char *)RaComparisonAlgorithms, sizeof(RaComparisonAlgorithms));
+   RaParseLabelAlgorithmIndex = 0;
+   RaComparisonAlgorithmIndex = 0;
+   RaConvertDelimiter[0] = '\0';
+   RaConvertDelimiter[1] = '\0';
+   RaConvertParseDirLabel = 0;
+   RaConvertParseStateLabel = 0;
 
-   if ((ptr = strchr(str, '\n')) != NULL)
+   snprintf(buf, MAXSTRLEN, "%s", str);
+   if ((ptr = strchr(buf, '\n')) != NULL)
       *ptr = '\0';
 
    ptr = buf;
-   bcopy (str, buf, strlen(str));
-   while (isspace((int)*ptr)) ptr++;
+   while (isspace((unsigned char)*ptr)) ptr++;
 
 // Lets determine the delimiter, if we need to.  This will make this go a bit faster
 
@@ -814,24 +833,30 @@ RaConvertParseTitleString (char *str)
       len = strlen(RaParseLabelStringTable[i]);
       if (!(strncmp(RaParseLabelStringTable[i], ptr, len))) {
          ptr += len;
-         if (*RaConvertDelimiter == '\0')
-            *RaConvertDelimiter = *ptr++;
-         else {
-            if (*ptr && (*RaConvertDelimiter != *ptr++))
-               ArgusLog (LOG_ERR, "RaConvertFrontList: title format error: inconsistent delimiter: %s", str);
+         if (*RaConvertDelimiter == '\0') {
+            if (*ptr != '\0')
+               *RaConvertDelimiter = *ptr++;
+         } else {
+            if (*ptr && (*RaConvertDelimiter != *ptr++)) {
+               ArgusFree(buf);
+               return;
+            }
          }
          break;
       }
    }
 
+   if (*RaConvertDelimiter == '\0')
+      RaConvertDelimiter[0] = ',';
+
    ptr = buf;
 
-   while ((obj = strtok(ptr, RaConvertDelimiter)) != NULL) {
+   while ((items < ARGUS_MAX_PRINT_FIELDS) && ((obj = strtok(ptr, RaConvertDelimiter)) != NULL)) {
       int found = 0;
       len = strlen(obj);
       if (len > 0) {
          for (i = 0; (i < MAX_PARSE_ALG_TYPES) && !found; i++) {
-            if (!(strncmp(RaParseLabelStringTable[i], obj, len))) {
+            if (!(strcmp(RaParseLabelStringTable[i], obj))) {
                RaParseLabelAlgorithmIndex++;
                RaComparisonAlgorithmIndex++;
 
@@ -873,52 +898,63 @@ RaConvertParseRecordString (struct ArgusParserStruct *parser, char *str)
    char **ap, **argv;
    int retn = 1, numfields, i;
 
-   if ((buf = ArgusCalloc(1, MAXSTRLEN)) == NULL)
-      ArgusLog(LOG_ERR, "RaConvertParseTitleString ArgusCalloc error %s", strerror(errno));
+   if ((parser == NULL) || (str == NULL))
+      return (0);
 
-   if ((argv = ArgusCalloc(sizeof(char *), ARGUS_MAX_PRINT_FIELDS)) == NULL)
-      ArgusLog(LOG_ERR, "RaConvertParseTitleString ArgusCalloc error %s", strerror(errno));
+   if ((buf = ArgusCalloc(1, MAXSTRLEN)) == NULL)
+      return (0);
+
+   if ((argv = ArgusCalloc(sizeof(char *), ARGUS_MAX_PRINT_FIELDS)) == NULL) {
+      ArgusFree(buf);
+      return (0);
+   }
 
 #ifdef ARGUSDEBUG
    ArgusDebug (1, "RaConvertParseRecordString('%s')", str);
 #endif
 
-   if ((ptr = strchr(str, '\n')) != NULL)
+   snprintf(buf, MAXSTRLEN, "%s", str);
+   if ((ptr = strchr(buf, '\n')) != NULL)
       *ptr = '\0';
 
    ptr = buf;
 
    bzero ((char *)argus, sizeof(*argus));
-   bcopy (str, buf, strlen(str) + 1);
    bzero (delim, sizeof(delim));
 
    bzero ((char *)&parser->argus, sizeof(parser->argus));
    bzero ((char *)&parser->canon, sizeof(parser->canon));
+   bzero (RaFlagsIndicationStatus, sizeof(RaFlagsIndicationStatus));
 
    ArgusThisProto = 0;
+   ArgusParseDirStatus = 0;
+   ArgusParseTCPState = 0;
+   ArgusParseState = 0;
 
-   while (isspace((int)*ptr)) ptr++;
-   sprintf (delim, "%c", RaConvertDelimiter[0]);
+   while (isspace((unsigned char)*ptr)) ptr++;
+   delim[0] = (RaConvertDelimiter[0] != '\0') ? RaConvertDelimiter[0] : ',';
+   delim[1] = '\0';
    tptr = ptr;
 
    for (ap = argv; (*ap = strsep(&tptr, delim)) != NULL;)
       if (++ap >= &argv[ARGUS_MAX_PRINT_FIELDS])
          break;
 
-   numfields = ((char *)ap - (char *)argv)/sizeof(ap);
+   numfields = (int)(ap - argv);
 
    for (i = 0; i < numfields; i++) {
       if ((strcasecmp(argv[i], "-nan") == 0) || (strcasecmp(argv[i], "nan") == 0)) {
-         return(0);
+         retn = 0;
+         goto out;
       } else
       if (RaParseLabelAlgorithms[i] != NULL) {
          if (argv[i] != NULL) {
-            RaParseLabelAlgorithms[i](ArgusParser, argv[i]);
+            RaParseLabelAlgorithms[i](parser, argv[i]);
             switch (parser->argus.hdr.type) {
                case ARGUS_MAR:
                case ARGUS_EVENT:
-                  return(0);
-                  break;
+                  retn = 0;
+                  goto out;
             }
          }
       }
@@ -1038,6 +1074,7 @@ RaConvertParseRecordString (struct ArgusParserStruct *parser, char *str)
       }
    }
 
+   out:
    ArgusFree (argv);
    ArgusFree (buf);
 
@@ -1075,68 +1112,87 @@ readArgusData (char *optarg)
    int type = ARGUS_DATA_SOURCE;
    long long ostart = -1, ostop = -1;
    int retn = 1;
+   char *argcopy = NULL, *arg = NULL;
    char *ptr, *eptr;
 
    if (!ArgusPythonLegacyParserAvailable())
       return -1;
+   if (optarg == NULL)
+      return -1;
    if ((parser = ArgusParser) != NULL) {
+      if ((argcopy = strdup(optarg)) == NULL)
+         return -1;
+      arg = argcopy;
+
 #if defined(ARGUS_MYSQL)
-      if (!(strncmp ("mysql:", optarg, 6))) {
+      if (!(strncmp ("mysql:", arg, 6))) {
          if (parser->readDbstr != NULL)
             free(parser->readDbstr);
-         parser->readDbstr = strdup(optarg);
+         parser->readDbstr = strdup(arg);
          type &= ~ARGUS_DATA_SOURCE;
          type |= ARGUS_DBASE_SOURCE;
-         optarg += 6;
+         arg += 6;
       }
 #endif
-      if (!(strncmp ("cisco:", optarg, 6))) {
+      if (!(strncmp ("cisco:", arg, 6))) {
          parser->Cflag++;
          type |= ARGUS_CISCO_DATA_SOURCE;
-         optarg += 6;
+         arg += 6;
       } else
-      if (!(strncmp ("jflow:", optarg, 6))) {
+      if (!(strncmp ("jflow:", arg, 6))) {
          parser->Cflag++;
          type |= ARGUS_JFLOW_DATA_SOURCE;
-         optarg += 6;
+         arg += 6;
       } else
-      if (!(strncmp ("ft:", optarg, 3))) {
+      if (!(strncmp ("ft:", arg, 3))) {
          type |= ARGUS_FLOW_TOOLS_SOURCE;
-         optarg += 3;
+         arg += 3;
       } else
-      if (!(strncmp ("sflow:", optarg, 6))) {
+      if (!(strncmp ("sflow:", arg, 6))) {
          type |= ARGUS_SFLOW_DATA_SOURCE;
-         optarg += 6;
+         arg += 6;
       }
 
-
-      if ((ptr = strstr(optarg, "::")) != NULL) {
+      if ((ptr = strstr(arg, "::")) != NULL) {
          char *endptr = NULL;
 
          *ptr++ = '\0';
          ptr++;
 
          ostart = strtol(ptr, (char **)&endptr, 10);
-         if (endptr == optarg)
+         if (endptr == ptr) {
             usage ();
+            free(argcopy);
+            return -1;
+         }
 
          if ((eptr = strstr(ptr, ":")) != NULL) {
             ostop = strtol((eptr + 1), (char **)&endptr, 10);
-            if (endptr == optarg)
+            if (endptr == (eptr + 1)) {
                usage ();
+               free(argcopy);
+               return -1;
+            }
          }
       }
 
-      if (!(ArgusAddFileList (parser, optarg, type, ostart, ostop)))
-         ArgusLog(LOG_ERR, "%s: error: file arg %s", "ArgusPython: setArgusBaseline", optarg);
-      stat(optarg, &((struct ArgusFileInput *) ArgusParser->ArgusBaselineListTail)->statbuf);
+      ArgusDeleteFileList(parser);
+      if (!(ArgusAddFileList (parser, arg, type, ostart, ostop))) {
+         free(argcopy);
+         return -1;
+      }
+      if (parser->ArgusInputFileListTail != NULL)
+         stat(arg, &parser->ArgusInputFileListTail->statbuf);
 
       ArgusLoadDataFiles(parser, ARGUS_DATA_SOURCE);
+      ArgusDeleteFileList(parser);
+      free(argcopy);
 
 #ifdef ARGUSDEBUG 
       ArgusDebug (0, "ArgusPython: readArgusData('%s') done ... read %d records", optarg, parser->ArgusTotalRecords);
 #endif
    } else {
+      retn = -1;
 #ifdef ARGUSDEBUG 
       ArgusDebug (0, "ArgusPython: readArgusData ('%s') no Parser", optarg);
 #endif
@@ -1152,71 +1208,90 @@ setArgusBaseline (char *optarg)
    int type = ARGUS_DATA_SOURCE | ARGUS_BASELINE_SOURCE;
    long long ostart = -1, ostop = -1;
    int retn = 1;
+   char *argcopy = NULL, *arg = NULL;
    char *ptr, *eptr;
 
    if (!ArgusPythonLegacyParserAvailable())
       return -1;
+   if (optarg == NULL)
+      return -1;
    if ((parser = ArgusParser) != NULL) {
+      if ((argcopy = strdup(optarg)) == NULL)
+         return -1;
+      arg = argcopy;
+
 #if defined(ARGUS_MYSQL)
-      if (!(strncmp ("mysql:", optarg, 6))) {
+      if (!(strncmp ("mysql:", arg, 6))) {
          if (parser->readDbstr != NULL)
             free(parser->readDbstr);
-         parser->readDbstr = strdup(optarg);
+         parser->readDbstr = strdup(arg);
          type &= ~ARGUS_DATA_SOURCE;
          type |= ARGUS_DBASE_SOURCE;
-         optarg += 6;
+         arg += 6;
       }
 #endif
-      if (!(strncmp ("cisco:", optarg, 6))) {
+      if (!(strncmp ("cisco:", arg, 6))) {
          parser->Cflag++;
          type |= ARGUS_CISCO_DATA_SOURCE;
-         optarg += 6;
+         arg += 6;
       } else
-      if (!(strncmp ("jflow:", optarg, 6))) {
+      if (!(strncmp ("jflow:", arg, 6))) {
          parser->Cflag++;
          type |= ARGUS_JFLOW_DATA_SOURCE;
-         optarg += 6;
+         arg += 6;
       } else
-      if (!(strncmp ("ft:", optarg, 3))) {
+      if (!(strncmp ("ft:", arg, 3))) {
          type |= ARGUS_FLOW_TOOLS_SOURCE;
-         optarg += 3;
+         arg += 3;
       } else
-      if (!(strncmp ("sflow:", optarg, 6))) {
+      if (!(strncmp ("sflow:", arg, 6))) {
          type |= ARGUS_SFLOW_DATA_SOURCE;
-         optarg += 6;
+         arg += 6;
       }
 
-
-      if ((ptr = strstr(optarg, "::")) != NULL) {
+      if ((ptr = strstr(arg, "::")) != NULL) {
          char *endptr = NULL;
 
          *ptr++ = '\0';
          ptr++;
 
          ostart = strtol(ptr, (char **)&endptr, 10);
-         if (endptr == optarg)
+         if (endptr == ptr) {
             usage ();
+            free(argcopy);
+            return -1;
+         }
 
          if ((eptr = strstr(ptr, ":")) != NULL) {
             ostop = strtol((eptr + 1), (char **)&endptr, 10);
-            if (endptr == optarg)
+            if (endptr == (eptr + 1)) {
                usage ();
+               free(argcopy);
+               return -1;
+            }
          }
       }
 
+      ArgusDeleteBaselineList(parser);
       if (type & ARGUS_BASELINE_SOURCE) {
-         if (!(ArgusAddBaselineList (parser, optarg, type, ostart, ostop)))
-            ArgusLog(LOG_ERR, "%s: error: file arg %s", "ArgusPython: setArgusBaseline", optarg);
-         stat(optarg, &((struct ArgusFileInput *) ArgusParser->ArgusBaselineListTail)->statbuf);
+         if (!(ArgusAddBaselineList (parser, arg, type, ostart, ostop))) {
+            free(argcopy);
+            return -1;
+         }
+         if (parser->ArgusBaselineListTail != NULL)
+            stat(arg, &parser->ArgusBaselineListTail->statbuf);
       }
 
       ArgusLoadDataFiles(parser, ARGUS_BASELINE_SOURCE);
+      ArgusDeleteBaselineList(parser);
+      free(argcopy);
 
 #ifdef ARGUSDEBUG 
       ArgusDebug (0, "ArgusPython: setArgusBaseline('%s') done ... read %d records", optarg, parser->ArgusTotalRecords);
 #endif
 
    } else {
+      retn = -1;
 #ifdef ARGUSDEBUG 
       ArgusDebug (0, "ArgusPython: setArgusBaseline('%s') no Parser", optarg);
 #endif
@@ -1253,8 +1328,10 @@ ArgusLoadDataFiles (struct ArgusParserStruct *parser, int type)
       ArgusDebug (1, "ArgusLoadDataFiles (%p, %d) allocating input struct", parser, type);
 #endif
       input = ArgusCalloc(1, sizeof(*input));
-      if (input == NULL)
-         ArgusLog(LOG_ERR, "unable to allocate input structure\n");
+      if (input == NULL) {
+         parser->ArgusCurrentInput = current;
+         return (-1);
+      }
 
       while (file && parser->eNflag) {
          if (type == ARGUS_BASELINE_SOURCE)
@@ -1287,6 +1364,10 @@ ArgusLoadDataFiles (struct ArgusParserStruct *parser, int type)
             case ARGUS_CISCO_DATA_SOURCE:
             case ARGUS_IPFIX_DATA_SOURCE:
             case ARGUS_FLOW_TOOLS_SOURCE: {
+               if (input->filename != NULL) {
+                  free(input->filename);
+                  input->filename = NULL;
+               }
                ArgusInputFromFile(input, file);
                parser->ArgusCurrentInput = input;
 
@@ -1320,18 +1401,23 @@ ArgusLoadDataFiles (struct ArgusParserStruct *parser, int type)
 
                   } else {
                      input->fd = -1;
-                     sprintf (sbuf, "ArgusReadConnection '%s': %s", input->filename, strerror(errno));
+                     snprintf (sbuf, sizeof(sbuf), "ArgusReadConnection '%s': %s", input->filename, strerror(errno));
                   }
 
                } else {
-                  input->file = stdin;
+                  int sfd = dup(STDIN_FILENO);
                   input->ostart = -1;
                   input->ostop = -1;
 
-                  if (((ArgusReadConnection (parser, input, ARGUS_FILE)) >= 0)) {
+                  if (sfd >= 0) {
+                     input->file = fdopen(sfd, "rb");
+                     if (input->file == NULL)
+                        close(sfd);
+                  }
+
+                  if ((input->file != NULL) && ((ArgusReadConnection (parser, input, ARGUS_FILE)) >= 0)) {
                      parser->ArgusTotalMarRecords++;
                      parser->ArgusTotalRecords++;
-                     fcntl(fileno(stdin), F_SETFL, O_NONBLOCK);
                      ArgusReadFileStream(parser, input);
                   }
                }
@@ -1339,8 +1425,12 @@ ArgusLoadDataFiles (struct ArgusParserStruct *parser, int type)
             }
          }
          RaArgusInputComplete(input);
-         ArgusParser->ArgusCurrentInput = NULL;
-         ArgusCloseInput(ArgusParser, input);
+         parser->ArgusCurrentInput = NULL;
+         ArgusCloseInput(parser, input);
+         if (input->filename != NULL) {
+            free(input->filename);
+            input->filename = NULL;
+         }
 
          if (type == ARGUS_BASELINE_SOURCE)
             ArgusProcessingBaseline = 0;
@@ -1348,6 +1438,7 @@ ArgusLoadDataFiles (struct ArgusParserStruct *parser, int type)
          file = (struct ArgusFileInput *)file->qhdr.nxt;
       }
 
+      ArgusDeleteInput(parser, input);
       parser->ArgusCurrentInput = NULL;
 
       if (type == ARGUS_BASELINE_SOURCE)
@@ -1401,7 +1492,9 @@ ArgusFindRecordInBaseline (struct ArgusParserStruct *parser, struct ArgusRecordS
             agg->ArgusMaskDefs = NULL;
 
             if ((hstruct = ArgusGenerateHashStruct(agg, ns, (struct ArgusFlow *)&agg->fstruct)) != NULL) {
-               retn = ArgusFindRecord(RaBaselineProcess->htable, hstruct);
+               struct ArgusHashTable *htbl = (RaBaselineProcess != NULL) ? RaBaselineProcess->htable : agg->htable;
+               if (htbl != NULL)
+                  retn = ArgusFindRecord(htbl, hstruct);
             }
          }
       }
@@ -1413,12 +1506,33 @@ char ArgusConBuf[2][MAXARGUSRECORD];
 char ArgusOutBuf[2][MAXSTRLEN];
 
 
+static size_t
+ArgusPythonAppendBuf (char *buf, size_t cap, size_t off, const char *fmt, ...)
+{
+   va_list ap;
+   int written;
+
+   if ((cap == 0) || (off >= cap - 1))
+      return (cap > 0) ? (cap - 1) : 0;
+
+   va_start(ap, fmt);
+   written = vsnprintf(buf + off, cap - off, fmt, ap);
+   va_end(ap);
+
+   if (written <= 0)
+      return off;
+   if ((size_t)written >= (cap - off))
+      return cap - 1;
+   return off + (size_t)written;
+}
+
 PyObject *
 argus_critic (PyObject *y_true, PyObject *y_pred)
 {
    struct ArgusParserStruct *parser = NULL;
    PyObject *retn = NULL;
-   int yt_dims, yt_size, yp_size;
+   int yt_dims;
+   npy_intp yt_size, yp_size;
    int py_equal;
 
    PyArrayObject *arrays[3];  /* holds input and output array */
@@ -1430,39 +1544,54 @@ argus_critic (PyObject *y_true, PyObject *y_pred)
    NpyIter_IterNextFunc *iternext;
    NpyIter *iter;
 
-   if (!ArgusPythonLegacyParserAvailable()) {
-      PyErr_SetString(PyExc_RuntimeError,
-                      "legacy parser APIs cannot run while Reader.run() is active");
+   if (!ArgusPythonLegacyParserAvailable())
       return NULL;
-   }
 
 #ifdef ARGUSDEBUG
    ArgusDebug (1, "argus_critic(%p, %p) called\n", y_true, y_pred);
 #endif
 
+   if ((y_true == NULL) || (y_pred == NULL)) {
+      PyErr_SetString(PyExc_ValueError, "argus_critic requires two NumPy arrays");
+      return NULL;
+   }
+
+   if (PyArray_API == NULL) {
+      PyErr_SetString(PyExc_RuntimeError, "NumPy C API is not initialized");
+      return NULL;
+   }
+
    arrays[0] = (PyArrayObject *) y_true;
    arrays[1] = (PyArrayObject *) y_pred;
 
-   if (PyArray_API == NULL) {
-      import_array();
-   }
-
    if (!(PyArray_Check(arrays[0]) && PyArray_Check(arrays[1]))) {
-      PyObject_Print(y_true, stdout, 0);
-      printf("\n");
-      fflush(stdout);
-      Py_RETURN_NONE;
+      PyErr_SetString(PyExc_TypeError, "argus_critic expects two NumPy ndarray arguments");
+      return NULL;
    }
 
-   if ((yt_dims = PyArray_NDIM(arrays[1])) == 0)
+   if ((PyArray_NDIM(arrays[0]) != 2) || ((yt_dims = PyArray_NDIM(arrays[1])) != 2)) {
+      PyErr_SetString(PyExc_ValueError, "argus_critic expects 2D NumPy arrays");
       return NULL;
-   if ((yt_size = PyArray_Size(y_true)) == 0)
+   }
+   if ((yt_size = PyArray_Size(y_true)) <= 0) {
+      PyErr_SetString(PyExc_ValueError, "argus_critic expects non-empty NumPy arrays");
       return NULL;
-   if ((yp_size = PyArray_Size(y_pred)) == 0)
+   }
+   if ((yp_size = PyArray_Size(y_pred)) <= 0) {
+      PyErr_SetString(PyExc_ValueError, "argus_critic expects non-empty NumPy arrays");
       return NULL;
+   }
 
-   if ((py_equal = PyArray_EquivArrTypes(arrays[0], arrays[1])) == 0)
+   if ((py_equal = PyArray_EquivArrTypes(arrays[0], arrays[1])) == 0) {
+      PyErr_SetString(PyExc_TypeError, "argus_critic expects arrays with equivalent dtypes");
       return NULL;
+   }
+   if ((PyArray_SHAPE(arrays[0])[0] != PyArray_SHAPE(arrays[1])[0]) ||
+       (PyArray_SHAPE(arrays[0])[1] != PyArray_SHAPE(arrays[1])[1]) ||
+       (PyArray_SHAPE(arrays[0])[1] <= 0)) {
+      PyErr_SetString(PyExc_ValueError, "argus_critic expects matching non-empty 2D shapes");
+      return NULL;
+   }
 
    arrays[2] = NULL;
 
@@ -1484,6 +1613,8 @@ argus_critic (PyObject *y_true, PyObject *y_pred)
      * specifically here.
      */
     op_dtypes[0] = PyArray_DescrFromType(NPY_FLOAT64);
+    if (op_dtypes[0] == NULL)
+        return NULL;
     op_dtypes[1] = op_dtypes[0];
     op_dtypes[2] = op_dtypes[0];
 
@@ -1532,28 +1663,26 @@ argus_critic (PyObject *y_true, PyObject *y_pred)
 
     /* iterate over the arrays */
     do {
-        npy_intp stride = strideptr[0];
+        npy_intp stride0 = strideptr[0];
+        npy_intp stride1 = strideptr[1];
         npy_intp count = *innersizeptr;
 
 #ifdef ARGUSDEBUG
-        ArgusDebug (1, "ArgusPython: numpyParse: stride:%d count:%d\n", stride, count);
+        ArgusDebug (1, "ArgusPython: numpyParse: stride:%d count:%d\n", stride0, count);
 #endif
 
         /* out is always contiguous, so use double */
         double *out = (double *)dataptr[2];
         char *in0 = dataptr[0];
         char *in1 = dataptr[1];
-        int i = 0, slen0 = 0, slen1 = 0;
+        int i = 0;
+        size_t slen0 = 0, slen1 = 0;
 
         /* The output is allocated and guaranteed contiguous (out++ works): */
         assert(strideptr[2] == sizeof(double));
 
-        /*
-         * For optimization it can make sense to add a check for
-         * stride == sizeof(double) to allow the compiler to optimize for that.
-         */
-
         bzero (ArgusConBuf[0], sizeof(ArgusConBuf[0]));
+        bzero (ArgusConBuf[1], sizeof(ArgusConBuf[1]));
 
         while (count--) {
            if ((i++ % shape[1]) == 0) {
@@ -1583,15 +1712,25 @@ argus_critic (PyObject *y_true, PyObject *y_pred)
               }
            }
            if (i > 1) {
-              slen0 += snprintf (&ArgusConBuf[0][slen0], sizeof(ArgusConBuf[0]) - slen0, ",");
-              slen1 += snprintf (&ArgusConBuf[1][slen1], sizeof(ArgusConBuf[1]) - slen1, ",");
+              slen0 = ArgusPythonAppendBuf (ArgusConBuf[0], sizeof(ArgusConBuf[0]), slen0, ",");
+              slen1 = ArgusPythonAppendBuf (ArgusConBuf[1], sizeof(ArgusConBuf[1]), slen1, ",");
            }
-           slen0 += snprintf (&ArgusConBuf[0][slen0], sizeof(ArgusConBuf[0]) - slen0, "%f", *(double *)in0);
-           slen1 += snprintf (&ArgusConBuf[1][slen1], sizeof(ArgusConBuf[1]) - slen1, "%f", *(double *)in1);
+           slen0 = ArgusPythonAppendBuf (ArgusConBuf[0], sizeof(ArgusConBuf[0]), slen0, "%f", *(double *)in0);
+           slen1 = ArgusPythonAppendBuf (ArgusConBuf[1], sizeof(ArgusConBuf[1]), slen1, "%f", *(double *)in1);
            *out = cos(*(double *)in0 + *(double *)in1);
            out++;
-           in0 += stride;
-           in1 += stride;
+           in0 += stride0;
+           in1 += stride1;
+        }
+        if ((slen0 > 0) && ((parser = ArgusParser) != NULL)) {
+           if (RaConvertParseRecordString (parser, ArgusConBuf[0])) {
+              struct ArgusRecordStruct *argus = &parser->argus;
+              ArgusPrintRecord(parser, ArgusOutBuf[0], argus, MAXSTRLEN);
+           }
+           if (RaConvertParseRecordString (parser, ArgusConBuf[1])) {
+              struct ArgusRecordStruct *argus = &parser->argus;
+              ArgusPrintRecord(parser, ArgusOutBuf[1], argus, MAXSTRLEN);
+           }
         }
     } while (iternext(iter));
 
@@ -1615,58 +1754,75 @@ argus_match (PyObject *y_true)
    struct ArgusParserStruct *parser = NULL;
    PyObject *retn = NULL;
 
-   PyArrayObject *arrays[2];  // holds input and results array 
+   PyArrayObject *arr = NULL;
    PyObject *output = NULL;          // holds output array 
    double *out = NULL;
 
-   if (!ArgusPythonLegacyParserAvailable()) {
-      PyErr_SetString(PyExc_RuntimeError,
-                      "legacy parser APIs cannot run while Reader.run() is active");
+   if (!ArgusPythonLegacyParserAvailable())
       return NULL;
-   }
 
 #ifdef ARGUSDEBUG
    ArgusDebug (1, "argus_match(%p): called\n", y_true);
 #endif
 
-   arrays[0] = (PyArrayObject *) y_true;
+   if (y_true == NULL) {
+      PyErr_SetString(PyExc_ValueError, "argus_match requires a 2D NumPy array");
+      return NULL;
+   }
 
    if (PyArray_API == NULL) {
-      import_array();
+      PyErr_SetString(PyExc_RuntimeError, "NumPy C API is not initialized");
+      return NULL;
    }
 
-   if (!(PyArray_Check(arrays[0]))) {
-#ifdef ARGUSDEBUG
-      ArgusDebug (1, "argus_match(%p): array doesn't checkout\n", y_true);
-#endif
-      PyObject_Print(y_true, stdout, 0);
-      printf("\n");
-      fflush(stdout);
-      Py_RETURN_NONE;
+   if (!PyArray_Check(y_true)) {
+      PyErr_SetString(PyExc_TypeError, "argus_match expects a NumPy ndarray argument");
+      return NULL;
    }
 
-   npy_intp *shape = PyArray_SHAPE(arrays[0]);
+   if (PyArray_NDIM((PyArrayObject *)y_true) != 2) {
+      PyErr_SetString(PyExc_ValueError, "argus_match expects a 2D NumPy array");
+      return NULL;
+   }
+
+   arr = (PyArrayObject *)PyArray_FROM_OTF(y_true, NPY_FLOAT64, NPY_ARRAY_IN_ARRAY);
+   if (arr == NULL)
+      return NULL;
+
+   npy_intp *shape = PyArray_SHAPE(arr);
+   if ((shape[0] < 0) || (shape[1] <= 0)) {
+      Py_DECREF(arr);
+      PyErr_SetString(PyExc_ValueError, "argus_match expects a 2D array with positive column count");
+      return NULL;
+   }
+
    output = PyArray_SimpleNew(1, shape, NPY_FLOAT64);
+   if (output == NULL) {
+      Py_DECREF(arr);
+      return NULL;
+   }
    out = (double *) PyArray_DATA((PyArrayObject *) output);
 
-   int i, x;
+   npy_intp i, x;
 #ifdef ARGUSDEBUG
    int cnt = 0;
 #endif
 
    for (i = 0; i < shape[0]; i++) {
-      int slen = 0;
+      size_t slen = 0;
       void *value;
 
       bzero (ArgusConBuf[0], sizeof(ArgusConBuf[0]));
       bzero (ArgusOutBuf[0], sizeof(ArgusOutBuf[0]));
 
       for (x = 0; x < shape[1]; x++) {
-         if ((value = PyArray_GETPTR2(arrays[0], i, x)) != NULL) {
+         if ((value = PyArray_GETPTR2(arr, i, x)) != NULL) {
+            double cell = 0.0;
+            memcpy(&cell, value, sizeof(cell));
             if (x > 0) {
-               slen += snprintf (&ArgusConBuf[0][slen], sizeof(ArgusConBuf[0]) - slen, ",");
+               slen = ArgusPythonAppendBuf (ArgusConBuf[0], sizeof(ArgusConBuf[0]), slen, ",");
             }
-            slen += snprintf (&ArgusConBuf[0][slen], sizeof(ArgusConBuf[0]) - slen, "%f", *(double *)value);
+            slen = ArgusPythonAppendBuf (ArgusConBuf[0], sizeof(ArgusConBuf[0]), slen, "%f", cell);
          }
       }
 
@@ -1680,7 +1836,6 @@ argus_match (PyObject *y_true)
             if (RaConvertParseRecordString (parser, ArgusConBuf[0])) {
                struct ArgusRecordStruct *argus = &parser->argus;
 
-               argus = &parser->argus;
                ns = ArgusFindRecordInBaseline(parser, argus);
                ArgusPrintRecord(parser, ArgusOutBuf[0], argus, MAXSTRLEN);
 #ifdef ARGUSDEBUG
@@ -1693,15 +1848,14 @@ argus_match (PyObject *y_true)
       }
    }
 
+   Py_DECREF(arr);
+
 #ifdef ARGUSDEBUG
    ArgusDebug (1, "argus_match(%p): done\n", y_true);
 #endif
 
-   if (output != NULL) {
-      retn = (PyObject *)output;
-      return (retn);
-   }
-   Py_RETURN_NONE;
+   retn = (PyObject *)output;
+   return (retn);
 }
 
 /*
@@ -1887,9 +2041,15 @@ argustime (char *time_string, int *start, int *end)
     */
    char plusminus;
 
+   if ((start == NULL) || (end == NULL))
+      return 0;
    *start = -1;
    *end = -1;
+   if (time_string == NULL)
+      return 0;
    string = strdup(time_string);
+   if (string == NULL)
+      return 0;
 
    if (string[0] == '-')
       /* skip leading minus, if present */
@@ -1898,7 +2058,7 @@ argustime (char *time_string, int *start, int *end)
    /* look through the time string for a plus or minus to indicate
     * a compound time.
     */
-   while (!plusminusloc && !isspace(string[off]) && string[off] != '\0') {
+   while (!plusminusloc && !isspace((unsigned char)string[off]) && string[off] != '\0') {
       if (string[off] == '-' || string[off] == '+') {
          plusminusloc = &string[off];
          plusminus = string[off];
@@ -1973,32 +2133,34 @@ ArgusParseStartDateLabel (struct ArgusParserStruct *parser, char *buf)
    bzero (date, sizeof(date));
    bzero (tvp, sizeof(*tvp));
 
-   bcopy (buf, date, strlen(buf));
+   if (buf == NULL)
+      return;
+   snprintf (date, sizeof(date), "%s", buf);
 
    if (RaConvertTmPtr == NULL) {
       gettimeofday(tvp, 0L);
-      if ((RaConvertTmPtr = localtime(&tvp->tv_sec)) == NULL)
-         ArgusLog (LOG_ERR, "ArgusParseStartDate(0x%xs, %s) localtime error\n", parser, buf, strerror(errno));
-      bcopy ((char *)RaConvertTmPtr, (char *)&timebuf, sizeof (timebuf));
-      RaConvertTmPtr = &timebuf;
+      if (localtime_r(&tvp->tv_sec, &timebuf) != NULL)
+         RaConvertTmPtr = &timebuf;
+      else
+         return;
    }
 
    if ((frac = strrchr(date, '.')) != NULL) {
-      int useconds = 0, precision;
+      long useconds = 0;
+      size_t precision;
 
       *frac++ = '\0';
+      if (strlen(frac) > 6)
+         frac[6] = '\0';
       useconds = strtol(frac, &endptr, 10);
-      if (endptr == frac)
-         ArgusLog (LOG_ERR, "ArgusParseStartDate(0x%xs, %s) fractonal format error\n", parser, buf);
-         
-      if ((precision = strlen(frac)) > 0) {
-         int n, power = 6 - precision;
-
-         for (n = 0; n < power; n++)
+      if ((endptr != frac) && (useconds >= 0)) {
+         precision = strlen(frac);
+         while (precision < 6) {
             useconds *= 10;
+            precision++;
+         }
+         tvp->tv_usec = useconds;
       }
-
-      tvp->tv_usec = useconds;
    }
 
    if (RaDateFormat != NULL) {
@@ -2014,16 +2176,16 @@ ArgusParseStartDateLabel (struct ArgusParserStruct *parser, char *buf)
       len = strlen(ptr);
 
       for (i = 0; i < len; i++) {
-         if (!(isdigit((int)ptr[i]))) {
+         if (!(isdigit((unsigned char)ptr[i]))) {
             unixtime = 0;
             break;
          }
       }
 
-      if (unixtime) {
+      if (unixtime && (len > 0)) {
          tvp->tv_sec = strtol(date, &endptr, 10);
          if (endptr == date)
-            ArgusLog (LOG_ERR, "ArgusParseStartDate(0x%xs, %s) fractonal format error\n", parser, buf);
+            tvp->tv_sec = 0;
       } else {
          if (RaConvertTimeFormats[0] == NULL) {
             char *sptr;
@@ -2129,14 +2291,19 @@ ArgusParseFlagsLabel (struct ArgusParserStruct *parser, char *buf)
 {
    struct ArgusRecordStruct *argus = &parser->argus;
    char str[16];
-   int len;
+   size_t len;
 
    bzero(RaFlagsIndicationStatus, sizeof(RaFlagsIndicationStatus));
+   memset(str, ' ', sizeof(str));
 
-   if ((len = strlen(buf)) > 16)
-      len = 16;
+   if (buf == NULL)
+      return;
 
-   bcopy (buf, str, len);
+   len = strlen(buf);
+   if (len > sizeof(str))
+      len = sizeof(str);
+
+   memcpy (str, buf, len);
 
    if (str[0] == 'T') parser->canon.time.hdr.argus_dsrvl8.qual |= ARGUS_TIMEADJUST;
 
@@ -2246,7 +2413,7 @@ ArgusParseFlagsLabel (struct ArgusParserStruct *parser, char *buf)
          parser->canon.icmp.hdr.argus_dsrvl8.qual |= ARGUS_ICMP_MAPPED;
          parser->canon.icmp.hdr.argus_dsrvl8.len   = (sizeof(parser->canon.icmp) + 3)/4;
       }
-      switch (str[1]) {
+      switch (str[2]) {
          case 'I':
          case 'U': 
          case 'R':
@@ -2356,7 +2523,10 @@ ArgusParseProtoLabel (struct ArgusParserStruct *parser, char *buf)
 {
    struct ArgusRecordStruct *argus = &parser->argus;
 
-   if (isdigit((int)*buf) || (*buf == '-')) {
+   if (buf == NULL)
+      return;
+
+   if (isdigit((unsigned char)*buf) || (*buf == '-')) {
       ArgusThisProto = atoi(buf);
       parser->canon.flow.hdr.type     = ARGUS_FLOW_DSR;
       parser->canon.flow.hdr.subtype  = ARGUS_FLOW_CLASSIC5TUPLE;
@@ -2384,7 +2554,7 @@ ArgusParseProtoLabel (struct ArgusParserStruct *parser, char *buf)
          } else {
             int retn;
             if ((retn = argus_nametoeproto(buf)) == PROTO_UNDEF)
-               ArgusLog (LOG_ERR, "ArgusParseProto(0x%xs, %s) proto not found\n", parser, buf);
+               return;
 
             if (argus->dsrs[ARGUS_FLOW_INDEX] == NULL) {
                argus->dsrs[ARGUS_FLOW_INDEX] = &parser->canon.flow.hdr;
@@ -2478,12 +2648,18 @@ ArgusParseSrcAddrLabel (struct ArgusParserStruct *parser, char *buf)
    if (RaParseEtherAddr (parser,buf)) {
       unsigned char *eaddr = argus_ether_aton(buf);
 
-      parser->canon.flow.hdr.type               = ARGUS_FLOW_DSR;
-      parser->canon.flow.hdr.subtype            = ARGUS_FLOW_CLASSIC5TUPLE;
-      parser->canon.flow.hdr.argus_dsrvl8.qual  = ARGUS_TYPE_ETHER;
-      parser->canon.flow.hdr.argus_dsrvl8.len   = 5;
-      bcopy (eaddr, (char *)&parser->canon.flow.flow_un.mac.mac_union.ether.ehdr.ether_shost, 6);
-      free (eaddr);
+      if (eaddr != NULL) {
+         if (argus->dsrs[ARGUS_FLOW_INDEX] == NULL) {
+            argus->dsrs[ARGUS_FLOW_INDEX] = &parser->canon.flow.hdr;
+            argus->dsrindex |= 0x1 << ARGUS_FLOW_INDEX;
+         }
+         parser->canon.flow.hdr.type               = ARGUS_FLOW_DSR;
+         parser->canon.flow.hdr.subtype            = ARGUS_FLOW_CLASSIC5TUPLE;
+         parser->canon.flow.hdr.argus_dsrvl8.qual  = ARGUS_TYPE_ETHER;
+         parser->canon.flow.hdr.argus_dsrvl8.len   = 5;
+         bcopy (eaddr, (char *)&parser->canon.flow.flow_un.mac.mac_union.ether.ehdr.ether_shost, 6);
+         free (eaddr);
+      }
 
    } else
 
@@ -2561,12 +2737,18 @@ ArgusParseDstAddrLabel (struct ArgusParserStruct *parser, char *buf)
    if (RaParseEtherAddr (parser,buf)) {
       unsigned char *eaddr = argus_ether_aton(buf);
 
-      parser->canon.flow.hdr.type               = ARGUS_FLOW_DSR;
-      parser->canon.flow.hdr.subtype            = ARGUS_FLOW_CLASSIC5TUPLE;
-      parser->canon.flow.hdr.argus_dsrvl8.qual  = ARGUS_TYPE_ETHER;
-      parser->canon.flow.hdr.argus_dsrvl8.len   = 5;
-      bcopy (eaddr, (char *)&parser->canon.flow.flow_un.mac.mac_union.ether.ehdr.ether_dhost, 6);
-      free (eaddr);
+      if (eaddr != NULL) {
+         if (argus->dsrs[ARGUS_FLOW_INDEX] == NULL) {
+            argus->dsrs[ARGUS_FLOW_INDEX] = &parser->canon.flow.hdr;
+            argus->dsrindex |= 0x1 << ARGUS_FLOW_INDEX;
+         }
+         parser->canon.flow.hdr.type               = ARGUS_FLOW_DSR;
+         parser->canon.flow.hdr.subtype            = ARGUS_FLOW_CLASSIC5TUPLE;
+         parser->canon.flow.hdr.argus_dsrvl8.qual  = ARGUS_TYPE_ETHER;
+         parser->canon.flow.hdr.argus_dsrvl8.len   = 5;
+         bcopy (eaddr, (char *)&parser->canon.flow.flow_un.mac.mac_union.ether.ehdr.ether_dhost, 6);
+         free (eaddr);
+      }
 
    } else
 
@@ -2629,15 +2811,18 @@ ArgusParseSrcPortLabel (struct ArgusParserStruct *parser, char *buf)
    int value = -1;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_FLOW_INDEX] == NULL) {
       argus->dsrs[ARGUS_FLOW_INDEX] = &parser->canon.flow.hdr;
       argus->dsrindex |= 0x1 << ARGUS_FLOW_INDEX;
    }
 
-   if (isdigit((int)*buf)) {
+   if (isdigit((unsigned char)*buf)) {
       value = strtol(buf, &endptr, 0);
       if (endptr == buf)
-         ArgusLog (LOG_ERR, "ArgusParseSrcPortLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+         value = -1;
    } else {
       if (*buf == '*')
          value = 0x00;
@@ -2712,15 +2897,18 @@ ArgusParseDstPortLabel (struct ArgusParserStruct *parser, char *buf)
    int value = -1;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_FLOW_INDEX] == NULL) {
       argus->dsrs[ARGUS_FLOW_INDEX] = &parser->canon.flow.hdr;
       argus->dsrindex |= 0x1 << ARGUS_FLOW_INDEX;
    }
 
-   if (isdigit((int)*buf)) {
+   if (isdigit((unsigned char)*buf)) {
       value = strtol(buf, &endptr, 0);
       if (endptr == buf)
-         ArgusLog (LOG_ERR, "ArgusParseSrcPortLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+         value = -1;
    } else {
       if (*buf == '*')
          value = 0x00;
@@ -2777,7 +2965,7 @@ ArgusParseDstPortLabel (struct ArgusParserStruct *parser, char *buf)
                      value = port;
                } 
                parser->canon.flow.flow_un.ipv6.dport = value;
-               parser->canon.flow.flow_un.ip.ip_p = ArgusThisProto;
+               parser->canon.flow.flow_un.ipv6.ip_p = ArgusThisProto;
                break;
 
             case IPPROTO_ESP:
@@ -2904,6 +3092,8 @@ void
 ArgusParseDirLabel (struct ArgusParserStruct *parser, char *buf)
 {
    ArgusParseDirStatus = 0;
+   if (buf == NULL)
+      return;
    if (!(strcmp (buf, " ->"))) {
       ArgusParseDirStatus |= (ARGUS_SAW_SYN | ARGUS_SAW_SYN_SENT);
    }
@@ -2919,6 +3109,9 @@ ArgusParsePacketsLabel (struct ArgusParserStruct *parser, char *buf)
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
       argus->dsrindex |= 0x1 << ARGUS_METRIC_INDEX;
@@ -2928,9 +3121,8 @@ ArgusParsePacketsLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.src.pkts = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.src.pkts = 0;
 }
 
 void
@@ -2939,6 +3131,9 @@ ArgusParseSrcPacketsLabel (struct ArgusParserStruct *parser, char *buf)
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
       argus->dsrindex |= 0x1 << ARGUS_METRIC_INDEX;
@@ -2948,9 +3143,8 @@ ArgusParseSrcPacketsLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.src.pkts = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.src.pkts = 0;
 }
 
 void
@@ -2958,6 +3152,9 @@ ArgusParseDstPacketsLabel (struct ArgusParserStruct *parser, char *buf)
 {
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
+
+   if (buf == NULL)
+      return;
 
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
@@ -2968,9 +3165,8 @@ ArgusParseDstPacketsLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.dst.pkts = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.dst.pkts = 0;
 }
 
 
@@ -2980,6 +3176,9 @@ ArgusParseBytesLabel (struct ArgusParserStruct *parser, char *buf)
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
       argus->dsrindex |= 0x1 << ARGUS_METRIC_INDEX;
@@ -2989,9 +3188,8 @@ ArgusParseBytesLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.src.bytes = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.src.bytes = 0;
 }
 
 void
@@ -3000,6 +3198,9 @@ ArgusParseSrcBytesLabel (struct ArgusParserStruct *parser, char *buf)
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
       argus->dsrindex |= 0x1 << ARGUS_METRIC_INDEX;
@@ -3009,9 +3210,8 @@ ArgusParseSrcBytesLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.src.bytes = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcBytesLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.src.bytes = 0;
 }
 
 void
@@ -3019,6 +3219,9 @@ ArgusParseDstBytesLabel (struct ArgusParserStruct *parser, char *buf)
 {
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
+
+   if (buf == NULL)
+      return;
 
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
@@ -3029,9 +3232,8 @@ ArgusParseDstBytesLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.dst.bytes = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.dst.bytes = 0;
 }
 
 
@@ -3041,6 +3243,9 @@ ArgusParseAppBytesLabel (struct ArgusParserStruct *parser, char *buf)
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
       argus->dsrindex |= 0x1 << ARGUS_METRIC_INDEX;
@@ -3050,9 +3255,8 @@ ArgusParseAppBytesLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.src.appbytes = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.src.appbytes = 0;
 }
 
 void
@@ -3061,6 +3265,9 @@ ArgusParseSrcAppBytesLabel (struct ArgusParserStruct *parser, char *buf)
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
 
+   if (buf == NULL)
+      return;
+
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
       argus->dsrindex |= 0x1 << ARGUS_METRIC_INDEX;
@@ -3070,9 +3277,8 @@ ArgusParseSrcAppBytesLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.src.appbytes = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcBytesLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.src.appbytes = 0;
 }
 
 void
@@ -3080,6 +3286,9 @@ ArgusParseDstAppBytesLabel (struct ArgusParserStruct *parser, char *buf)
 {
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
+
+   if (buf == NULL)
+      return;
 
    if (argus->dsrs[ARGUS_METRIC_INDEX] == NULL) {
       argus->dsrs[ARGUS_METRIC_INDEX] = &parser->canon.metric.hdr;
@@ -3090,9 +3299,8 @@ ArgusParseDstAppBytesLabel (struct ArgusParserStruct *parser, char *buf)
    }
 
    parser->canon.metric.dst.appbytes = strtoll(buf, &endptr, 10);
-
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      parser->canon.metric.dst.appbytes = 0;
 }
 
 void
@@ -3353,6 +3561,9 @@ ArgusParseStateLabel (struct ArgusParserStruct *parser, char *buf)
    ArgusParseTCPState = 0;
    ArgusParseState = 0;
 
+   if (buf == NULL)
+      return;
+
    if (!(strcmp (buf, "REQ"))) {  ArgusParseTCPState |= ARGUS_SAW_SYN;
                                      ArgusParseState |= ARGUS_REQUEST; match++; }
    if (!(strcmp (buf, "ACC"))) {  ArgusParseTCPState |= ARGUS_SAW_SYN_SENT; match++; }
@@ -3368,10 +3579,12 @@ ArgusParseStateLabel (struct ArgusParserStruct *parser, char *buf)
 
    if (!match) {
       int i;
+      size_t blen = strlen(buf);
       for (i = 0; i < ICMP_MAXTYPE; i++) {
-         if (icmptypestr[i] != NULL) {
-            int len = strlen(icmptypestr[i]);
+         if ((icmptypestr[i] != NULL) && !isspace((unsigned char)icmptypestr[i][0])) {
+            size_t len = strlen(icmptypestr[i]);
             if ((len > 0) && !(strncmp (buf, icmptypestr[i], len))) {
+               match++;
                switch (i) {
                   default:
                   case ICMP_MASKREPLY: 
@@ -3382,50 +3595,53 @@ ArgusParseStateLabel (struct ArgusParserStruct *parser, char *buf)
                   }
                   case ICMP_UNREACH: 
                      parser->canon.flow.flow_un.icmp.type = i;
-                     switch (buf[2]) {
-                        case 'O': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PROTOCOL; break;
-                        case 'S': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_SRCFAIL; break;
-                        case 'I': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_ISOLATED; break;
-                        case 'C': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PRECEDENCE_CUTOFF; break;
-                        case 'P': {
-                           switch(buf[3]) {
-                              case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PORT; break;
-                              case  'R': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST_PRECEDENCE; break;
+                     if (blen > 2) {
+                        switch (buf[2]) {
+                           case 'O': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PROTOCOL; break;
+                           case 'S': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_SRCFAIL; break;
+                           case 'I': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_ISOLATED; break;
+                           case 'C': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PRECEDENCE_CUTOFF; break;
+                           case 'P': {
+                              switch((blen > 3) ? buf[3] : '\0') {
+                                 case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PORT; break;
+                                 case  'R': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST_PRECEDENCE; break;
+                              }
+                              break;
                            }
-                           break;
-                        }
-                        case 'F': {
-                           switch(buf[3]) { 
-                              case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NEEDFRAG; break;
-                              case  'I': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_FILTER_PROHIB; break;
+                           case 'F': {
+                              switch((blen > 3) ? buf[3] : '\0') {
+                                 case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NEEDFRAG; break;
+                                 case  'I': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_FILTER_PROHIB; break;
+                              }
+                              break;
                            }
-                           break;
-                        }
-                        case 'H': {
-                           switch(buf[3]) { 
-                              case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST; break;
-                              case  'U': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST_UNKNOWN; break;
-                              case  'P': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST_PROHIB; break;
+                           case 'H': {
+                              switch((blen > 3) ? buf[3] : '\0') {
+                                 case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST; break;
+                                 case  'U': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST_UNKNOWN; break;
+                                 case  'P': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_HOST_PROHIB; break;
+                              }
+                              break;
                            }
-                           break;
-                        }
-                        case 'N': {
-                           switch(buf[3]) { 
-                              case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NET; break;
-                              case  'U': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NET_UNKNOWN; break;
-                              case  'P': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NET_PROHIB; break;
-                              case  'T': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_TOSHOST; break;
+                           case 'N': {
+                              switch((blen > 3) ? buf[3] : '\0') {
+                                 case '\0': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NET; break;
+                                 case  'U': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NET_UNKNOWN; break;
+                                 case  'P': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_NET_PROHIB; break;
+                                 case  'T': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_TOSHOST; break;
+                              }
+                              break;
                            }
-                           break;
                         }
                      }
                      break;
 
                   case ICMP_REDIRECT:
                      parser->canon.flow.flow_un.icmp.type = i;
-                     switch (buf[2]) {
-                        case 'O': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PROTOCOL; break;
-
+                     if (blen > 2) {
+                        switch (buf[2]) {
+                           case 'O': parser->canon.flow.flow_un.icmp.code = ICMP_UNREACH_PROTOCOL; break;
+                        }
                      }
                      break;
                }
@@ -3472,10 +3688,12 @@ ArgusParseTCPRTTLabel (struct ArgusParserStruct *parser, char *buf)
    unsigned int tcprtt = 0;
    char *endptr;
 
-   tcprtt = strtol(buf, &endptr, 10);
+   if (buf == NULL)
+      return;
 
+   tcprtt = strtol(buf, &endptr, 10);
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseSrcPacketsLabel(0x%xs, %s) strtol error %s\n", parser, buf, strerror(errno));
+      tcprtt = 0;
 
    if (argus->dsrs[ARGUS_NETWORK_INDEX] == NULL) {
       argus->dsrs[ARGUS_NETWORK_INDEX] = &parser->canon.net.hdr;
@@ -4044,33 +4262,38 @@ ArgusParseDurationLabel (struct ArgusParserStruct *parser, char *buf)
    char *endptr;
 
    bzero (date, sizeof(date));
-   bcopy (buf, date, strlen(buf));
+   bzero (tvp, sizeof(*tvp));
+
+   if (buf == NULL)
+      return;
+   snprintf (date, sizeof(date), "%s", buf);
 
    if ((frac = strchr(date, '.')) != NULL) {
-      int precision;
+      long useconds = 0;
+      size_t precision;
       *frac++ = '\0';
-      tvp->tv_usec = strtol(frac, &endptr, 10);
-      if (endptr == frac)
-         ArgusLog (LOG_ERR, "ArgusParseDuration(0x%xs, %s) fractonal format error\n", parser, buf);
-
-      if ((precision = strlen(frac)) > 0) {
-         int n, power = 6 - precision;
-
-         for (n = 0; n < power; n++)
-            tvp->tv_usec *= 10;
+      if (strlen(frac) > 6)
+         frac[6] = '\0';
+      useconds = strtol(frac, &endptr, 10);
+      if ((endptr != frac) && (useconds >= 0)) {
+         precision = strlen(frac);
+         while (precision < 6) {
+            useconds *= 10;
+            precision++;
+         }
+         tvp->tv_usec = useconds;
       }
-   } else
-      tvp->tv_usec = 0;
+   }
 
-   tvp->tv_sec = strtol(buf, &endptr, 10);
-   if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseDuration(0x%xs, %s) fractonal format error\n", parser, buf);
+   tvp->tv_sec = strtol(date, &endptr, 10);
+   if (endptr == date)
+      tvp->tv_sec = 0;
 
    if (parser->canon.time.src.start.tv_sec != 0) {
       parser->canon.time.src.end = parser->canon.time.src.start;
       parser->canon.time.src.end.tv_sec  += tvp->tv_sec;
       parser->canon.time.src.end.tv_usec += tvp->tv_usec;
-      if (parser->canon.time.src.end.tv_usec > 1000000) {
+      if (parser->canon.time.src.end.tv_usec >= 1000000) {
          parser->canon.time.src.end.tv_sec++;
          parser->canon.time.src.end.tv_usec -= 1000000;
       }
@@ -4151,10 +4374,14 @@ ArgusParseSequenceNumberLabel (struct ArgusParserStruct *parser, char *buf)
 {
    struct ArgusRecordStruct *argus = &parser->argus;
    char *endptr;
+   int value;
 
-   int value = strtol(buf, &endptr, 10);
+   if (buf == NULL)
+      return;
+
+   value = strtol(buf, &endptr, 10);
    if (endptr == buf)
-      ArgusLog (LOG_ERR, "ArgusParseDuration(0x%xs, %s) fractonal format error\n", parser, buf);
+      value = 0;
 
    if (argus->dsrs[ARGUS_TRANSPORT_INDEX] == NULL) {
       argus->dsrs[ARGUS_TRANSPORT_INDEX] = &parser->canon.trans.hdr;
@@ -4597,12 +4824,12 @@ ArgusCompareDstAppBytes (struct ArgusRecordStruct *argus, struct ArgusRecordStru
   if (argus && match) {
      double adur = ArgusFetchDuration(argus);
      double mdur = ArgusFetchDuration(match);
-     double asab = ArgusFetchSrcAppByteCount(argus);
-     double msab = ArgusFetchSrcAppByteCount(match);
+     double adab = ArgusFetchDstAppByteCount(argus);
+     double mdab = ArgusFetchDstAppByteCount(match);
      if ((mdur > 0) && (adur > 0))
-        retn = asab - (msab * adur) / mdur;
+        retn = adab - (mdab * adur) / mdur;
      else {
-        retn = adur ? asab : -msab;
+        retn = adur ? adab : -mdab;
      }
   }
 
@@ -5704,8 +5931,10 @@ ArgusCompareDuration (struct ArgusRecordStruct *argus, struct ArgusRecordStruct 
 {
    double retn = 1.0;
    if (argus && match) {
-      double adur = ArgusFetchDuration(argus) / ArgusFetchTransactions(argus);
-      double mdur = ArgusFetchDuration(match) / ArgusFetchTransactions(match);
+      double atrans = ArgusFetchTransactions(argus);
+      double mtrans = ArgusFetchTransactions(match);
+      double adur = (atrans > 0.0) ? (ArgusFetchDuration(argus) / atrans) : ArgusFetchDuration(argus);
+      double mdur = (mtrans > 0.0) ? (ArgusFetchDuration(match) / mtrans) : ArgusFetchDuration(match);
       retn = (adur - mdur);
    }
    

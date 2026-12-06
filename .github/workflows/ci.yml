@@ -85,9 +85,9 @@ jobs:
           for f in security-review/fuzz/corpus/* \
                    security-review/fuzz/crashes/*; do
             total=$((total + 1))
-            if ! ./security-review/fuzz/fuzz_handle_record "$f" > /tmp/harness_out.log 2>&1; then
+            if ! ./security-review/fuzz/fuzz_handle_record "$f" > "$RUNNER_TEMP/harness_out.log" 2>&1; then
               echo "::error::Crash/sanitizer failure replaying $f"
-              cat /tmp/harness_out.log
+              cat "$RUNNER_TEMP/harness_out.log"
               fail=1
             fi
           done

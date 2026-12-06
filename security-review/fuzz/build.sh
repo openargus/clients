@@ -64,6 +64,7 @@ common/argus_filter.c
 common/argus_util.c
 common/argus_auth.c
 common/argus_parser.c
+common/argus_radsrs.c
 common/argus_lockfile.c
 common/argus_clientconfig.c
 common/argus_parse_time.c

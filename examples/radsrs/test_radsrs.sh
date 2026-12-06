@@ -201,6 +201,94 @@ if [ -n "$SERVER_PID" ]; then
    fi
 fi
 
+# Verify async-signal-safe SIGTERM handling during a live stream (Group 7).
+HOLD_READY="$TMPDIR_TEST/hold_port"
+HOLD_SERVER_LOG="$TMPDIR_TEST/hold_server.log"
+HOLD_OUTPUT="$TMPDIR_TEST/hold.jsonseq"
+HOLD_LOG="$TMPDIR_TEST/hold.log"
+
+python3 - "$FIXTURE" "$HOLD_READY" >"$HOLD_SERVER_LOG" 2>&1 <<'PY' &
+import socket
+import sys
+import time
+
+fixture_path, ready_path = sys.argv[1:]
+payload = open(fixture_path, "rb").read()
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(10)
+    with open(ready_path, "w", encoding="ascii") as ready:
+        ready.write("%d\n" % listener.getsockname()[1])
+
+    conn, _ = listener.accept()
+    with conn:
+        conn.settimeout(10)
+        conn.sendall(payload)
+        try:
+            while conn.recv(4096):
+                time.sleep(0.05)
+        except (ConnectionResetError, BrokenPipeError, socket.timeout):
+            pass
+PY
+SERVER_PID=$!
+
+i=0
+while [ "$i" -lt 50 ] && [ ! -s "$HOLD_READY" ]; do
+   sleep 0.1
+   i=$((i + 1))
+done
+
+if [ ! -s "$HOLD_READY" ]; then
+   fail "hold server did not publish a port (see $HOLD_SERVER_LOG)"
+else
+   read HOLD_PORT < "$HOLD_READY"
+   HOME="$HOME_TEST" "$RADSRS_BIN" -X -S "argus-tcp://127.0.0.1:$HOLD_PORT" >"$HOLD_OUTPUT" 2>"$HOLD_LOG" &
+   CLIENT_PID=$!
+
+   # Wait up to 3s for both JSON-seq records to flush or at least connect, then send SIGTERM.
+   i=0
+   while [ "$i" -lt 30 ]; do
+      if [ -s "$HOLD_OUTPUT" ]; then
+         break
+      fi
+      sleep 0.1
+      i=$((i + 1))
+   done
+   sleep 0.2
+   kill -TERM "$CLIENT_PID" 2>/dev/null
+
+   if wait_for_exit "$CLIENT_PID" 50; then
+      wait "$CLIENT_PID"
+      RC=$?
+      CLIENT_PID=""
+      if [ "$RC" -eq 0 ]; then
+         pass "radsrs exited cleanly on SIGTERM during live stream"
+         validate_output "$HOLD_OUTPUT" "sigterm-stream"
+      else
+         fail "radsrs exited $RC on SIGTERM (see $HOLD_LOG)"
+      fi
+   else
+      kill -9 "$CLIENT_PID" 2>/dev/null
+      wait "$CLIENT_PID" 2>/dev/null
+      CLIENT_PID=""
+      fail "radsrs did not exit within 5 seconds after SIGTERM"
+   fi
+fi
+
+if [ -n "$SERVER_PID" ]; then
+   if wait_for_exit "$SERVER_PID" 50; then
+      wait "$SERVER_PID" 2>/dev/null
+      SERVER_PID=""
+   else
+      kill -9 "$SERVER_PID" 2>/dev/null
+      wait "$SERVER_PID" 2>/dev/null
+      SERVER_PID=""
+   fi
+fi
+
 if [ -s "$REGRESSION_FAIL_MARKER" ]; then
    exit 1
 fi

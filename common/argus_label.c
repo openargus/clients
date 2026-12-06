@@ -243,9 +243,10 @@ RaLabelParseResourceFile (struct ArgusParserStruct *parser, struct ArgusLabelerS
 
       if ((fd = fopen (file, "r")) != NULL) {
          retn = 0;
-         while ((fgets(str, MAXSTRLEN, fd)) != NULL)  {
+         while ((fgets(strbuf, MAXSTRLEN, fd)) != NULL)  {
+            str = strbuf;
             lines++;
-            while (*str && isspace((int)*str))
+            while (*str && isspace((unsigned char)*str))
                 str++;
  
             if (RaLabelParseResourceStr (parser, labeler, str) == 0)
@@ -655,9 +656,16 @@ ArgusAddToRecordLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruc
 {
    struct ArgusLabelStruct *l1 = (void *) argus->dsrs[ARGUS_LABEL_INDEX], *l2 = NULL;
    char *buf, *label = NULL;
-   int len = 0, retn = 0, tlen = strlen(tlabel);
+   int len = 0, retn = 0, tlen;
 
-   if (l1 && l1->l_un.label && strcmp(l1->l_un.label, tlabel) == 0)
+   if (tlabel == NULL)
+      return retn;
+   tlen = strlen(tlabel);
+   if (tlen > 254 * 4)
+      tlen = 254 * 4;
+
+   if (l1 && l1->l_un.label && strlen(l1->l_un.label) == (size_t)tlen &&
+       strncmp(l1->l_un.label, tlabel, tlen) == 0)
       return retn;
 
    if ((buf = (char *) ArgusCalloc(1, MAXSTRLEN)) == NULL)
@@ -677,8 +685,12 @@ ArgusAddToRecordLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruc
    if (l1 != NULL) {
       if ((label = ArgusMergeLabel(l1->l_un.label, l2->l_un.label, buf, MAXSTRLEN, ARGUS_UNION)) != NULL) {
          int slen = strlen(label);
-         int len = 4 * ((slen + 3)/4);
+         int len;
          char *newlabel;
+
+         if (slen > 254 * 4)
+            slen = 254 * 4;
+         len = 4 * ((slen + 3)/4);
 
          if ((newlabel = calloc(1, len + 1)) == NULL)
             ArgusLog (LOG_ERR, "RaProcessRecord: calloc error %s", strerror(errno));
@@ -689,6 +701,7 @@ ArgusAddToRecordLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruc
             free(l1->l_un.label);
 
          l1->l_un.label = newlabel;
+         l1->hdr.subtype &= ~ARGUS_LEN_16BITS;
          l1->hdr.argus_dsrvl8.len = 1 + len / 4;
       }
 
@@ -2447,18 +2460,25 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
    char *tstrbuf, *tptr = NULL;
    long long i, step = 0, arange;
    unsigned int masklen = 32;
-   double mstep = 0;
-   int retn = 0;
+   int retn = 0, have_scidr = 0;
 
-   if (labeler != NULL) {
-      struct RaAddressStruct **ArgusAddrTree = labeler->ArgusAddrTree;
+   memset(&scidr, 0, sizeof(scidr));
+   memset(&dcidr, 0, sizeof(dcidr));
+
+   if ((labeler != NULL) && (str != NULL)) {
+      struct RaAddressStruct **ArgusAddrTree;
       int state = ARGUS_PARSING_START_ADDRESS;
-      int slen = (strlen(str) > MAXSTRLEN) ? strlen(str) : MAXSTRLEN;
+      size_t slen = (strlen(str) > MAXSTRLEN) ? strlen(str) : MAXSTRLEN;
+
+      if (labeler->ArgusAddrTree == NULL)
+         if ((labeler->ArgusAddrTree = ArgusCalloc(128, sizeof(void *))) == NULL)
+            ArgusLog (LOG_ERR, "RaInsertAddressTree: ArgusCalloc error %s\n", strerror(errno));
+      ArgusAddrTree = labeler->ArgusAddrTree;
 
       if ((tstrbuf = malloc(slen + 1)) == NULL) 
          ArgusLog (LOG_ERR, "RaInsertAddressTree: malloc error %s", strerror(errno));
 
-      snprintf (tstrbuf, slen, "%s", str);
+      snprintf (tstrbuf, slen + 1, "%s", str);
       ptr = tstrbuf;
 
       while ((sptr = strtok(ptr, "\t\n\r")) != NULL) {
@@ -2470,7 +2490,8 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
                         ArgusLog (LOG_ERR, "ArgusReadCiscoDatagramSocket: ArgusNewQueue error %s", strerror(errno));
 
                   while ((cptr = strsep(&sptr, ",")) != NULL) {
-                     if (cptr && ((cidr = RaParseCIDRAddr (parser, cptr)) != NULL)) {
+                     if (cptr && ((cidr = RaParseCIDRAddr (parser, cptr)) != NULL) &&
+                         (cidr->type > 0) && (cidr->type < 128)) {
                         if ((saddr = (struct RaAddressStruct *) ArgusCalloc (1, sizeof(*saddr))) != NULL) {
                            bcopy ((char *)cidr, (char *)&saddr->addr, sizeof (*cidr));
                            if (cidr->str != NULL) 
@@ -2485,12 +2506,18 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
                   if ((eptr = strchr(sptr, '-')) != NULL)
                      *eptr++ = '\0';
 
-                  if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL))
+                  if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL)) {
                      bcopy ((char *)cidr, (char *)&scidr, sizeof (*cidr));
+                     have_scidr = 1;
+                  }
 
-                  if (eptr && ((cidr = RaParseCIDRAddr (parser, eptr)) != NULL))
-                     bcopy ((char *)cidr, (char *)&dcidr, sizeof (*cidr));
-                  else
+                  if (eptr && ((cidr = RaParseCIDRAddr (parser, eptr)) != NULL)) {
+                     if (!have_scidr) {
+                        have_scidr = 0;
+                     } else {
+                        bcopy ((char *)cidr, (char *)&dcidr, sizeof (*cidr));
+                     }
+                  } else if (have_scidr)
                      bcopy ((char *)&scidr, (char *)&dcidr, sizeof (scidr));
                }
                state = ARGUS_PARSING_LABEL;
@@ -2500,6 +2527,8 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
             case ARGUS_PARSING_END_ADDRESS: {
                if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL))
                   bcopy ((char *)cidr, (char *)&dcidr, sizeof (*cidr));
+               else
+                  have_scidr = 0;
                state = ARGUS_PARSING_LABEL;
                break;
             }
@@ -2601,11 +2630,53 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
                }
             }
          }
+         ArgusDeleteQueue(ArgusAddressQueue);
 
 
-      } else {
+      } else if (have_scidr && (scidr.type == AF_INET6)) {
+         if ((saddr = (struct RaAddressStruct *) ArgusCalloc (1, sizeof(*saddr))) != NULL) {
+            bcopy ((char *)&scidr, (char *)&saddr->addr, sizeof (scidr));
+            if ((node = RaFindAddress (parser, ArgusAddrTree[saddr->addr.type], saddr, ARGUS_EXACT_MATCH)) == NULL) {
+               node = RaInsertAddress (parser, labeler, NULL, saddr, ARGUS_VISITED);
+            } else {
+               ArgusFree(saddr);
+               saddr = node;
+            }
+            if ((saddr != NULL) && (label || object)) {
+               char lbuf[128];
+               lbuf[0] = '\0';
+               if ((object != NULL) && (label != NULL)) {
+                  if ((*label == '"') || (*label == '{'))
+                     snprintf(lbuf, 128, "{\"%s\":%s}", object, label);
+                  else
+                     snprintf(lbuf, 128, "%s.%s", object, label);
+               } else if (object != NULL) {
+                  if (*object == '{')
+                     snprintf(lbuf, 128, "%s", object);
+                  else
+                     snprintf(lbuf, 128, "{ %s }", object);
+               } else if (label != NULL) {
+                  snprintf(lbuf, 128, "%s", label);
+               }
+               if (saddr->label != NULL) {
+                  char sbuf[1024], *sptr = NULL;
+                  sbuf[0] = '\0';
+                  if ((sptr = ArgusMergeLabel(lbuf, saddr->label, sbuf, 1024, ARGUS_UNION)) != NULL) {
+                     free(saddr->label);
+                     saddr->label = strdup(sbuf);
+                  }
+               } else {
+                  saddr->label = strdup (lbuf);
+               }
+            }
+         }
+      } else if (have_scidr && (scidr.type == AF_INET) && (dcidr.type == AF_INET) &&
+                 (dcidr.addr[0] >= scidr.addr[0])) {
+         if (scidr.masklen > 32) scidr.masklen = 32;
+         if (dcidr.masklen > 32) dcidr.masklen = 32;
          {
-            long long slen = 0, len = dcidr.addr[0] - scidr.addr[0];
+            long long slen = 0;
+            long long len = (long long)dcidr.addr[0] - (long long)scidr.addr[0];
 
             if (len > 0) {
                while ((len / 2) >= 2) {
@@ -2613,7 +2684,7 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
                   len = len >> 1;
                }
 
-               while (slen && ((scidr.addr[0] & (0xFFFFFFFF << slen)) != scidr.addr[0]))
+               while (slen && ((scidr.addr[0] & ((slen >= 32) ? 0U : (0xFFFFFFFFU << slen))) != scidr.addr[0]))
                   slen--;
 
                masklen = 32 - slen;
@@ -2622,10 +2693,10 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
 
          if (masklen < scidr.masklen) {
             scidr.masklen = masklen;
-            scidr.mask[0] = 0xFFFFFFFF << (32 - masklen);
+            scidr.mask[0] = (masklen == 0) ? 0U : (0xFFFFFFFFU << (32 - masklen));
          }
 
-         for (i = scidr.addr[0]; i <= dcidr.addr[0]; i += step) {
+         for (i = (long long)scidr.addr[0]; i <= (long long)dcidr.addr[0]; i += step) {
             struct RaAddressStruct *paddr = saddr;
 
             if ((saddr = (struct RaAddressStruct *) ArgusCalloc (1, sizeof(*saddr))) != NULL) {
@@ -2633,39 +2704,44 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
 
                if (paddr != NULL) {
                   bcopy ((char *)&paddr->addr, (char *)&saddr->addr, sizeof (*cidr));
-                  saddr->addr.addr[0] = i;
+                  saddr->addr.addr[0] = (unsigned int)i;
+                  if (saddr->addr.masklen > 32) saddr->addr.masklen = 32;
 
                   do {
-                     arange  = dcidr.addr[0] - saddr->addr.addr[0];
-                     arange -= (0xFFFFFFFF >> saddr->addr.masklen);
+                     unsigned int hostmask = (saddr->addr.masklen >= 32) ? 0U : (0xFFFFFFFFU >> saddr->addr.masklen);
+                     arange  = (long long)dcidr.addr[0] - (long long)saddr->addr.addr[0];
+                     arange -= (long long)hostmask;
 
                      if (arange < 0) {
                         if (saddr->addr.masklen < dcidr.masklen)
                            saddr->addr.masklen++;
                         else {
-                           arange = (dcidr.addr[0] - saddr->addr.addr[0]);
+                           arange = (long long)dcidr.addr[0] - (long long)saddr->addr.addr[0];
                            break;
                         }
                      }
                   } while (arange < 0);
 
-                  taddr = saddr->addr.addr[0] + ((0xFFFFFFFF >> saddr->addr.masklen) + 1);
-    
-                  if (taddr != (taddr & (0xFFFFFFFF << (32 - (saddr->addr.masklen - 1))))) {
-                     int carry = dcidr.addr[0] - (saddr->addr.addr[0] + (0xFFFFFFFF >> (saddr->addr.masklen - 1)));
-                     if ((carry > 0) && (arange >= carry)) {
-                        saddr->addr.masklen--;
-                        saddr->addr.mask[0] = 0xFFFFFFFF << (32 - saddr->addr.masklen);
-                        saddr->addr.addr[0] &= saddr->addr.mask[0];
-                     } else {
-                        if (arange == 1) {
+                  if (saddr->addr.masklen > 1 && saddr->addr.masklen <= 32) {
+                     unsigned int hostmask = (saddr->addr.masklen >= 32) ? 0U : (0xFFFFFFFFU >> saddr->addr.masklen);
+                     unsigned int pshift = 32 - (saddr->addr.masklen - 1);
+                     unsigned int pmask = (pshift >= 32) ? 0U : (0xFFFFFFFFU << pshift);
+                     unsigned int phost = (saddr->addr.masklen - 1 >= 32) ? 0U : (0xFFFFFFFFU >> (saddr->addr.masklen - 1));
+                     taddr = saddr->addr.addr[0] + hostmask + 1U;
+
+                     if (taddr != (taddr & pmask)) {
+                        long long carry = (long long)dcidr.addr[0] - ((long long)saddr->addr.addr[0] + (long long)phost);
+                        if ((carry > 0) && (arange >= carry)) {
+                           saddr->addr.masklen--;
+                           saddr->addr.mask[0] = (saddr->addr.masklen == 0) ? 0U : (0xFFFFFFFFU << (32 - saddr->addr.masklen));
+                           saddr->addr.addr[0] &= saddr->addr.mask[0];
                         }
                      }
                   }
 
                } else {
                   bcopy ((char *)&scidr, (char *)&saddr->addr, sizeof (*cidr));
-                  saddr->addr.addr[0] = i;
+                  saddr->addr.addr[0] = (unsigned int)i;
                }
 
                if ((node = RaFindAddress (parser, ArgusAddrTree[saddr->addr.type], saddr, ARGUS_EXACT_MATCH)) == NULL) {
@@ -2749,8 +2825,13 @@ RaInsertAddressTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruct
                }
             }
 
-            mstep = pow (2.0, (32 - saddr->addr.masklen));
-            step = mstep;
+            if (saddr != NULL && saddr->addr.masklen <= 32) {
+               step = 1LL << (32 - saddr->addr.masklen);
+               if (step <= 0)
+                  break;
+            } else {
+               break;
+            }
          }
       }
       free(tstrbuf);
@@ -2837,20 +2918,26 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
    struct ArgusCIDRAddr *cidr, scidr, dcidr;
    char *sptr = NULL, *eptr = NULL, *ptr = NULL;
    char *tstrbuf, *tptr = NULL, *label = NULL, *group = NULL;
-   int retn = 0, locality = -1;
+   int retn = 0, locality = -1, have_scidr = 0;
    long long i, step = 0, arange;
    unsigned int masklen = 32;
-   double mstep = 0;
 
-   if (labeler != NULL) {
+   memset(&scidr, 0, sizeof(scidr));
+   memset(&dcidr, 0, sizeof(dcidr));
+
+   if ((labeler != NULL) && (str != NULL)) {
       int state = ARGUS_PARSING_START_ADDRESS;
       struct enamemem *tp = NULL;
-      int slen = (strlen(str) > MAXSTRLEN) ? strlen(str) : MAXSTRLEN;
+      size_t slen = (strlen(str) > MAXSTRLEN) ? strlen(str) : MAXSTRLEN;
+
+      if (labeler->ArgusAddrTree == NULL)
+         if ((labeler->ArgusAddrTree = ArgusCalloc(128, sizeof(void *))) == NULL)
+            ArgusLog (LOG_ERR, "RaInsertLocalityTree: ArgusCalloc error %s\n", strerror(errno));
 
       if ((tstrbuf = malloc(slen + 1)) == NULL) 
          ArgusLog (LOG_ERR, "RaInsertAddressTree: malloc error %s", strerror(errno));
 
-      snprintf (tstrbuf, slen, "%s", str);
+      snprintf (tstrbuf, slen + 1, "%s", str);
       ptr = tstrbuf;
 
       while ((sptr = strtok(ptr, " \t\r\n\"")) != NULL) {
@@ -2865,12 +2952,17 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                      tp->e_name = savestr(sptr);
                   }
                } else {
-                  if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL))
+                  if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL)) {
                      bcopy ((char *)cidr, (char *)&scidr, sizeof (*cidr));
+                     have_scidr = 1;
+                  }
 
-                  if (eptr && ((cidr = RaParseCIDRAddr (parser, eptr)) != NULL))
-                     bcopy ((char *)cidr, (char *)&dcidr, sizeof (*cidr));
-                  else
+                  if (eptr && ((cidr = RaParseCIDRAddr (parser, eptr)) != NULL)) {
+                     if (!have_scidr)
+                        have_scidr = 0;
+                     else
+                        bcopy ((char *)cidr, (char *)&dcidr, sizeof (*cidr));
+                  } else if (have_scidr)
                      bcopy ((char *)&scidr, (char *)&dcidr, sizeof (scidr));
                }
                state = ARGUS_PARSING_LOCALITY;
@@ -2880,6 +2972,8 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
             case ARGUS_PARSING_END_ADDRESS: {
                if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL))
                   bcopy ((char *)cidr, (char *)&dcidr, sizeof (*cidr));
+               else
+                  have_scidr = 0;
                state = ARGUS_PARSING_LOCALITY;
                break;
             }
@@ -2925,9 +3019,36 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
 
       if (tp != NULL) {
          tp->loc = locality;
-      } else {
+      } else if (have_scidr && (scidr.type == AF_INET6)) {
+         if ((saddr = (struct RaAddressStruct *) ArgusCalloc (1, sizeof(*saddr))) != NULL) {
+            bcopy ((char *)&scidr, (char *)&saddr->addr, sizeof (scidr));
+            if ((node = RaFindAddress (parser, labeler->ArgusAddrTree[saddr->addr.type], saddr, ARGUS_EXACT_MATCH)) == NULL) {
+               if ((node = RaInsertAddress (parser, labeler, NULL, saddr, ARGUS_VISITED)) != saddr) {
+                  ArgusFree(saddr);
+                  saddr = node;
+               }
+            } else {
+               ArgusFree(saddr);
+               saddr = node;
+            }
+            if (saddr != NULL) {
+               if (locality >= 0) {
+                  labeler->prune |= ARGUS_TREE_PRUNE_LOCALITY;
+                  RaLabelAddressLocality(saddr, locality);
+               }
+               if (group != NULL) {
+                  labeler->prune |= ARGUS_TREE_PRUNE_GROUP;
+                  RaLabelAddressGroup(saddr, group);
+               }
+            }
+         }
+      } else if (have_scidr && (scidr.type == AF_INET) && (dcidr.type == AF_INET) &&
+                 (dcidr.addr[0] >= scidr.addr[0])) {
+         if (scidr.masklen > 32) scidr.masklen = 32;
+         if (dcidr.masklen > 32) dcidr.masklen = 32;
          {
-            long long slen = 0, len = dcidr.addr[0] - scidr.addr[0];
+            long long slen = 0;
+            long long len = (long long)dcidr.addr[0] - (long long)scidr.addr[0];
 
             if (len > 0) {
                while ((len / 2) >= 2) {
@@ -2935,7 +3056,7 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                   len = len >> 1;
                }
 
-               while (slen && ((scidr.addr[0] & (0xFFFFFFFF << slen)) != scidr.addr[0]))
+               while (slen && ((scidr.addr[0] & ((slen >= 32) ? 0U : (0xFFFFFFFFU << slen))) != scidr.addr[0]))
                   slen--;
 
                masklen = 32 - slen;
@@ -2944,10 +3065,10 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
 
          if (masklen < scidr.masklen) {
             scidr.masklen = masklen;
-            scidr.mask[0] = 0xFFFFFFFF << (32 - masklen);
+            scidr.mask[0] = (masklen == 0) ? 0U : (0xFFFFFFFFU << (32 - masklen));
          }
 
-         for (i = scidr.addr[0]; i <= dcidr.addr[0]; i += step) {
+         for (i = (long long)scidr.addr[0]; i <= (long long)dcidr.addr[0]; i += step) {
             struct RaAddressStruct *paddr = saddr;
 
             if ((saddr = (struct RaAddressStruct *) ArgusCalloc (1, sizeof(*saddr))) != NULL) {
@@ -2955,39 +3076,44 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
 
                if (paddr != NULL) {
                   bcopy ((char *)&paddr->addr, (char *)&saddr->addr, sizeof (*cidr));
-                  saddr->addr.addr[0] = i;
+                  saddr->addr.addr[0] = (unsigned int)i;
+                  if (saddr->addr.masklen > 32) saddr->addr.masklen = 32;
 
                   do {
-                     arange  = dcidr.addr[0] - saddr->addr.addr[0];
-                     arange -= (0xFFFFFFFF >> saddr->addr.masklen);
+                     unsigned int hostmask = (saddr->addr.masklen >= 32) ? 0U : (0xFFFFFFFFU >> saddr->addr.masklen);
+                     arange  = (long long)dcidr.addr[0] - (long long)saddr->addr.addr[0];
+                     arange -= (long long)hostmask;
 
                      if (arange < 0) {
                         if (saddr->addr.masklen < dcidr.masklen)
                            saddr->addr.masklen++;
                         else {
-                           arange = (dcidr.addr[0] - saddr->addr.addr[0]);
+                           arange = (long long)dcidr.addr[0] - (long long)saddr->addr.addr[0];
                            break;
                         }
                      }
                   } while (arange < 0);
 
-                  taddr = saddr->addr.addr[0] + ((0xFFFFFFFF >> saddr->addr.masklen) + 1);
-    
-                  if (taddr != (taddr & (0xFFFFFFFF << (32 - (saddr->addr.masklen - 1))))) {
-                     int carry = dcidr.addr[0] - (saddr->addr.addr[0] + (0xFFFFFFFF >> (saddr->addr.masklen - 1)));
-                     if ((carry > 0) && (arange >= carry)) {
-                        saddr->addr.masklen--;
-                     } else {
-                        if (arange == 1) {
+                  if (saddr->addr.masklen > 1 && saddr->addr.masklen <= 32) {
+                     unsigned int hostmask = (saddr->addr.masklen >= 32) ? 0U : (0xFFFFFFFFU >> saddr->addr.masklen);
+                     unsigned int pshift = 32 - (saddr->addr.masklen - 1);
+                     unsigned int pmask = (pshift >= 32) ? 0U : (0xFFFFFFFFU << pshift);
+                     unsigned int phost = (saddr->addr.masklen - 1 >= 32) ? 0U : (0xFFFFFFFFU >> (saddr->addr.masklen - 1));
+                     taddr = saddr->addr.addr[0] + hostmask + 1U;
+
+                     if (taddr != (taddr & pmask)) {
+                        long long carry = (long long)dcidr.addr[0] - ((long long)saddr->addr.addr[0] + (long long)phost);
+                        if ((carry > 0) && (arange >= carry)) {
+                           saddr->addr.masklen--;
                         }
                      }
                   }
-                  saddr->addr.mask[0] = 0xFFFFFFFF << (32 - saddr->addr.masklen);
+                  saddr->addr.mask[0] = (saddr->addr.masklen == 0) ? 0U : (0xFFFFFFFFU << (32 - saddr->addr.masklen));
                   saddr->addr.addr[0] &= saddr->addr.mask[0];
 
                } else {
                   bcopy ((char *)&scidr, (char *)&saddr->addr, sizeof (*cidr));
-                  saddr->addr.addr[0] = i;
+                  saddr->addr.addr[0] = (unsigned int)i;
                }
 
                if ((node = RaFindAddress (parser, labeler->ArgusAddrTree[saddr->addr.type], saddr, ARGUS_EXACT_MATCH)) == NULL) {
@@ -2995,6 +3121,9 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                      ArgusFree(saddr);
                      saddr = node;
                   }
+               } else {
+                  ArgusFree(saddr);
+                  saddr = node;
                }
 
                if (saddr != NULL) {
@@ -3027,9 +3156,10 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                }
             }
 
-            if (saddr != NULL) {
-               mstep = pow (2.0, (32 - saddr->addr.masklen));
-               step = mstep;
+            if (saddr != NULL && saddr->addr.masklen <= 32) {
+               step = 1LL << (32 - saddr->addr.masklen);
+               if (step <= 0)
+                  break;
             } else {
                break;
             }
@@ -4859,7 +4989,7 @@ RaAddressLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argu
    char *retn = NULL, *saddr = NULL, *daddr = NULL;
    int mask = 0, found = 0;
 
-   if (parser->ArgusAggregator != NULL) {
+   if ((parser->ArgusAggregator != NULL) && (parser->ArgusAggregator->mask != 0)) {
       mask |= parser->ArgusAggregator->mask & (ARGUS_MASK_SADDR_INDEX | ARGUS_MASK_DADDR_INDEX);
    } else {
       mask |= ARGUS_MASK_SADDR_INDEX | ARGUS_MASK_DADDR_INDEX;

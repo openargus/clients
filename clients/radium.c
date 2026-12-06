@@ -508,8 +508,10 @@ RadiumMergeWireMetadata(struct ArgusRecordStruct *ns, struct ArgusRecordStruct *
    if (total / 4 > 65535)
       return;
    wire = ArgusAllocRelayWire(ns, total);
-   if (wire == NULL)
+   if (wire == NULL) {
       ArgusLog(LOG_ERR, "RadiumMergeWireMetadata: allocation failed");
+      return;
+   }
    memcpy(wire, raw, 4);
    pos = 4;
    for (const unsigned char *p = raw + 4; p < end;) {
@@ -567,8 +569,10 @@ RadiumPrepareWire(struct ArgusRecordStruct *ns, const struct ArgusRecordStruct *
    }
 
    wire = ArgusAllocRelayWire(ns, len);
-   if (wire == NULL)
+   if (wire == NULL) {
       ArgusLog(LOG_ERR, "RadiumPrepareWire: allocation failed");
+      return;
+   }
    memcpy(wire, raw, len);
 }
 

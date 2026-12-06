@@ -1205,12 +1205,15 @@ RadsrsPrintCorrelation(const struct ArgusCorrelateStruct *cor)
 static void
 RadsrsPrintCountryCode(const struct ArgusCountryCodeStruct *cocode)
 {
+   size_t src_len = strnlen(cocode->src, sizeof(cocode->src));
+   size_t dst_len = strnlen(cocode->dst, sizeof(cocode->dst));
+
    fputs("{\"struct\": \"ArgusCountryCodeStruct\", \"header\": ", stdout);
    RadsrsPrintDsrHeader(&cocode->hdr);
    fputs(", \"src\": ", stdout);
-   RadsrsJsonStringN((const unsigned char *)cocode->src, sizeof(cocode->src));
+   RadsrsJsonStringN((const unsigned char *)cocode->src, src_len);
    fputs(", \"dst\": ", stdout);
-   RadsrsJsonStringN((const unsigned char *)cocode->dst, sizeof(cocode->dst));
+   RadsrsJsonStringN((const unsigned char *)cocode->dst, dst_len);
    fputc('}', stdout);
 }
 
@@ -1660,11 +1663,15 @@ ArgusRadsrsRecordFidelity(const struct ArgusRecordStruct *argus,
    if ((raw == NULL) || (raw_length < sizeof(struct ArgusRecordHeader)))
       return "unavailable";
 
+   if ((argus != NULL) && (argus->status & ARGUS_RECORD_MODIFIED))
+      return "derived_current_format";
+
    version = raw[0] & ARGUS_VERSION_MASK;
    if ((version != ARGUS_VERSION_3) && (version != ARGUS_VERSION_5))
       return "derived_or_legacy";
 
-   if ((argus == NULL) || (argus->input == NULL))
+   if ((argus == NULL) || (argus->input == NULL) ||
+       (argus != &argus->input->ArgusGenerateRecordStructBuf))
       return "derived_current_format";
 
    source_type = argus->input->type & ARGUS_DATA_TYPE;
@@ -1681,15 +1688,23 @@ ArgusRadsrsGetRawRecord(const struct ArgusRecordStruct *argus,
    const struct ArgusInput *input;
    size_t length;
 
+   if ((raw == NULL) || (raw_length == NULL))
+      return 0;
+
    *raw = NULL;
    *raw_length = 0;
    if ((argus == NULL) || ((input = argus->input) == NULL) ||
+       (argus != &input->ArgusGenerateRecordStructBuf) ||
+       (argus->status & ARGUS_RECORD_MODIFIED) ||
        (input->ArgusOriginal == NULL))
       return 0;
 
    length = (size_t)RadsrsGetBE16((const unsigned char *)input->ArgusOriginal + 2) * 4;
    if ((length < sizeof(struct ArgusRecordHeader)) ||
-       (length >= sizeof(input->ArgusOriginalBuffer)))
+       (length > 1024) ||
+       (length >= sizeof(input->ArgusOriginalBuffer)) ||
+       (argus->relayValidatedLen < sizeof(struct ArgusRecordHeader)) ||
+       (length != (size_t)argus->relayValidatedLen))
       return 0;
 
    *raw = (const unsigned char *)input->ArgusOriginal;

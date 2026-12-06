@@ -125,9 +125,21 @@ class RecordBatch:
         self.count = count
 
     def raw(self, index):
+        if "raw_offsets" not in self.columns or "raw_data" not in self.columns or "raw_valid" not in self.columns:
+            raise KeyError("raw column was not requested")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise TypeError("row index must be an integer")
+        if index < 0 or index >= self.count:
+            raise IndexError("row index out of range")
+        if not bool(self.columns["raw_valid"][index]):
+            return None
         offsets = self.columns["raw_offsets"]
         data = self.columns["raw_data"]
-        return memoryview(data[offsets[index]:offsets[index + 1]])
+        start = int(offsets[index])
+        end = int(offsets[index + 1])
+        if start < 0 or start > end or end > len(data):
+            raise ValueError("corrupt raw_offsets slice bounds")
+        return memoryview(data[start:end])
 
 class Reader:
     """Single-process native Argus reader for streaming records or NumPy batches."""
@@ -152,43 +164,50 @@ class Reader:
     def __exit__(self, exc_type, exc, traceback):
         self.close()
 
+    def _require_open(self):
+        if self._reader is None:
+            raise RuntimeError("Reader is closed")
+        return self._reader
+
     def close(self):
         if self._reader is not None:
             _argus_reader_close(self._reader)
             self._reader = None
 
     def set_filter(self, expression):
-        _argus_reader_set_filter(self._reader, expression or "")
+        _argus_reader_set_filter(self._require_open(), expression or "")
         return self
 
     def add_file(self, path):
-        _argus_reader_add_file(self._reader, path)
+        _argus_reader_add_file(self._require_open(), path)
         return self
 
     def add_stdin(self):
-        _argus_reader_add_stdin(self._reader)
+        _argus_reader_add_stdin(self._require_open())
         return self
 
     def add_server(self, server):
-        _argus_reader_add_server(self._reader, server)
+        _argus_reader_add_server(self._require_open(), server)
         return self
 
     @property
     def remote_filter_fallback(self):
-        return bool(_argus_reader_remote_filter_fallback(self._reader))
+        return bool(_argus_reader_remote_filter_fallback(self._require_open()))
 
     def run(self, callback):
+        reader = self._require_open()
         def deliver(payload):
             return callback(Record._from_native(payload))
-        return _argus_reader_run(self._reader, deliver)
+        return _argus_reader_run(reader, deliver)
 
     stream = run
 
     def run_batches(self, callback):
+        reader = self._require_open()
         def deliver(payload):
             columns, count = payload
             return callback(RecordBatch(columns, count))
-        return _argus_reader_run_batches(self._reader, deliver)
+        return _argus_reader_run_batches(reader, deliver)
 
     batches = run_batches
 %}
