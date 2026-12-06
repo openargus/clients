@@ -48,7 +48,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install zlib readline libmaxminddb mysql-client python swig
-          python3 -m pip install numpy setuptools
+          venv="$RUNNER_TEMP/argus-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install numpy setuptools
+          echo "$venv/bin" >> "$GITHUB_PATH"
 
       - name: Configure
         run: ./configure --with-pythonlib=yes

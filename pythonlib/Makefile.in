@@ -21,8 +21,9 @@ prefix = @prefix@
 exec_prefix = @exec_prefix@
 datarootdir = @datarootdir@
 PYTHON ?= @PYTHON@
-PYTHON_EXT_SUFFIX = $(shell $(PYTHON)-config --extension-suffix)
-PYTHON_INCLUDES = $(shell $(PYTHON)-config --includes) $(shell $(PYTHON) -c 'import numpy; print("-I" + numpy.get_include())')
+PYTHON_EXT_SUFFIX = $(shell $(PYTHON) -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+PYTHON_INCLUDES = $(shell $(PYTHON) -c 'import sysconfig; print("-I" + sysconfig.get_path("include"), "-I" + sysconfig.get_path("platinclude"))') \
+                  $(shell $(PYTHON) -c 'import numpy; print("-I" + numpy.get_include())')
 PYTHON_SITE_PACKAGES ?= $(shell $(PYTHON) -c 'import sysconfig; print(sysconfig.get_path("platlib"))')
 PYTHON_USER_SITE_PACKAGES = $(shell $(PYTHON) -m site --user-site)
 
