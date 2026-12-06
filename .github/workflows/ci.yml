@@ -62,6 +62,35 @@ jobs:
       - name: Run pythonlib regression
         run: make -C pythonlib test
 
+  debian-install:
+    name: Staged install (Debian 13)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential pkg-config bison flex \
+            libreadline-dev libncurses-dev zlib1g-dev libtirpc-dev \
+            libsasl2-dev uuid-dev default-libmysqlclient-dev libperl-dev swig
+
+      - uses: actions/checkout@v7
+
+      - name: Configure and build
+        run: |
+          ./configure --prefix=/usr
+          make -j4
+
+      - name: Stage and verify the install
+        run: |
+          stage="$RUNNER_TEMP/stage"
+          make install DESTDIR="$stage"
+          test -x "$stage/usr/bin/rabehave"
+          test -x "$stage/usr/bin/rahisto"
+          test -x "$stage/usr/bin/ratimerange"
+          test -f "$stage/usr/share/man/man1/rahisto.1"
+
   fuzz-regression:
     name: Fuzz corpus regression
     runs-on: macos-latest

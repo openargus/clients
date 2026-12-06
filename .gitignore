@@ -42,9 +42,6 @@ include/argus_config.h
 /pkg/win/argus-clients.wxs
 /pkg/osx/BUILDROOT
 /examples/radhcp/radhcp-query
-/examples/rahisto/rahisto-delsql
-/examples/rahisto/rahisto-querysql
-/examples/rahisto/rahisto-updatesql
 /man/man5/ramanage.conf.5
 
 # LLM maintained /docs folder

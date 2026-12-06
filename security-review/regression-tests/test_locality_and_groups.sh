@@ -12,6 +12,7 @@
 # 3. ARP flow records resolve dloc from arp_tpa rather than arp_spa.
 # 4. ':'-delimited sgrp=/dgrp= label fields print cleanly and '-M group=...'
 #    regex matching handles src-only, dst-only, and combined src+dst filters.
+# 5. ra prints stored and configured locality scores, and rasort sorts by loc.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SCRIPT_DIR/lib.sh"
@@ -25,8 +26,8 @@ REGRESSION_FAIL_MARKER="$(mktemp -t argus_regress_locality_group.XXXXXX)"
 TMPDIR_TEST="$(mktemp -d -t argus_regress_locality_group_dir.XXXXXX)"
 trap 'rm -rf "$TMPDIR_TEST"; rm -f "$REGRESSION_FAIL_MARKER"' EXIT HUP INT TERM
 
-if [ ! -x "$RA_BIN" ] || [ ! -x "$RALABEL_BIN" ]; then
-   echo "error: bin/ra and bin/ralabel must be built first (make -j4)" >&2
+if [ ! -x "$RA_BIN" ] || [ ! -x "$RALABEL_BIN" ] || [ ! -x "$REPO_ROOT/bin/rasort" ]; then
+   echo "error: bin/ra, bin/ralabel and bin/rasort must be built first (make -j4)" >&2
    exit 2
 fi
 if [ ! -f "$FIXTURE" ]; then
@@ -231,6 +232,12 @@ if HOME=/tmp "$RA_BIN" -n -c ',' -s sgrp,dgrp -r "$COLON_LABELS" >"$OUT_COLON" 2
    pass "sgrp/dgrp label parsing and -M group=... src/dst regex matching succeed"
 else
    fail "sgrp/dgrp printing or -M group=... filtering failed"
+fi
+
+if python3 "$SCRIPT_DIR/test_locality.py"; then
+   pass "ra displays locality scores and rasort orders records by loc"
+else
+   fail "locality score display or sorting failed"
 fi
 
 if [ -s "$REGRESSION_FAIL_MARKER" ]; then

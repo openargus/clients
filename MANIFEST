@@ -305,16 +305,8 @@ total 64
 total 184
 -rw-r--r--  1 carter  staff   4981 Aug 19 10:56 Makefile.in
 -rw-r--r--@ 1 carter  staff    916 Jun 20 18:14 README
-drwxr-xr-x  3 carter  staff     96 Jun 20 18:14 qosient
--rwxr-xr-x  1 carter  staff   7414 Jun 20 18:14 rahisto-delsql.in
--rwxr-xr-x  1 carter  staff   5692 Jun 20 18:14 rahisto-querysql.in
--rwxr-xr-x  1 carter  staff   6719 Jun 20 18:14 rahisto-updatesql.in
 -rw-r--r--  1 carter  staff  53054 Jun 20 18:14 rahisto.c
 -rw-r--r--  1 carter  staff    378 Jun 20 18:14 rahisto.h
-
-./examples/rahisto/qosient:
-total 88
--rwxr-xr-x  1 carter  staff  44840 Jun 20 18:14 rahisto.pm
 
 ./examples/rahosts:
 total 416
@@ -694,7 +686,6 @@ drwxr-xr-x  2 carter  staff     64 Nov 11 14:39 XS
 drwxr-xr-x  6 carter  staff    192 Aug 31 10:23 config
 -rw-r--r--  1 carter  staff   3494 Aug 31 10:23 config.pm
 -rw-r--r--  1 carter  staff  20337 Aug 31 10:23 radhcp.pm
--rw-r--r--  1 carter  staff  44839 Aug 31 10:23 rahisto.pm
 -rw-r--r--  1 carter  staff   1963 Aug 31 10:23 util.pm
 
 ./perllib/qosient/XS:
@@ -810,8 +801,6 @@ total 392
 -rwxr-xr-x  1 carter  staff  2708 Jun 21 12:32 radns-nightly
 -rw-r--r--  1 carter  staff   119 Jun 20 18:14 radns-nightly.service
 -rw-r--r--  1 carter  staff   180 Jun 20 18:14 radns-nightly.timer
--rw-r--r--  1 carter  staff   140 Jun 20 18:14 rahisto-delsql.service
--rw-r--r--  1 carter  staff   192 Jun 20 18:14 rahisto-delsql.timer
 -rw-r--r--  1 carter  staff   125 Jun 20 18:14 rahosts-nightly.service
 -rw-r--r--  1 carter  staff   192 Jun 20 18:14 rahosts-nightly.timer
 -rw-r--r--  1 carter  staff   126 Jun 20 18:14 raports-nightly.service

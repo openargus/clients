@@ -311,6 +311,8 @@ dist: $(DISTFILES) distclean
 	mkdir `cat .fname`
 	tar cf - $(DISTFILES) | (cd `cat .fname`; tar xpf -)
 	ls -lR `cat .fname` | fgrep CVS: | sed 's/:$///' > exfile
+	# Keep the unshipped histogram SQL scripts and Perl module out of source releases.
+	printf '%s\n' 'rahisto-*sql' 'rahisto-*sql.in' 'rahisto.pm' >> exfile
 	env COPYFILE_DISABLE=1 tar -X exfile -chzf `cat .fname`.tar.gz `cat .fname`
 	rm -rf `cat .fname` .fname exfile
 

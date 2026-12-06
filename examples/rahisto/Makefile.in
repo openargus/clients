@@ -29,7 +29,6 @@
 prefix = @prefix@
 exec_prefix = @exec_prefix@
 datarootdir = @datarootdir@
-perlextlib = @PERL_EXT_LIB@
 
 # Pathname of directory to install the system binaries
 SBINDIR = @sbindir@
@@ -41,9 +40,6 @@ INCLDEST = @includedir@
 LIBDEST =  @libdir@
 # Pathname of directory to install the man page
 MANDEST = @mandir@
-
-# Pathname of preferred perl to use for perl scripts
-PERL = @V_PERL@
 
 # VPATH
 srcdir = @srcdir@
@@ -88,21 +84,10 @@ SRC = rahisto.c
 
 PROGS = $(INSTALLBIN)/rahisto
 
-GENERATED = \
-	rahisto-querysql \
-	rahisto-updatesql \
-	rahisto-delsql
-
 all: $(PROGS)
 
 $(INSTALLBIN)/rahisto: rahisto.o $(LIB)
 	$(CC) $(CFLAGS) -o $@ rahisto.o $(LIB) $(COMPATLIB)
-$(INSTALLBIN)/rahisto-querysql: rahisto-querysql
-	$(INSTALL) -m 0755 $^ $@
-$(INSTALLBIN)/rahisto-updatesql: rahisto-updatesql
-	$(INSTALL) -m 0755 $^ $@
-$(INSTALLBIN)/rahisto-delsql: rahisto-delsql
-	$(INSTALL) -m 0755 $^ $@
 
 # We would like to say "OBJ = $(SRC:.c=.o)" but Ultrix's make cannot
 # hack the extra indirection
@@ -112,40 +97,20 @@ OBJ =	$(SRC:.c=.o)
 CLEANFILES = $(OBJ) $(PROGS)
 
 .PHONY: install
-install: force all install-perl
+install: force all
 	[ -d $(DESTDIR)$(BINDIR) ] || \
 		(mkdir -p $(DESTDIR)$(BINDIR); chmod 755 $(DESTDIR)$(BINDIR))
 	$(INSTALL) $(INSTALLBIN)/rahisto $(DESTDIR)$(BINDIR)
-ifndef WORKSTATION_BUILD
-	$(INSTALL) $(INSTALLBIN)/rahisto-querysql $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rahisto-updatesql $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rahisto-delsql $(DESTDIR)$(BINDIR)
-endif
 
-install-perl: qosient/rahisto.pm
-ifndef WORKSTATION_BUILD
-	@set -e ; \
-	mkdir -p $(DESTDIR)$(perlextlib)/qosient ; \
-	$(INSTALL) -m 0644 qosient/rahisto.pm \
-		   $(DESTDIR)$(perlextlib)/qosient/rahisto.pm
-endif
-
-uninstall: force all uninstall-perl
+uninstall: force all
 	rm -f $(DESTDIR)$(BINDIR)/rahisto
-	rm -f $(DESTDIR)$(BINDIR)/rahisto-querysql
-	rm -f $(DESTDIR)$(BINDIR)/rahisto-updatesql
-	rm -f $(DESTDIR)$(BINDIR)/rahisto-delsql
-
-uninstall-perl:
-	rm -f $(DESTDIR)$(perlextlib)/qosient/rahisto.pm
 
 clean:
 	rm -f $(CLEANFILES)
 
 distclean:
 	rm -f $(CLEANFILES) Makefile config.cache config.log config.status \
-	    gnuc.h os-proto.h bpf_filter.c net \
-	    $(GENERATED)
+	    gnuc.h os-proto.h bpf_filter.c net
 
 tags: $(TAGFILES)
 	ctags -wtd $(TAGFILES)

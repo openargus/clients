@@ -47,7 +47,8 @@ per-fix-test pattern.
   verifies `ralocality.conf` parsing, `RaLocalityLabel` `sloc`/`dloc` and `loc = min(sloc, dloc)`
   scoring without `ASN` or `label` side effects, fill-if-empty vs. `RALABEL_LOCALITY_OVERWRITE=yes`
   behavior, ARP `arp_tpa` destination locality lookup, `:`-delimited `sgrp=`/`dgrp=` label
-  extraction, and `-M group=...` regex filtering.
+  extraction, and `-M group=...` regex filtering. It also runs `test_locality.py` to check
+  how `ra` displays missing scores and how `rasort -m loc` orders scores of zero and above 127.
 - **C unit hardening suite**: `test_c_unit_hardening.sh` compiles and runs ASan/UBSan C unit
   harnesses against `lib/argus_*.a` covering DSR wire/canonicalization bounds (`ENCAPS`, `ARP`,
   `RARP`, `LABEL`, `LOCAL`, `DATA`, `JITTER`), `radsrs` raw-record validation and country-code
