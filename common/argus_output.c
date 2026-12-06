@@ -5312,7 +5312,7 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
 
                         if ((stat (asock->filename, &statbuf)) == 0) {
                            if (statbuf.st_size == 0) {
-                              if (output->format == ARGUS_DATA) {
+                              if (client->format == ARGUS_DATA) {
                                  if (output->ArgusInitMar != NULL)
                                     ArgusFree(output->ArgusInitMar);
                                  output->ArgusInitMar = ArgusGenerateInitialMar(output, client->version);
