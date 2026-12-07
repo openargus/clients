@@ -340,6 +340,19 @@ darwin*)
 	have_darwin=yes;
 	saved_LDFLAGS=$LDFLAGS
 	LDFLAGS="${saved_LDFLAGS} -Wlinker -rpath /usr/local/mysql/lib"
+        if test "x$MACOSX_DEPLOYMENT_TARGET" != "x"; then
+           darwin_deployment_target="$MACOSX_DEPLOYMENT_TARGET"
+        elif test -x /usr/bin/sw_vers; then
+           darwin_deployment_target=`/usr/bin/sw_vers -productVersion 2>/dev/null | awk -F. '{if ($1 == 10) printf "%s.%s\n", $1, ($2 ? $2 : 0); else printf "%s.0\n", $1}'`
+        fi
+        case " $CFLAGS $V_CCOPT " in
+           *" -mmacosx-version-min="*|*" -mtargetos="*)
+              darwin_deployment_target=""
+              ;;
+        esac
+        if test "x$darwin_deployment_target" != "x"; then
+           V_CCOPT="-mmacosx-version-min=$darwin_deployment_target $V_CCOPT"
+        fi
         V_CCOPT="-fno-common $V_CCOPT"
 	;;
 
