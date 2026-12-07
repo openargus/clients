@@ -18,7 +18,8 @@ if sys.platform == "darwin":
 
 
 ROOT = Path(__file__).resolve().parent.parent
-libraries = ["m", "z"]
+extra_link_args = shlex.split(os.environ.get("ARGUS_PYTHON_LINK_ARGS", ""))
+libraries = [] if "ARGUS_PYTHON_LINK_ARGS" in os.environ else ["m", "z"]
 if sys.platform != "darwin":
     libraries.append("dl")
 
@@ -32,7 +33,7 @@ argus_python = Extension(
         str(ROOT / "lib" / "argus_common.a"),
         str(ROOT / "lib" / "argus_client.a"),
     ],
-    extra_link_args=shlex.split(os.environ.get("ARGUS_PYTHON_LINK_ARGS", "")),
+    extra_link_args=extra_link_args,
     libraries=libraries,
 )
 
