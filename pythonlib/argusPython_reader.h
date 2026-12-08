@@ -9,6 +9,11 @@
 
 struct ArgusParserStruct;
 struct ArgusRecordStruct;
+struct ArgusAggregatorStruct;
+
+void ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
+                                struct ArgusAggregatorStruct *agg,
+                                struct ArgusRecordStruct *record);
 
 int ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
                                    struct ArgusRecordStruct *record);
@@ -25,5 +30,8 @@ int argus_reader_add_server(PyObject *reader, char *server);
 PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
+PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter,
+                                int offset, int limit, char *sort);
 
 #endif

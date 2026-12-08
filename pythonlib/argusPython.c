@@ -104,7 +104,7 @@ ArgusPythonLegacyParserAvailable(void)
 {
    if (ArgusPythonReaderIsActive()) {
       PyErr_SetString(PyExc_RuntimeError,
-                      "legacy parser APIs cannot run while Reader.run() is active");
+                       "legacy parser APIs cannot run while a Reader owns the parser");
       return 0;
    }
    return 1;
@@ -333,6 +333,14 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
    struct ArgusAggregatorStruct *agg = ArgusProcessingBaseline
       ? ArgusBaselineAggregator
       : parser->ArgusAggregator;
+   ArgusPythonAggregateRecord(parser, agg, argus);
+}
+
+void
+ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
+                          struct ArgusAggregatorStruct *agg,
+                          struct ArgusRecordStruct *argus)
+{
    struct ArgusHashStruct *hstruct = NULL;
    int found = 0;
 
@@ -646,11 +654,13 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
                      tns = ns;
                      if ((hstruct = ArgusGenerateHashStruct(agg, tns, (struct ArgusFlow *)&agg->fstruct)) != NULL) {
                         tns->htblhdr = ArgusAddHashEntry (agg->htable, tns, hstruct);
-                        ArgusAddToQueue (agg->queue, &tns->qhdr, ARGUS_LOCK);
-                        agg->status |= ARGUS_AGGREGATOR_DIRTY;
-                     }
+                         ArgusAddToQueue (agg->queue, &tns->qhdr, ARGUS_LOCK);
+                         agg->status |= ARGUS_AGGREGATOR_DIRTY;
+                     } else
+                        ArgusDeleteRecordStruct(parser, tns);
                   }
-               }
+               } else
+                  ArgusDeleteRecordStruct(parser, ns);
 
             } else {
                ArgusAddToQueue (agg->queue, &ns->qhdr, ARGUS_LOCK);

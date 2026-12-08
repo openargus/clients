@@ -56,6 +56,8 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_run) argus_reader_run;
 %rename(_argus_reader_run_batches) argus_reader_run_batches;
 %rename(_argus_reader_remote_filter_fallback) argus_reader_remote_filter_fallback;
+%rename(_argus_reader_aggregate) argus_reader_aggregate;
+%rename(_argus_reader_snapshot) argus_reader_snapshot;
 
 PyObject *argus_reader_open(char *filter, PyObject *fields, unsigned long batch_size, unsigned long max_bytes);
 int argus_reader_close(PyObject *reader);
@@ -66,6 +68,9 @@ int argus_reader_add_server(PyObject *reader, char *server);
 PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
+
+PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort);
 
 %pythoncode %{
 import warnings as _warnings
@@ -142,7 +147,7 @@ class RecordBatch:
         return memoryview(data[start:end])
 
 class Reader:
-    """Single-process native Argus reader for streaming records or NumPy batches."""
+    """Single-process native Argus reader for records, NumPy batches, or file aggregations."""
 
     default_fields = (
         "sequence", "record_type", "version", "start_time_ns", "end_time_ns",
@@ -210,4 +215,14 @@ class Reader:
         return _argus_reader_run_batches(reader, deliver)
 
     batches = run_batches
+
+    def aggregate(self, *keys):
+        """Read files once into independently keyed native caches; retain until close()."""
+        return _argus_reader_aggregate(self._require_open(), keys)
+
+    snapshot_fields = ("sid", "saddr", "sport", "daddr", "dport", "proto", "pkts", "bytes")
+
+    def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts"):
+        """Return cached/matched counts and rows in snapshot_fields order; sort by pkts or bytes."""
+        return _argus_reader_snapshot(self._require_open(), index, filter, offset, limit, sort)
 %}

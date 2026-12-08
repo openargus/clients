@@ -102,6 +102,50 @@ class ReaderTest(unittest.TestCase):
 
         self.assertEqual(subset_columns, [{"sequence", "protocol"}])
 
+    def test_independent_file_aggregations_match_racluster(self):
+        sample = os.path.join(os.path.dirname(__file__), "argus.2024.01.09.out")
+        keys = ("sid saddr daddr proto sport dport", "sid saddr daddr")
+        counts = []
+        with argusPython.Reader().add_file(sample) as reader:
+            self.assertGreater(reader.aggregate(*keys), 0)
+            for index, key in enumerate(keys):
+                reference = subprocess.check_output([
+                    os.path.join(REPO_ROOT, "bin", "racluster"), "-X", "-n", "-M", "nocorrect",
+                    "-r", sample, "-m", *key.split(), "-L", "-1", "-c", ",", "-s", *reader.snapshot_fields,
+                ], text=True).splitlines()
+                count = reader.snapshot(index, limit=1)["cached"]
+                rows = [row for offset in range(0, count, 1024)
+                        for row in reader.snapshot(index, offset=offset, limit=1024)["rows"]]
+                self.assertCountEqual([",".join(row) for row in rows], reference)
+                packets = [int(row[-2]) for row in rows]
+                self.assertEqual(packets, sorted(packets, reverse=True))
+                counts.append(count)
+            self.assertGreater(counts[0], counts[1])
+            first_page = reader.snapshot(limit=2)
+            volume = reader.snapshot(filter="udp", sort="bytes")
+            self.assertLess(volume["matched"], counts[0])
+            self.assertTrue(volume["rows"])
+            sizes = [int(row[-1]) for row in volume["rows"]]
+            self.assertEqual(sizes, sorted(sizes, reverse=True))
+            self.assertEqual(first_page, reader.snapshot(limit=2))
+        self.assertEqual(len(first_page["rows"]), 2)  # Owned strings survive close.
+
+    def test_aggregation_errors_release_or_preserve_the_right_cache(self):
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            with self.assertRaises(ValueError):
+                reader.aggregate("sid", "not-a-key")
+            self.assertEqual(reader.aggregate("saddr"), 1)
+            with self.assertRaises(ValueError):
+                reader.snapshot(filter="tcp and (")
+            with self.assertRaises(IndexError):
+                reader.snapshot(1)
+            with self.assertRaises(RuntimeError):
+                argusPython.Reader().add_file(FIXTURE).run(lambda _: None)
+            self.assertEqual(reader.snapshot(filter="tcp")["rows"], [])
+            self.assertEqual(reader.snapshot()["matched"], 1)
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            self.assertEqual(reader.run(lambda _: None), 2)
+
     def test_loopback_server_streaming(self):
         ready = threading.Event()
         port_holder = []

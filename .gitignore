@@ -80,6 +80,7 @@ include/argus_config.h
 /pythonlib/argusPython.py
 /pythonlib/argusPython_wrap.c
 /pythonlib/_argusPython*.so
+/examples/opentui/node_modules/
 
 # security-review fuzz harness build artifacts (rebuilt by build.sh / CI, not committed)
 /security-review/fuzz/build/
