@@ -83,6 +83,50 @@ test("home racolor rules paint the full row and override individual fields", asy
   }
 })
 
+test("~/.rarc seeds the first Flows page in field order, with widths and later :s edits", async () => {
+  writeFileSync(resolve(home, ".rarc"), [
+    '# RA_FIELD_SPECIFIER="bytes"',
+    'RA_FILTER="tcp"',
+    '  RA_FIELD_SPECIFIER="dport,proto:8 \\',
+    '    saddr" // end of continued list',
+    'RA_FIELD_SPECIFIER=spkts // append in file order',
+  ].join("\r\n"))
+  const ui = await createTestRenderer({ width: 100, height: 14 })
+  const session = runClient(ui.renderer, [file])
+  ui.renderer.start()
+  try {
+    const first = await ui.waitForFrame(frame => frame.includes("30.0.0.2"), { maxPasses: 200 })
+    expect(first).toMatch(/DPort Proto {4}Source\s+spkts/)
+    expect(first).toMatch(/39381 udp {6}30\.0\.0\.2\s+1/)
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText("s +label -dport")
+    ui.mockInput.pressEnter()
+    await ui.waitForFrame(frame => /Proto {4}Source\s+spkts label/.test(frame))
+    ui.mockInput.pressTab()
+    await ui.waitForFrame(frame => frame.includes("[Host pairs]") && frame.includes("Destination"))
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+  }
+})
+
+test("an invalid RA_FIELD_SPECIFIER keeps the built-in Flows layout", async () => {
+  writeFileSync(resolve(home, ".rarc"), 'RA_FIELD_SPECIFIER="proto unknownfield"\n')
+  const ui = await createTestRenderer({ width: 100, height: 14 })
+  const session = runClient(ui.renderer, [file])
+  ui.renderer.start()
+  try {
+    const frame = await ui.waitForFrame(frame => frame.includes("30.0.0.2"), { maxPasses: 200 })
+    expect(frame).toContain("Destination")
+    expect(frame).toContain("~/.rarc: Unknown Argus field: unknownfield")
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+  }
+})
+
 test(":s edits columns and widths per view, preserving field colors and the last valid layout", async () => {
   writeFileSync(resolve(home, ".racolor.conf"), 'filter="udp" color="spkts:GREEN"\n')
   const ui = await createTestRenderer({ width: 100, height: 14 })

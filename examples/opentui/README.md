@@ -16,6 +16,14 @@ The files are read once, in argument order. After EOF, use **Tab** to switch bet
 
 ## Change columns
 
+At startup, the **Flows** tab uses `RA_FIELD_SPECIFIER` from `~/.rarc`, including column order and explicit display widths. For example:
+
+```text
+RA_FIELD_SPECIFIER="stime:16 proto saddr daddr spkts dpkts"
+```
+
+Separate fields with spaces or commas. The same field names, widths and `+`/`-` edits as `:s` are accepted. A missing or empty setting uses the width-dependent defaults; an invalid list keeps those defaults and displays a message in the prompt area. The other tabs keep their own layouts, and interactive edits do not write back to `~/.rarc`.
+
 Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 
 | Command | Effect on the active view |
@@ -25,7 +33,7 @@ Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 | `:s +label:24` | Append a label column 24 characters wide. |
 | `:s +0stime -dpkts` | Insert start time at position zero and remove destination packets. |
 
-The default columns adapt to terminal width until you set a layout. `field:width` sets the display width; plain field names are sized to fit. Use exact names from the native Argus print table. Custom printf formats and index expressions are not supported. A bad command leaves the previous layout intact. Commands reformat the cached aggregate records; they do not reread the input or change the aggregation key.
+`field:width` sets the display width; plain field names are sized to fit. Use exact names from the native Argus print table. Custom printf formats and index expressions are not supported. A bad command leaves the previous layout intact. Commands reformat the cached aggregate records; they do not reread the input or change the aggregation key.
 
 ## Build and run
 
@@ -50,7 +58,7 @@ The example is opt-in; the Argus build does not invoke Bun. To test both layers 
 
 ## Color rules
 
-OpenTUI automatically reads `~/.racolor.conf` if present. To try another file, set `RA_COLOR_CONFIG=/path/to/racolor.conf` in the environment; set it to an empty string to disable rule coloring. Unlike `ratop`, the worker does not load `.rarc`.
+OpenTUI automatically reads `~/.racolor.conf` if present. To try another file, set `RA_COLOR_CONFIG=/path/to/racolor.conf` in the environment; set it to an empty string to disable rule coloring. The only setting read from `~/.rarc` is `RA_FIELD_SPECIFIER`.
 
 ```text
 filter="udp"             color="all:WHITE" cont

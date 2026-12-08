@@ -11,7 +11,7 @@ type Sort = "pkts" | "bytes"
 interface Column { name: string; width?: number }
 type Row = Record<string, string>
 type Reply =
-  | { type: "ready"; records: number; fields: string[] }
+  | { type: "ready"; records: number; fields: string[]; startup_fields?: string[]; startup_warning?: string }
   | { type: "page"; cached: number; matched: number; rows: Row[]; colors?: string[] }
   | { type: "error"; message: string }
 
@@ -157,6 +157,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   ]
   let active = 0
   let available = new Set<string>()
+  let startupFields: string[] | undefined
   let editing: "filter" | "command" | undefined
   let records: number | undefined
   let revision = 0
@@ -183,6 +184,15 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       return
     }
     if (pending !== undefined || closed || !viewport.width || !viewport.height) return
+    if (startupFields?.length) {
+      const flows = views[0]
+      try {
+        flows.columns ??= editColumns(startupFields, viewColumns(flows, viewport.width), available)
+      } catch (error) {
+        help.content = `~/.rarc: ${(error as Error).message}`
+      }
+      startupFields = undefined
+    }
     pending = { revision, columns: viewColumns(view, viewport.width) }
     child.stdin.write(JSON.stringify({
       index: view.index, filter: view.filter, sort: view.sort, offset: view.offset, limit: pageSize(),
@@ -304,6 +314,8 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       if (reply.type === "ready") {
         records = reply.records
         available = new Set(reply.fields)
+        startupFields = reply.startup_fields
+        if (reply.startup_warning) help.content = reply.startup_warning
         request()
         return
       }
