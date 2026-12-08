@@ -4727,7 +4727,7 @@ ArgusProcessDirection (struct ArgusParserStruct *parser, struct ArgusRecordStruc
 
                struct ArgusFlow *flow = (struct ArgusFlow *) ns->dsrs[ARGUS_FLOW_INDEX];
                struct ArgusLabelerStruct *labeler = NULL;
-               char dbuf[16];
+               char dbuf[64];
 
                if (flow != NULL) {
 
@@ -4741,7 +4741,7 @@ ArgusProcessDirection (struct ArgusParserStruct *parser, struct ArgusRecordStruc
 
                               switch (flow->ip_flow.ip_p) {
                                  case IPPROTO_TCP: {
-                                    bzero(dbuf, 16);
+                                    bzero(dbuf, sizeof(dbuf));
                                     ArgusPrintDirection(parser, dbuf, ns, 8);
                                     if (!(strchr(dbuf, '?'))) {
 //                                     proceed = 0;
@@ -14437,7 +14437,7 @@ ArgusPrintDirection (struct ArgusParserStruct *parser, char *buf, struct ArgusRe
                   }
                }
                if (parser->ArgusPrintXml) {
-                  char ndirStr[64], *dptr = dirStr;
+                  char ndirStr[32], *dptr = dirStr;
                   size_t nlen = 0, nrem = sizeof(ndirStr);
                   int i, tlen;
 
