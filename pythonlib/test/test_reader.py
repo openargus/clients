@@ -131,6 +131,25 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(first_page, reader.snapshot(limit=2))
         self.assertEqual(len(first_page["rows"]), 2)  # Owned strings survive close.
 
+    def test_snapshot_print_columns_are_a_projection_of_the_cached_page(self):
+        key = "sid saddr daddr proto sport dport"
+        fields = "stime dir ndir proto spkts dbytes label cor ind dsrs".split()
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            reader.aggregate(key)
+            original = reader.snapshot()
+            self.assertTrue(set(fields) <= set(reader.print_fields))
+            # A separator that does not appear in dsrs or empty label cells.
+            reference = subprocess.check_output([
+                os.path.join(REPO_ROOT, "bin", "racluster"), "-X", "-n", "-M", "nocorrect",
+                "-r", FIXTURE, "-m", *key.split(), "-L", "-1", "-c", "|", "-s", *fields,
+            ], text=True).rstrip("\n").split("|")
+            self.assertEqual(reader.snapshot(fields=fields)["rows"], [tuple(cell.strip() for cell in reference)])
+            self.assertEqual(reader.snapshot(fields="dbytes rank spkts spkts")["rows"], [("0", "1", "1", "1")])
+            for invalid in [(), ("unknown",), ("spkts\0ignored",), ("bytes",) * 260]:
+                with self.assertRaises(ValueError):
+                    reader.snapshot(fields=invalid, filter="tcp")  # Validate even for empty pages.
+            self.assertEqual(reader.snapshot(), original)
+
     def test_aggregation_errors_release_or_preserve_the_right_cache(self):
         with argusPython.Reader().add_file(FIXTURE) as reader:
             with self.assertRaises(ValueError):

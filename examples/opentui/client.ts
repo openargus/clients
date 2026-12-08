@@ -7,10 +7,10 @@ import {
 } from "@opentui/core"
 
 type Sort = "pkts" | "bytes"
-type Field = "saddr" | "sport" | "daddr" | "dport" | "proto" | "pkts" | "bytes" | "sid"
-type Row = Record<Field, string>
+interface Column { name: string; width?: number }
+type Row = Record<string, string>
 type Reply =
-  | { type: "ready"; records: number }
+  | { type: "ready"; records: number; fields: string[] }
   | { type: "page"; cached: number; matched: number; rows: Row[]; colors?: string[] }
   | { type: "error"; message: string }
 
@@ -21,9 +21,10 @@ interface View {
   filter: string
   offset: number
   matched: number
+  columns?: Column[]
 }
 
-const titles: Record<Field, string> = {
+const titles: Record<string, string> = {
   saddr: "Source", sport: "SPort", daddr: "Destination", dport: "DPort",
   proto: "Proto", pkts: "Packets", bytes: "Bytes", sid: "Sensor",
 }
@@ -56,26 +57,79 @@ function fieldPaints(directives: string, light: boolean) {
   return paints
 }
 
-function formatTable(rows: Row[], hosts: boolean, width: number, light: boolean, colors?: string[]) {
-  const fields: Field[] = ["saddr", "daddr"]
-  if (!hosts && width >= 68) fields.splice(1, 0, "sport")
-  if (!hosts && width >= 68) fields.push("dport", "proto")
+function viewColumns(view: View, width: number): Column[] {
+  if (view.columns) return view.columns
+  const fields = ["saddr", "daddr"]
+  if (view.index !== 1 && width >= 68) {
+    fields.splice(1, 0, "sport")
+    fields.push("dport", "proto")
+  }
   fields.push("pkts", "bytes")
   if (width >= 115) fields.push("sid")
+  return fields.map(name => ({ name }))
+}
 
-  const widths = fields.map(field => Math.max(titles[field].length, ...rows.map(row => row[field].length)))
-  let excess = widths.reduce((sum, w) => sum + w, fields.length - 1) - width
-  while (excess-- > 0) {
-    const widest = widths.indexOf(Math.max(...widths))
-    if (widths[widest] <= 4) break
-    widths[widest]--
+function editColumns(tokens: string[], current: Column[], available: Set<string>): Column[] {
+  const columns = /^[+-]/.test(tokens[0]) ? [...current] : []
+  for (const token of tokens) {
+    const match = /^([+-]?)(\d*)([a-z][a-z0-9]*)(?::(\d+))?$/.exec(token)
+    if (!match) throw new Error(`Invalid column: ${token}`)
+    const [, op, position, name, size] = match
+    if (!available.has(name)) throw new Error(`Unknown Argus field: ${name}`)
+    if (position && (op !== "+" || Number(position) > columns.length)) throw new Error(`Invalid position: ${token}`)
+    if (size && (op === "-" || Number(size) < 1 || Number(size) > 4096)) throw new Error(`Invalid width: ${token}`)
+    if (op === "-") {
+      const i = columns.findIndex(column => column.name === name)
+      if (i >= 0) columns.splice(i, 1)
+    } else {
+      columns.splice(position ? Number(position) : columns.length, 0, { name, width: size ? Number(size) : undefined })
+    }
   }
-  const cells = (row: Row) => fields.map((field, i) => {
-    const w = widths[i]
-    const value = row[field].length > w ? row[field].slice(0, w - 1) + "…" : row[field]
-    return field === "pkts" || field === "bytes" ? value.padStart(w) : value.padEnd(w)
+  if (!columns.length) throw new Error("Keep at least one column")
+  if (columns.length > 256) throw new Error("At most 256 columns (:s)") // ratop's ARGUS_MAX_S_OPTIONS
+  return columns
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+function formatCell(text: string, width: number, rightAligned: boolean) {
+  let used = Bun.stringWidth(text)
+  if (used > width) {
+    used = 1 // reserve a cell for the ellipsis
+    let end = 0
+    for (const { segment } of graphemes.segment(text)) {
+      const cells = Bun.stringWidth(segment)
+      if (used + cells > width) break
+      used += cells
+      end += segment.length
+    }
+    text = text.slice(0, end) + "…"
+  }
+  const pad = " ".repeat(width - used)
+  return rightAligned ? pad + text : text + pad
+}
+
+function formatTable(page: Row[], columns: Column[], width: number, light: boolean, colors?: string[]) {
+  const rows = page.map(row => columns.map(({ name }) => row[name].replace(/[\x00-\x1f\x7f-\x9f]/g, " ")))
+  const headers = columns.map(({ name }) => titles[name] ?? name)
+  const widths = columns.map(({ width: fixed }, i) => fixed ?? Math.max(headers[i].length, ...rows.map(row => Bun.stringWidth(row[i]))))
+  // Honor explicit widths first. Share the remaining space among auto-sized columns.
+  let room = width - (columns.length - 1) - columns.reduce((sum, col) => sum + (col.width ?? 0), 0)
+  const auto = columns.map((_, i) => i).filter(i => !columns[i].width).sort((a, b) => widths[a] - widths[b])
+  auto.forEach((col, i) => {
+    widths[col] = Math.min(widths[col], Math.max(4, Math.floor(room / (auto.length - i))))
+    room -= widths[col]
   })
-  const heading = cells(titles).join(" ")
+  // Don't build padding for columns beyond the terminal's right edge.
+  let remaining = width
+  const visible: number[] = []
+  for (const w of widths) {
+    if (remaining <= 0) break
+    visible.push(Math.min(w, remaining))
+    remaining -= w + 1
+  }
+  const cells = (row: string[]) => visible.map((w, i) => formatCell(row[i], w, /(?:pkts|bytes)$/.test(columns[i].name)))
+  const heading = cells(headers).join(" ")
   if (!colors?.some(Boolean)) {
     return { heading, body: rows.map(row => cells(row).join(" ")).join("\n") || "No matching rows" }
   }
@@ -87,7 +141,7 @@ function formatTable(rows: Row[], hosts: boolean, width: number, light: boolean,
     if (i) append("\n")
     cells(row).forEach((cell, j) => {
       if (j) append(" ", wholeRow)
-      append(cell, paints.get(fields[j]) ?? wholeRow)
+      append(cell, paints.get(columns[j].name) ?? wholeRow)
     })
     if (wholeRow && width > heading.length) append(" ".repeat(width - heading.length), wholeRow)
   })
@@ -101,9 +155,11 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
     { name: "Flow volume", index: 0, sort: "bytes", filter: "", offset: 0, matched: 0 },
   ]
   let active = 0
+  let available = new Set<string>()
+  let editing: "filter" | "command" = "filter"
   let records: number | undefined
   let revision = 0
-  let pending: number | undefined
+  let pending: { revision: number; columns: Column[] } | undefined
   let closed = false
 
   renderer.root.flexDirection = "column"
@@ -119,11 +175,12 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   const heading = text("fields", "#acd99a")
   const table = text("table", "#eeeeee", true)
   const editor = new InputRenderable(renderer, {
-    id: "filter", visible: false, maxLength: 4096, placeholder: "Argus display filter (empty shows all)",
+    id: "editor", visible: false, maxLength: 4096,
   })
   renderer.root.add(editor)
   const help = text("keys", "#a7acb6")
-  help.content = "Tab view   / filter   s sort   ↑↓ scroll   PgUp/PgDn page   q quit"
+  const keys = "Tab view   :s columns   / filter   s sort   ↑↓ scroll   PgUp/PgDn page   q quit"
+  help.content = keys
 
   const child = spawn(process.env.PYTHON || "python3", [join(import.meta.dir, "worker.py"), ...paths])
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
@@ -139,9 +196,10 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       return
     }
     if (pending !== undefined || closed) return
-    pending = revision
+    pending = { revision, columns: viewColumns(view, renderer.terminalWidth) }
     child.stdin.write(JSON.stringify({
       index: view.index, filter: view.filter, sort: view.sort, offset: view.offset, limit: pageSize(),
+      fields: pending.columns.map(col => col.name),
     }) + "\n")
   }
 
@@ -157,8 +215,27 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   }
   editor.on(InputRenderableEvents.ENTER, () => {
     const view = views[active]
-    view.filter = editor.value.trim()
-    view.offset = 0
+    if (editing === "command") {
+      const [command, ...args] = editor.value.trim().replace(/^:/, "").trim().split(/\s+/)
+      if (!command) return endEdit()
+      try {
+        if (command !== "s" && command !== "F") throw new Error(`Unknown command: ${command} (use :s for columns)`)
+        const current = viewColumns(view, renderer.terminalWidth)
+        if (!args.length) {
+          editor.value = ":s " + current.map(c => c.width ? `${c.name}:${c.width}` : c.name).join(" ") + " "
+          return
+        }
+        if (!available.size) throw new Error("Reading input; try :s again when the table is ready")
+        view.columns = editColumns(args, current, available)
+      } catch (error) {
+        endEdit()
+        help.content = (error as Error).message
+        return
+      }
+    } else {
+      view.filter = editor.value.trim()
+      view.offset = 0
+    }
     endEdit()
     refresh()
   })
@@ -171,6 +248,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       }
       return
     }
+    help.content = keys
     const view = views[active]
     switch (key.name) {
       case "q":
@@ -192,11 +270,13 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
         break
       }
       default:
-        if (key.sequence !== "/") return
+        if (key.sequence !== "/" && key.sequence !== ":" && key.name !== ":") return
         key.preventDefault()
+        editing = key.sequence === "/" ? "filter" : "command"
         help.visible = false
         editor.visible = true
-        editor.value = view.filter
+        editor.placeholder = editing === "filter" ? "Argus display filter (empty shows all)" : ":s field ..."
+        editor.value = editing === "filter" ? view.filter : ":"
         editor.focus()
         return
     }
@@ -233,13 +313,14 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       }
       if (reply.type === "ready") {
         records = reply.records
+        available = new Set(reply.fields)
         request()
         return
       }
 
-      const current = pending === revision
+      const sent = pending
       pending = undefined
-      if (!current) {
+      if (!sent || sent.revision !== revision) {
         request()
         return
       }
@@ -254,7 +335,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       view.matched = reply.matched
       const range = reply.rows.length ? `${view.offset + 1}–${view.offset + reply.rows.length}` : "0"
       status.content = `${records} flows read   ${range}/${reply.matched} shown   ${reply.cached} cached   sort: ${view.sort}   filter: ${view.filter || "all"}`
-      const formatted = formatTable(reply.rows, view.index === 1, renderer.terminalWidth,
+      const formatted = formatTable(reply.rows, sent.columns, renderer.terminalWidth,
                                     renderer.themeMode === "light", reply.colors)
       heading.content = formatted.heading
       table.content = formatted.body

@@ -148,6 +148,8 @@
 char *ArgusPrintTempBuf = NULL;
 char *ArgusTempBuffer = NULL;
 
+static void ArgusDumpBuffer(const u_char *, int, const char *, char *, size_t);
+
 int ArgusEtherArrayInited = 0;
 int ArgusParseInited = 0;
 extern char version[];
@@ -6851,11 +6853,10 @@ ArgusPrintDsrs (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordS
          found = 1;
       }
    }
-   if ((slen = strlen(ArgusDsrsBuffer)) > 0) {
+   if (len > 0 && (slen = strlen(ArgusDsrsBuffer)) > 0) {
       snprintf(buf, len, "%s", ArgusDsrsBuffer);
-      if (slen > len) {
-         buf[len - 1] = '*';
-      }
+      if (slen >= len && len > 1)
+         buf[len - 2] = '*';
    }
 }
 
@@ -7483,13 +7484,12 @@ ArgusPrintRelativeDate (struct ArgusParserStruct *parser, char *buf, struct Argu
       case ARGUS_FAR: {
          struct ArgusTimeObject *dtime = (struct ArgusTimeObject *)argus->dsrs[ARGUS_TIME_INDEX];
 
-         if (parser->ArgusStartTimeVal.tv_sec == 0) {
-            parser->ArgusStartTimeVal.tv_sec  = dtime->src.start.tv_sec;
-            parser->ArgusStartTimeVal.tv_usec = dtime->src.start.tv_usec;
+         if (dtime != NULL) {
+            struct timeval start = {dtime->src.start.tv_sec, dtime->src.start.tv_usec};
+            if (parser->ArgusStartTimeVal.tv_sec == 0)
+               parser->ArgusStartTimeVal = start;
+            RaDiffTime(&start, &parser->ArgusStartTimeVal, tvp);
          }
-
-         if (dtime != NULL)
-            RaDiffTime ((struct timeval *)&dtime->src.start, &parser->ArgusStartTimeVal, tvp);
          break;
       }
    }
@@ -8570,7 +8570,7 @@ ArgusPrintCor (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordSt
 {
    struct ArgusTransportStruct *trans = (struct ArgusTransportStruct *) argus->dsrs[ARGUS_TRANSPORT_INDEX];
    struct ArgusCorrelateStruct *cor;
-   char cbuf[128];
+   char cbuf[128] = "";
 
    switch (argus->hdr.type & 0xF0) {
       case ARGUS_MAR:
@@ -8585,7 +8585,7 @@ ArgusPrintCor (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordSt
             struct ArgusCorMetrics *cmets = &cor->metrics;
             int len = (cor->hdr.argus_dsrvl8.len - 1) * 4;
 
-            while (len > 0) {
+            while (len >= (int)sizeof(*cmets)) {
                struct ArgusAddrStruct *srcid = &cmets->srcid;
                char strbuf[64], *value = NULL;
 
@@ -8604,16 +8604,11 @@ ArgusPrintCor (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordSt
                      case ARGUS_TYPE_IPV6:   value = strdup(ArgusGetV6Name(parser, (u_char *)&trans->srcid.a_un.ipv6)); break;
 //                   case ARGUS_TYPE_ETHER:  value = ArgusGetEtherName(parser, (u_char *)&trans->srcid.a_un.ether); break;
                   }
-                  if (trans->hdr.argus_dsrvl8.qual & ARGUS_TYPE_INTERFACE) {
-                     char inf[8];
-                     bzero(inf, sizeof(inf));
-                     bcopy(srcid->inf, inf, 4);
-                     if (strlen(inf)) {
-                        sprintf (&value[strlen(value)], ":%s", inf);
-                     }
-                  }
                }
-               snprintf(cbuf, sizeof(cbuf), "%s", value ? value : "");
+               if (trans && (trans->hdr.argus_dsrvl8.qual & ARGUS_TYPE_INTERFACE) && srcid->inf[0])
+                  snprintf(cbuf, sizeof(cbuf), "%s:%.4s", value ? value : "", srcid->inf);
+               else
+                  snprintf(cbuf, sizeof(cbuf), "%s", value ? value : "");
                cmets++;
                len -= sizeof(*cmets);
 
@@ -10539,7 +10534,8 @@ ArgusPrintHashIndex (struct ArgusParserStruct *parser, char *buf, struct ArgusRe
       case ARGUS_AFLOW:
       case ARGUS_FAR: {
          struct ArgusFlowHashStruct *hstruct = (struct ArgusFlowHashStruct *) argus->dsrs[ARGUS_FLOW_HASH_INDEX];
-         index = hstruct->ind;
+         if (hstruct != NULL)
+            index = hstruct->ind;
          break;
       }
    }
@@ -21557,7 +21553,7 @@ ArgusPrintSrcEncapsBuffer (struct ArgusParserStruct *parser, char *buf, struct A
       ArgusLog(LOG_ERR, "ArgusPrintSrcEncapsBuffer: ArgusCalloc: error %s", strerror(errno));
 
    if ((encaps = (struct ArgusEncapsStruct *)argus->dsrs[ARGUS_ENCAPS_INDEX]) != NULL) {
-      ArgusDump (encaps->sbuf, encaps->slen, NULL, ebuf);
+      ArgusDumpBuffer(encaps->sbuf, encaps->slen, NULL, ebuf, MAXSTRLEN);
    }
 
    if (parser->ArgusPrintXml) {
@@ -21582,7 +21578,7 @@ ArgusPrintDstEncapsBuffer (struct ArgusParserStruct *parser, char *buf, struct A
       ArgusLog(LOG_ERR, "ArgusPrintDstEncapsBuffer: ArgusCalloc: error %s", strerror(errno));
 
    if ((encaps = (struct ArgusEncapsStruct *)argus->dsrs[ARGUS_ENCAPS_INDEX]) != NULL) {
-      ArgusDump (encaps->dbuf, encaps->dlen, NULL, ebuf);
+      ArgusDumpBuffer(encaps->dbuf, encaps->dlen, NULL, ebuf, MAXSTRLEN);
    }
 
    if (parser->ArgusPrintXml) {
@@ -33775,7 +33771,7 @@ ArgusRecordDump (struct ArgusRecord *argus)
    char *buf;
 
    if ((buf = ArgusCalloc(1, ARGUSDUMPLEN)) != NULL) {
-      ArgusDump (cp, length, NULL, buf);
+      ArgusDumpBuffer(cp, length, NULL, buf, ARGUSDUMPLEN);
       printf ("%s\n", buf);
       ArgusFree(buf);
    }
@@ -33785,59 +33781,34 @@ ArgusRecordDump (struct ArgusRecord *argus)
 void
 ArgusDump (const u_char *cp, int length, char *prefix, char *buf)
 {
-   u_int oset = 0;
-   register u_int i;
-   register int s1;
-   register int nbytes;
+   /* Legacy callers provide storage for the complete dump. */
+   ArgusDumpBuffer(cp, length, prefix, buf, INT_MAX);
+}
 
-   char hexstuff[HEXDUMP_BYTES_PER_LINE*HEXDUMP_HEXSTUFF_PER_BYTE+1], *hsp;
-   char asciistuff[HEXDUMP_BYTES_PER_LINE+1], *asp;
+static void
+ArgusDumpBuffer(const u_char *cp, int length, const char *prefix, char *buf, size_t capacity)
+{
+   size_t used = strlen(buf), remain = capacity - used;
 
 #ifdef ARGUSDEBUG
    ArgusDebug (2, "ArgusDump(%p, %d, %s, %p)", cp, length, prefix, buf);
 #endif
 
-   nbytes = length;
-   i = 0;
-   hsp = hexstuff; asp = asciistuff;
-   while (--nbytes >= 0) {
-      s1 = *cp++;
-      (void)snprintf(hsp, sizeof(hexstuff) - (hsp - hexstuff), " %02x", s1);
-      hsp += HEXDUMP_HEXSTUFF_PER_BYTE;
-      *(asp++) = (isgraph(s1) ? s1 : '.');
-      if (++i >= HEXDUMP_BYTES_PER_LINE) {
-         *hsp = *asp = '\0';
-         if (prefix != NULL)
-            (void)sprintf(&buf[strlen(buf)], "\n%s%06x\t%-*s\t%s", prefix,
-                            oset, HEXDUMP_HEXSTUFF_PER_LINE,
-                            hexstuff, asciistuff);
-         else
-            (void)sprintf(&buf[strlen(buf)], "\n%06x\t%-*s\t%s",
-                            oset, HEXDUMP_HEXSTUFF_PER_LINE,
-                            hexstuff, asciistuff);
-         i = 0; hsp = hexstuff; asp = asciistuff;
-         oset += HEXDUMP_BYTES_PER_LINE;
+   for (int offset = 0; cp && offset < length && remain > 1;) {
+      char hex[HEXDUMP_HEXSTUFF_PER_LINE + 1], ascii[HEXDUMP_BYTES_PER_LINE + 1];
+      int count = length - offset < HEXDUMP_BYTES_PER_LINE ? length - offset : HEXDUMP_BYTES_PER_LINE;
+      for (int i = 0; i < count; i++) {
+         unsigned char byte = cp[offset + i];
+         snprintf(hex + i * HEXDUMP_HEXSTUFF_PER_BYTE, HEXDUMP_HEXSTUFF_PER_BYTE + 1, " %02x", byte);
+         ascii[i] = isgraph(byte) ? byte : '.';
       }
+      ascii[count] = '\0';
+      snprintf_append(buf, &used, &remain, "\n%s%06x\t%-*s\t%s", prefix ? prefix : "",
+                      offset, HEXDUMP_HEXSTUFF_PER_LINE, hex, ascii);
+      offset += count;
    }
-   if (length & 1) {
-      s1 = *cp++;
-      (void)snprintf(hsp, sizeof(hexstuff) - (hsp - hexstuff), " %02x", s1);
-      hsp += 3;
-      *(asp++) = (isgraph(s1) ? s1 : '.');
-      ++i;
-   }
-   if (i > 0) {
-      *hsp = *asp = '\0';
-      if (prefix != NULL)
-         (void)sprintf(&buf[strlen(buf)], "\n%s%06x\t%-*s\t%s", prefix,
-                        oset, HEXDUMP_HEXSTUFF_PER_LINE,
-                        hexstuff, asciistuff);
-      else
-         (void)sprintf(&buf[strlen(buf)], "\n%06x\t%-*s\t%s",
-                        oset, HEXDUMP_HEXSTUFF_PER_LINE,
-                        hexstuff, asciistuff);
-   }
-   (void)sprintf(&buf[strlen(buf)], "\n");
+   if (remain > 1)
+      snprintf_append(buf, &used, &remain, "\n");
 }
 
 

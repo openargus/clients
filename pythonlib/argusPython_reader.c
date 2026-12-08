@@ -545,6 +545,14 @@ ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
          case ARGUS_FAR:
          case ARGUS_AFLOW:
          case ARGUS_NETFLOW: {
+            /* Anchor the relative-time printer to input order, independently of paging. */
+            if (!parser->ArgusStartTimeVal.tv_sec) {
+               struct ArgusTimeObject *time = (void *)record->dsrs[ARGUS_TIME_INDEX];
+               if (time != NULL) {
+                  parser->ArgusStartTimeVal.tv_sec = time->src.start.tv_sec;
+                  parser->ArgusStartTimeVal.tv_usec = time->src.start.tv_usec;
+               }
+            }
             /* The cache contains derived records and outlives this input. */
             struct ArgusRecordStruct source = *record;
             source.input = NULL;
@@ -1374,20 +1382,75 @@ failed:
    return -1;
 }
 
-static PyObject *
-ArgusPythonFormatRow(struct ArgusParserStruct *parser, struct ArgusRecordStruct *record)
+PyObject *
+argus_reader_print_fields(void)
 {
-   static void (*const printers[])(struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int) = {
-      ArgusPrintSID, ArgusPrintSrcAddr, ArgusPrintSrcPort, ArgusPrintDstAddr,
-      ArgusPrintDstPort, ArgusPrintProto, ArgusPrintPackets, ArgusPrintBytes
-   };
-   size_t count = sizeof(printers) / sizeof(printers[0]);
+   PyObject *names = PyList_New(0);
+   if (names == NULL)
+      return NULL;
+   for (int i = 0; i < MAX_PRINT_ALG_TYPES; i++) {
+      struct ArgusPrintFieldStruct *field = &RaPrintAlgorithmTable[i];
+      if (field->print && field->field && *field->field) {
+         PyObject *name = PyUnicode_FromString(field->field);
+         if (name == NULL || PyList_Append(names, name) < 0) {
+            Py_XDECREF(name);
+            Py_DECREF(names);
+            return NULL;
+         }
+         Py_DECREF(name);
+      }
+   }
+   return names;
+}
+
+static Py_ssize_t
+ArgusPythonResolvePrintFields(PyObject *names, struct ArgusPrintFieldStruct **fields)
+{
+   Py_ssize_t count = PyTuple_Size(names);
+   if (count < 0)
+      return -1;
+   if (count < 1 || count > ARGUS_MAX_PRINT_ALG) {
+      PyErr_Format(PyExc_ValueError, "specify between 1 and %d print fields", ARGUS_MAX_PRINT_ALG);
+      return -1;
+   }
+   for (Py_ssize_t i = 0; i < count; i++) {
+      PyObject *value = PyTuple_GET_ITEM(names, i);
+      Py_ssize_t length;
+      const char *name = PyUnicode_AsUTF8AndSize(value, &length);
+      if (name == NULL)
+         return -1;
+      int j;
+      for (j = 0; j < MAX_PRINT_ALG_TYPES; j++) {
+         struct ArgusPrintFieldStruct *field = &RaPrintAlgorithmTable[j];
+         if (field->print && field->field && length > 0 &&
+             strlen(field->field) == (size_t)length && !memcmp(field->field, name, length)) {
+            fields[i] = field;
+            break;
+         }
+      }
+      if (j == MAX_PRINT_ALG_TYPES) {
+         PyErr_Format(PyExc_ValueError, "unknown Argus print field: %R", value);
+         return -1;
+      }
+   }
+   return count;
+}
+
+static PyObject *
+ArgusPythonFormatRow(struct ArgusParserStruct *parser, struct ArgusRecordStruct *record,
+                     struct ArgusPrintFieldStruct **fields, Py_ssize_t count, char *buf)
+{
    PyObject *row = PyTuple_New(count);
    if (row == NULL)
       return NULL;
-   for (size_t i = 0; i < count; i++) {
-      char buf[MAXSTRLEN] = "";
-      printers[i](parser, buf, record, 64);
+   for (Py_ssize_t i = 0; i < count; i++) {
+      /* Native printers consult the current field for its format (e.g. dir vs ndir). */
+      struct ArgusPrintFieldStruct **current = &parser->RaPrintAlgorithmList[parser->RaPrintIndex];
+      struct ArgusPrintFieldStruct *saved = *current;
+      *current = fields[i];
+      *buf = '\0';
+      fields[i]->print(parser, buf, record, fields[i]->length);
+      *current = saved;
       char *start = buf + strspn(buf, " \t");
       size_t n = strlen(start);
       while (n && start[n - 1] == ' ')
@@ -1432,10 +1495,12 @@ argus_reader_set_color_config(PyObject *capsule, char *path)
 }
 
 PyObject *
-argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, int limit, char *sort)
+argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, int limit, char *sort,
+                      PyObject *names)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    struct ArgusAggregatorStruct *agg;
+   struct ArgusPrintFieldStruct *fields[ARGUS_MAX_PRINT_ALG];
 
    if (reader == NULL)
       return NULL;
@@ -1458,7 +1523,8 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
       PyErr_SetString(PyExc_ValueError, "snapshot sort must be pkts or bytes");
       return NULL;
    }
-   if (ArgusPythonProject(reader, agg, filter ? filter : "", !strcmp(sort, "bytes")) < 0)
+   Py_ssize_t nfields = ArgusPythonResolvePrintFields(names, fields);
+   if (nfields < 0 || ArgusPythonProject(reader, agg, filter ? filter : "", !strcmp(sort, "bytes")) < 0)
       return NULL;
    unsigned int count = 0;
    if ((unsigned int)offset < reader->view_count)
@@ -1480,24 +1546,35 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
       }
       Py_DECREF(colors); /* page owns colors and rows. */
    }
+   if (!count)
+      return page;
+   /* Variable-width printers may emit a full label plus a space and NUL. */
+   char *buf = PyMem_Malloc(ARGUS_MAXRECORDSIZE + 2);
+   if (buf == NULL) {
+      Py_DECREF(page);
+      return PyErr_NoMemory();
+   }
    for (unsigned int i = 0; i < count; i++) {
-      struct ArgusRecordStruct *record = reader->view_rows[offset + i];
-      PyObject *row = ArgusPythonFormatRow(reader->parser, record);
-      if (row == NULL) {
-         Py_DECREF(page);
-         return NULL;
-      }
+      struct ArgusRecordStruct record = *reader->view_rows[offset + i];
+      record.rank = offset + i + 1;
+      PyObject *row = ArgusPythonFormatRow(reader->parser, &record, fields, nfields, buf);
+      if (row == NULL)
+         goto failed;
       PyList_SET_ITEM(rows, i, row);
       if (colors) {
-         const char *paint = RaFlowColor(reader->parser, record);
+         const char *paint = RaFlowColor(reader->parser, &record);
          /* RaFlowColor returns scratch storage reused on the next record. */
          PyObject *value = PyUnicode_FromString(paint ? paint : "");
-         if (value == NULL) {
-            Py_DECREF(page);
-            return NULL;
-         }
+         if (value == NULL)
+            goto failed;
          PyList_SET_ITEM(colors, i, value);
       }
    }
+   PyMem_Free(buf);
    return page;
+
+failed:
+   PyMem_Free(buf);
+   Py_DECREF(page);
+   return NULL;
 }

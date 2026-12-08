@@ -80,3 +80,50 @@ test("home racolor rules paint the full row and override individual fields", asy
     await ui.dispose()
   }
 })
+
+test(":s edits columns and widths per view, preserving field colors and the last valid layout", async () => {
+  writeFileSync(resolve(home, ".racolor.conf"), 'filter="udp" color="spkts:GREEN"\n')
+  const ui = await createTestRenderer({ width: 100, height: 14 })
+  const session = runClient(ui.renderer, [file])
+  ui.renderer.start()
+  const frameContains = (text: string) => ui.waitForFrame(frame => frame.includes(text), { maxPasses: 200 })
+  const headingIs = (title: string) => ui.waitForFrame(frame => frame.split("\n")[2]?.trimEnd() === title)
+  const command = async (text: string) => {
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText(text)
+    ui.mockInput.pressEnter()
+  }
+  try {
+    await frameContains("30.0.0.2")
+    await command("s proto spkts dbytes")
+    await headingIs("Proto spkts dbytes")
+    const cells = ui.captureSpans().lines[3].spans
+    expect(cells.find(span => span.text.includes("1"))?.fg.toInts()).toEqual(RGBA.fromIndex(64).toInts())
+
+    await command("s +0saddr:4 -dbytes +label")
+    await headingIs("Sou… Proto spkts label")
+    expect(ui.captureCharFrame().split("\n")[3]).toContain("30.… udp")
+    await command("s -proto +notafield")
+    await frameContains("Unknown Argus field: notafield")
+    await headingIs("Sou… Proto spkts label")
+
+    await command("s")
+    await frameContains(":s saddr:4 proto spkts label")
+    await ui.mockInput.typeText("+sid")
+    ui.mockInput.pressEscape()
+    await frameContains(":s columns")
+    await headingIs("Sou… Proto spkts label")
+    ui.mockInput.pressTab()
+    await frameContains("[Host pairs]")
+    await frameContains("Destination")
+    ui.mockInput.pressTab()
+    await frameContains("[Flow volume]")
+    await frameContains("SPort")
+    ui.mockInput.pressTab()
+    await headingIs("Sou… Proto spkts label")
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+  }
+})

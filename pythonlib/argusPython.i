@@ -58,6 +58,7 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_remote_filter_fallback) argus_reader_remote_filter_fallback;
 %rename(_argus_reader_aggregate) argus_reader_aggregate;
 %rename(_argus_reader_set_color_config) argus_reader_set_color_config;
+%rename(_argus_reader_print_fields) argus_reader_print_fields;
 %rename(_argus_reader_snapshot) argus_reader_snapshot;
 
 PyObject *argus_reader_open(char *filter, PyObject *fields, unsigned long batch_size, unsigned long max_bytes);
@@ -72,7 +73,8 @@ int argus_reader_remote_filter_fallback(PyObject *reader);
 
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
 int argus_reader_set_color_config(PyObject *reader, char *path);
-PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort);
+PyObject *argus_reader_print_fields(void);
+PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort, PyObject *fields);
 
 %pythoncode %{
 import warnings as _warnings
@@ -223,13 +225,18 @@ class Reader:
         return _argus_reader_aggregate(self._require_open(), keys)
 
     snapshot_fields = ("sid", "saddr", "sport", "daddr", "dport", "proto", "pkts", "bytes")
+    print_fields = tuple(_argus_reader_print_fields())
 
     def set_color_config(self, path):
         """Load racolor rules for snapshots after aggregate(); None clears the rules."""
         _argus_reader_set_color_config(self._require_open(), path or "")
         return self
 
-    def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts"):
-        """Return counts, rows in snapshot_fields order and, if configured, per-row color directives."""
-        return _argus_reader_snapshot(self._require_open(), index, filter, offset, limit, sort)
+    def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts", fields=None):
+        """Return counts, rows in requested print-field order (default: snapshot_fields), and optional colors."""
+        if fields is None:
+            fields = self.snapshot_fields
+        elif isinstance(fields, str):
+            fields = fields.split()
+        return _argus_reader_snapshot(self._require_open(), index, filter, offset, limit, sort, tuple(fields))
 %}

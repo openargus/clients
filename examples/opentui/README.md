@@ -8,7 +8,20 @@ Open one or more uncompressed Argus files in a terminal. The files are read once
 | Host pairs | `sid saddr daddr` | Packets |
 | Flow volume | Same cache as Flows | Bytes |
 
-**/** edits the current view’s Argus display filter (for example, `udp` or `host 192.168.1.108`). Press **Enter** to apply, submit an empty filter to show all rows, or **Esc** to cancel. **s** toggles packet/byte ranking, **↑/↓** scroll, **PgUp/PgDn** page, and **q** quits. Each view keeps its own filter, sort, and scroll position.
+**:** opens the command line. **/** edits the current view’s Argus display filter (for example, `udp` or `host 192.168.1.108`). Press **Enter** to apply, submit an empty filter to show all rows, or **Esc** to cancel. **s** toggles packet/byte ranking, **↑/↓** scroll, **PgUp/PgDn** page, and **q** quits. Each view keeps its own columns, filter, sort, and scroll position for the session.
+
+## Change columns
+
+Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
+
+| Command | Effect on the active view |
+| --- | --- |
+| `:s` | Open the current field list for editing; **Esc** cancels. |
+| `:s saddr daddr proto spkts dpkts` | Replace the columns with these fields, in this order. |
+| `:s +label:24` | Append a label column 24 characters wide. |
+| `:s +0stime -dpkts` | Insert start time at position zero and remove destination packets. |
+
+The default columns adapt to terminal width until you set a layout. `field:width` sets the display width; plain field names are sized to fit. Use exact names from the native Argus print table. Custom printf formats and index expressions are not supported. A bad command leaves the previous layout intact. Commands reformat the cached aggregate records; they do not reread the input or change the aggregation key.
 
 ## Build and run
 
@@ -48,6 +61,6 @@ OpenTUI uses `ratop`’s 256-color palette and supports normal, dim, underline, 
 
 `worker.py` owns one `argusPython.Reader`. `Reader.aggregate(*keys)` dispatches each eligible flow to every native aggregation before serialization and returns the number of flow records read. Each cache owns its records until `Reader.close()`. The process-global parser is reserved during this interval, so use a context manager when calling the binding directly.
 
-`Reader.snapshot(index, filter=..., sort=..., offset=..., limit=...)` filters and sorts the selected **aggregate records**, then returns an owned page (up to 1,024 rows). Native Argus printers supply the fields in `Reader.snapshot_fields` order. Packet and byte counts cross the worker boundary as strings to preserve exact values. NDJSON carries only requests and result pages between Python and OpenTUI.
+`Reader.snapshot(index, filter=..., sort=..., offset=..., limit=..., fields=...)` filters and sorts the selected **aggregate records**, then returns an owned page (up to 1,024 rows). `Reader.print_fields` lists the available native printers. Pass field names in the desired order, or omit `fields` for `Reader.snapshot_fields`. Packet and byte counts cross the worker boundary as strings to preserve exact values. NDJSON carries only requests and results between Python and OpenTUI.
 
 This version offers directed, cumulative file aggregation. Live sources, idle/status reporting, database input, and interactive aggregation-key changes are not exposed by the UI.

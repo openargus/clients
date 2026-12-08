@@ -15,7 +15,7 @@ def serve(paths):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pythonlib"))
     from argusPython import Reader
 
-    if not hasattr(Reader, "set_color_config"):
+    if not hasattr(Reader, "print_fields"):
         raise RuntimeError("rebuild the Argus libraries and Python extension with make")
 
     with Reader() as reader:
@@ -29,11 +29,19 @@ def serve(paths):
                 config = str(default_config)
         if config:
             reader.set_color_config(os.path.expanduser(config))
-        send({"type": "ready", "records": records})
+        send({"type": "ready", "records": records, "fields": reader.print_fields})
         for line in sys.stdin:
             try:
-                page = reader.snapshot(**json.loads(line))
-                page["rows"] = [dict(zip(reader.snapshot_fields, row)) for row in page["rows"]]
+                request = json.loads(line)
+                if not isinstance(request, dict):
+                    raise TypeError("expected a snapshot request object")
+                fields = request.pop("fields", None)
+                if fields is None:
+                    fields = reader.snapshot_fields
+                elif isinstance(fields, str):
+                    fields = fields.split()
+                page = reader.snapshot(fields=fields, **request)
+                page["rows"] = [dict(zip(fields, row)) for row in page["rows"]]
                 send({"type": "page", **page})
             except (TypeError, ValueError, IndexError, OverflowError) as exc:
                 send({"type": "error", "message": str(exc)})
