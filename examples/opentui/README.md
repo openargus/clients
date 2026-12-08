@@ -1,6 +1,10 @@
 # Argus OpenTUI client
 
-Open one or more uncompressed Argus files in a terminal. The files are read once, in argument order. After EOF, use **Tab** to switch between three views:
+Open one or more uncompressed Argus files in a terminal. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the input files, flow and cache counts, visible range, sort key, and filter.
+
+The split layout fits terminals at least 76 columns wide and 10 rows tall. Smaller terminals show compact status above the table; below six rows, that space goes to the output and prompt. Columns and page size adapt to the output pane.
+
+The files are read once, in argument order. After EOF, use **Tab** to switch between three views:
 
 | View | Native aggregation key | Initial sort |
 | --- | --- | --- |

@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process"
-import { basename, join } from "node:path"
+import { join } from "node:path"
 import { createInterface } from "node:readline"
 import {
-  type CliRenderer, createCliRenderer, InputRenderable, InputRenderableEvents, TextRenderable,
+  type CliRenderer, createCliRenderer, InputRenderableEvents,
   RGBA, StyledText, TextAttributes, type TextChunk,
 } from "@opentui/core"
+import { createScreen } from "./screen"
 
 type Sort = "pkts" | "bytes"
 interface Column { name: string; width?: number }
@@ -156,47 +157,33 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   ]
   let active = 0
   let available = new Set<string>()
-  let editing: "filter" | "command" = "filter"
+  let editing: "filter" | "command" | undefined
   let records: number | undefined
   let revision = 0
   let pending: { revision: number; columns: Column[] } | undefined
   let closed = false
 
-  renderer.root.flexDirection = "column"
-  function text(id: string, color: string, fill = false) {
-    const item = new TextRenderable(renderer, {
-      id, fg: color, wrapMode: "none", ...(fill ? { flexGrow: 1, minHeight: 0 } : { height: 1 }),
-    })
-    renderer.root.add(item)
-    return item
-  }
-  const tabs = text("views", "#80cfff")
-  const status = text("status", "#cccccc")
-  const heading = text("fields", "#acd99a")
-  const table = text("table", "#eeeeee", true)
-  const editor = new InputRenderable(renderer, {
-    id: "editor", visible: false, maxLength: 4096,
-  })
-  renderer.root.add(editor)
-  const help = text("keys", "#a7acb6")
-  const keys = "Tab view   :s columns   / filter   s sort   ↑↓ scroll   PgUp/PgDn page   q quit"
+  const { viewport, table, heading, editor, help, showViews, showStatus } = createScreen(renderer, paths)
+  const idlePrompt = "Command  ›  :s columns   / filter"
+  const keys = "Tab view   q quit   s sort   ↑↓ scroll   PgUp/PgDn page"
+  editor.placeholder = idlePrompt
   help.content = keys
 
   const child = spawn(process.env.PYTHON || "python3", [join(import.meta.dir, "worker.py"), ...paths])
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-  const pageSize = () => Math.max(1, Math.min(1024, renderer.terminalHeight - 4))
+  const pageSize = () => Math.max(1, Math.min(1024, viewport.height))
   let diagnostic = ""
   child.stderr.setEncoding("utf8").on("data", chunk => { diagnostic = (diagnostic + chunk).slice(-4096) })
 
   function request() {
     const view = views[active]
-    tabs.content = "Argus   " + views.map((v, i) => i === active ? `[${v.name}]` : v.name).join("   ")
+    showViews(views, active)
     if (records === undefined) {
-      status.content = `Reading ${paths.map(path => basename(path)).join(", ")}…`
+      showStatus(view, ["Reading input…"])
       return
     }
-    if (pending !== undefined || closed) return
-    pending = { revision, columns: viewColumns(view, renderer.terminalWidth) }
+    if (pending !== undefined || closed || !viewport.width || !viewport.height) return
+    pending = { revision, columns: viewColumns(view, viewport.width) }
     child.stdin.write(JSON.stringify({
       index: view.index, filter: view.filter, sort: view.sort, offset: view.offset, limit: pageSize(),
       fields: pending.columns.map(col => col.name),
@@ -210,8 +197,10 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
 
   function endEdit() {
     editor.blur()
-    editor.visible = false
-    help.visible = true
+    editing = undefined
+    editor.value = ""
+    editor.placeholder = idlePrompt
+    help.content = keys
   }
   editor.on(InputRenderableEvents.ENTER, () => {
     const view = views[active]
@@ -220,7 +209,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       if (!command) return endEdit()
       try {
         if (command !== "s" && command !== "F") throw new Error(`Unknown command: ${command} (use :s for columns)`)
-        const current = viewColumns(view, renderer.terminalWidth)
+        const current = viewColumns(view, viewport.width)
         if (!args.length) {
           editor.value = ":s " + current.map(c => c.width ? `${c.name}:${c.width}` : c.name).join(" ") + " "
           return
@@ -241,7 +230,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   })
 
   renderer.keyInput.on("keypress", key => {
-    if (editor.visible) {
+    if (editing) {
       if (key.name === "escape") {
         key.preventDefault()
         endEdit()
@@ -273,8 +262,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
         if (key.sequence !== "/" && key.sequence !== ":" && key.name !== ":") return
         key.preventDefault()
         editing = key.sequence === "/" ? "filter" : "command"
-        help.visible = false
-        editor.visible = true
+        help.content = `${editing === "filter" ? "Filter" : "Command"}   Enter apply   Esc cancel`
         editor.placeholder = editing === "filter" ? "Argus display filter (empty shows all)" : ":s field ..."
         editor.value = editing === "filter" ? view.filter : ":"
         editor.focus()
@@ -283,7 +271,9 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
     key.preventDefault()
     refresh()
   })
-  renderer.on("resize", refresh)
+  // Request pages after layout, when the output pane has its new dimensions.
+  viewport.onSizeChange = refresh
+  renderer.on("theme_mode", refresh)
 
   return new Promise((resolve, reject) => {
     function fail(error: Error) {
@@ -325,17 +315,18 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
         return
       }
       const view = views[active]
+      const readCount = `${records} ${records === 1 ? "flow" : "flows"} read`
       if (reply.type === "error") {
         view.matched = 0
-        status.content = `${reply.message}: ${view.filter}   (/ to edit)`
+        showStatus(view, ["Filter error", readCount])
         heading.content = ""
-        table.content = ""
+        table.content = `${reply.message}   (/ to edit)`
         return
       }
       view.matched = reply.matched
       const range = reply.rows.length ? `${view.offset + 1}–${view.offset + reply.rows.length}` : "0"
-      status.content = `${records} flows read   ${range}/${reply.matched} shown   ${reply.cached} cached   sort: ${view.sort}   filter: ${view.filter || "all"}`
-      const formatted = formatTable(reply.rows, sent.columns, renderer.terminalWidth,
+      showStatus(view, [`${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`])
+      const formatted = formatTable(reply.rows, sent.columns, viewport.width,
                                     renderer.themeMode === "light", reply.colors)
       heading.content = formatted.heading
       table.content = formatted.body

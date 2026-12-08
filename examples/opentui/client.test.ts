@@ -69,6 +69,8 @@ test("home racolor rules paint the full row and override individual fields", asy
     const source = spans.find(span => span.text.includes("30.0.0.2"))!
     expect(source.fg.toInts()).toEqual(RGBA.fromIndex(33).toInts())
     expect(source.attributes).toBe(TextAttributes.DIM)
+    const status = spans.find(span => span.text.includes("1 cached"))!
+    expect(status.fg.toInts()).not.toEqual(source.fg.toInts())
     for (const value of ["udp", "39381"]) {
       const cell = spans.find(span => span.text.includes(value))!
       expect(cell.fg.toInts()).toEqual(RGBA.fromIndex(37).toInts())
@@ -87,7 +89,7 @@ test(":s edits columns and widths per view, preserving field colors and the last
   const session = runClient(ui.renderer, [file])
   ui.renderer.start()
   const frameContains = (text: string) => ui.waitForFrame(frame => frame.includes(text), { maxPasses: 200 })
-  const headingIs = (title: string) => ui.waitForFrame(frame => frame.split("\n")[2]?.trimEnd() === title)
+  const headingIs = (title: string) => ui.waitForFrame(frame => frame.split("\n").some(line => line.split("│")[0].trim() === title))
   const command = async (text: string) => {
     ui.mockInput.pressKey(":")
     await ui.mockInput.typeText(text)
@@ -97,12 +99,12 @@ test(":s edits columns and widths per view, preserving field colors and the last
     await frameContains("30.0.0.2")
     await command("s proto spkts dbytes")
     await headingIs("Proto spkts dbytes")
-    const cells = ui.captureSpans().lines[3].spans
+    const cells = ui.captureSpans().lines.find(line => line.spans.some(span => span.text.includes("udp")))!.spans
     expect(cells.find(span => span.text.includes("1"))?.fg.toInts()).toEqual(RGBA.fromIndex(64).toInts())
 
     await command("s +0saddr:4 -dbytes +label")
     await headingIs("Sou… Proto spkts label")
-    expect(ui.captureCharFrame().split("\n")[3]).toContain("30.… udp")
+    expect(ui.captureCharFrame()).toContain("30.… udp")
     await command("s -proto +notafield")
     await frameContains("Unknown Argus field: notafield")
     await headingIs("Sou… Proto spkts label")
@@ -121,6 +123,51 @@ test(":s edits columns and widths per view, preserving field colors and the last
     await frameContains("SPort")
     ui.mockInput.pressTab()
     await headingIs("Sou… Proto spkts label")
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+  }
+})
+
+test("the split screen pages by the output pane and keeps the prompt when resized", async () => {
+  const sample = resolve(import.meta.dir, "../../pythonlib/test/argus.2024.01.09.out")
+  const ui = await createTestRenderer({ width: 100, height: 18 })
+  const session = runClient(ui.renderer, [sample])
+  ui.renderer.start()
+  const viewport = ui.renderer.root.findDescendantById("viewport")!
+  const page = (start: number) => ui.waitForFrame(frame =>
+    frame.includes(`${start}–${start + viewport.height - 1}/10968 shown`), { maxPasses: 100 })
+  try {
+    const wide = await page(1)
+    const rows = wide.split("\n")
+    const divider = rows.find(line => line.includes("│ Status"))!.indexOf("│")
+    const left = rows.map(line => line.slice(0, divider)).join("\n")
+    const right = rows.map(line => line.slice(divider + 1)).join("\n")
+    expect(left).toContain("192.168.1.108")
+    expect(left).not.toContain("10968 cached")
+    expect(right).toContain("10968 cached")
+    expect(right).toContain("argus.2024.01.09.out")
+    expect(left.indexOf(":s columns")).toBeGreaterThan(left.indexOf("192.168.1.108"))
+    expect(right).not.toContain(":s columns")
+
+    const next = 1 + viewport.height
+    ui.mockInput.pressKey("\x1b[6~") // PgDn
+    await page(next)
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText("s rank proto pkts")
+    ui.resize(56, 12)
+    const narrow = await ui.waitForFrame(frame => !frame.includes("│ Status") &&
+      frame.includes(`${next}–${next + viewport.height - 1}/10968 shown`) && frame.includes(":s rank proto pkts"))
+    expect(narrow).not.toContain("SPort") // Default columns now use the narrower table width.
+    ui.mockInput.pressEnter()
+    await ui.waitForFrame(frame => /rank\s+Proto\s+Packets/.test(frame))
+
+    ui.resize(120, 20)
+    const restored = await ui.waitForFrame(frame => frame.includes("│ Status") &&
+      frame.includes(`${next}–${next + viewport.height - 1}/10968 shown`))
+    expect(restored).toMatch(/rank\s+Proto\s+Packets/)
+    expect(restored).toContain(":s columns")
     ui.mockInput.pressKey("q")
     await session
   } finally {
