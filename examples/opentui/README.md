@@ -19,7 +19,7 @@ PYTHON=python3 ./configure --with-pythonlib=yes
 make
 ```
 
-In an already configured and built tree, `make -C pythonlib` rebuilds the extension. Set `PYTHON` when starting the client if the interpreter used to build it is not `python3` on your path.
+In an already configured tree, `make` rebuilds the native libraries and Python extension. Set `PYTHON` when starting the client if the interpreter used to build it is not `python3` on your path.
 
 Install Bun 1.3.14 or newer (`brew install oven-sh/bun/bun` on macOS), then:
 
@@ -30,6 +30,19 @@ bun run start ../../pythonlib/test/argus.2024.01.09.out
 ```
 
 The example is opt-in; the Argus build does not invoke Bun. To test both layers from the repository root, run `make -C pythonlib test` and `(cd examples/opentui && bun test)`.
+
+## Color rules
+
+OpenTUI automatically reads `~/.racolor.conf` if present. To try another file, set `RA_COLOR_CONFIG=/path/to/racolor.conf` in the environment; set it to an empty string to disable rule coloring. Unlike `ratop`, the worker does not load `.rarc`.
+
+```text
+filter="udp"             color="all:WHITE" cont
+filter="udp and port 53" color="proto,dport:CYAN+DIM"
+```
+
+The same native flow labeler as `ratop` compiles the filters and evaluates them against the **aggregate record on the page**. A nonmatch advances; a match stops unless it has `cont`. Later paints replace earlier ones on the same field, including the attribute. `all` paints the row; comma-separated names paint only those visible fields. For example, total packets are `pkts`, distinct from `spkts` and `dpkts`.
+
+OpenTUI uses `ratop`’s 256-color palette and supports normal, dim, underline, reverse, blink, and invisible text. Standout maps to reverse; the curses-specific protect, alternate-character-set, and character-mask attributes have no styling equivalent. See the [example rules](../../support/Config/racolor.conf).
 
 ## Data path
 

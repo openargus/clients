@@ -31,6 +31,7 @@ PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter,
                                 int offset, int limit, char *sort);
 

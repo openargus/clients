@@ -57,6 +57,7 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_run_batches) argus_reader_run_batches;
 %rename(_argus_reader_remote_filter_fallback) argus_reader_remote_filter_fallback;
 %rename(_argus_reader_aggregate) argus_reader_aggregate;
+%rename(_argus_reader_set_color_config) argus_reader_set_color_config;
 %rename(_argus_reader_snapshot) argus_reader_snapshot;
 
 PyObject *argus_reader_open(char *filter, PyObject *fields, unsigned long batch_size, unsigned long max_bytes);
@@ -70,6 +71,7 @@ PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort);
 
 %pythoncode %{
@@ -222,7 +224,12 @@ class Reader:
 
     snapshot_fields = ("sid", "saddr", "sport", "daddr", "dport", "proto", "pkts", "bytes")
 
+    def set_color_config(self, path):
+        """Load racolor rules for snapshots after aggregate(); None clears the rules."""
+        _argus_reader_set_color_config(self._require_open(), path or "")
+        return self
+
     def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts"):
-        """Return cached/matched counts and rows in snapshot_fields order; sort by pkts or bytes."""
+        """Return counts, rows in snapshot_fields order and, if configured, per-row color directives."""
         return _argus_reader_snapshot(self._require_open(), index, filter, offset, limit, sort)
 %}

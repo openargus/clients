@@ -35,6 +35,7 @@
 #include <argus_threads.h>
 #include <argus_radsrs.h>
 #include <argus_sort.h>
+#include <argus_label.h>
 
 #include "argusPython_reader.h"
 
@@ -1401,6 +1402,35 @@ ArgusPythonFormatRow(struct ArgusParserStruct *parser, struct ArgusRecordStruct 
    return row;
 }
 
+int
+argus_reader_set_color_config(PyObject *capsule, char *path)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   struct ArgusLabelerStruct *labeler = NULL;
+
+   if (reader == NULL)
+      return -1;
+   if (reader->mode != ARGUS_PYTHON_READER_CACHED) {
+      PyErr_SetString(PyExc_RuntimeError, "aggregate() must complete before set_color_config()");
+      return -1;
+   }
+   if (path && *path) {
+      labeler = ArgusNewLabeler(reader->parser, 0);
+      if (labeler == NULL) {
+         PyErr_NoMemory();
+         return -1;
+      }
+      if (RaReadFlowLabels(reader->parser, labeler, path) != 0) {
+         ArgusDeleteLabeler(reader->parser, labeler);
+         PyErr_Format(PyExc_ValueError, "could not load Argus color rules from %s", path);
+         return -1;
+      }
+   }
+   ArgusDeleteLabeler(reader->parser, reader->parser->ArgusColorLabeler);
+   reader->parser->ArgusColorLabeler = labeler;
+   return 0;
+}
+
 PyObject *
 argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, int limit, char *sort)
 {
@@ -1436,14 +1466,38 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
    PyObject *rows = PyList_New(count);
    if (rows == NULL)
       return NULL;
+   PyObject *page = Py_BuildValue("{s:I,s:I,s:N}", "cached", agg->queue->count,
+                                  "matched", reader->view_count, "rows", rows);
+   if (page == NULL)
+      return NULL;
+   PyObject *colors = NULL;
+   if (reader->parser->ArgusColorLabeler != NULL) {
+      colors = PyList_New(count);
+      if (colors == NULL || PyDict_SetItemString(page, "colors", colors) < 0) {
+         Py_XDECREF(colors);
+         Py_DECREF(page);
+         return NULL;
+      }
+      Py_DECREF(colors); /* page owns colors and rows. */
+   }
    for (unsigned int i = 0; i < count; i++) {
-      PyObject *row = ArgusPythonFormatRow(reader->parser, reader->view_rows[offset + i]);
+      struct ArgusRecordStruct *record = reader->view_rows[offset + i];
+      PyObject *row = ArgusPythonFormatRow(reader->parser, record);
       if (row == NULL) {
-         Py_DECREF(rows);
+         Py_DECREF(page);
          return NULL;
       }
       PyList_SET_ITEM(rows, i, row);
+      if (colors) {
+         const char *paint = RaFlowColor(reader->parser, record);
+         /* RaFlowColor returns scratch storage reused on the next record. */
+         PyObject *value = PyUnicode_FromString(paint ? paint : "");
+         if (value == NULL) {
+            Py_DECREF(page);
+            return NULL;
+         }
+         PyList_SET_ITEM(colors, i, value);
+      }
    }
-   return Py_BuildValue("{s:I,s:I,s:N}", "cached", agg->queue->count,
-                        "matched", reader->view_count, "rows", rows);
+   return page;
 }

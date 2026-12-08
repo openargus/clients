@@ -3,6 +3,7 @@
 
 import gzip
 import os
+from pathlib import Path
 import socket
 import subprocess
 import tempfile
@@ -145,6 +146,32 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(reader.snapshot()["matched"], 1)
         with argusPython.Reader().add_file(FIXTURE) as reader:
             self.assertEqual(reader.run(lambda _: None), 2)
+
+    def test_color_rules_match_aggregate_records_in_file_order(self):
+        with tempfile.TemporaryDirectory() as directory, argusPython.Reader() as reader:
+            reader.add_file(FIXTURE).add_file(FIXTURE)
+            reader.aggregate("sid saddr daddr proto sport dport", "sid saddr daddr")
+            original = reader.snapshot()
+            rules = Path(directory) / "racolor.conf"
+            included = Path(directory) / "colors.inc"
+            included.write_text('filter="tcp" color="all:RED"\n'
+                                'filter="src pkts gt 1" color="all:GREEN" cont\n')
+            rules.write_text(f'#include {included}\nfilter="udp" color="proto:VIOLET"\n'
+                             'filter="udp" color="all:RED"\n')
+            reader.set_color_config(str(rules))
+            painted = reader.snapshot()
+            self.assertEqual(painted.pop("colors"), ["all:GREEN;proto:VIOLET"])
+            self.assertEqual(painted, original)
+            self.assertEqual(reader.snapshot(1)["colors"], ["all:GREEN;proto:VIOLET"])
+            self.assertEqual(reader.snapshot(offset=1)["colors"], [])
+
+            # A failed replacement must leave the old rules usable on the next page.
+            rules.write_text('color="all:RED" cont\nfilter="tcp and (" color="proto:BLUE"\n')
+            with self.assertRaises(ValueError):
+                reader.set_color_config(str(rules))
+            self.assertEqual(reader.snapshot()["colors"], ["all:GREEN;proto:VIOLET"])
+            reader.set_color_config(None)
+            self.assertEqual(reader.snapshot(), original)
 
     def test_loopback_server_streaming(self):
         ready = threading.Event()

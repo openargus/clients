@@ -1204,146 +1204,124 @@ char *ArgusFlowLabelFields[ARGUS_RCITEMS] = {
 
 
 
-int
-RaReadFlowLabels (struct ArgusParserStruct *parser, struct ArgusLabelerStruct *labeler, char *file)
+static void
+RaDeleteFlowLabel(struct RaFlowLabelStruct *rule)
 {
-   char *strbuf;
-   char *filter = NULL, *label = NULL, *color = NULL;
-   char *ptr, *end;
+   free(rule->filterstr);
+   free(rule->filter.bf_insns);
+   free(rule->colorstr);
+   free(rule->labelstr);
+   ArgusFree(rule);
+}
 
-   int retn = 1;
-   int linenum = 0;
-   FILE *fd =  NULL;
+static const char *
+RaParseFlowLabel(struct ArgusParserStruct *parser, struct ArgusQueueStruct *queue, char *ptr)
+{
+   struct RaFlowLabelStruct *rule;
+   char *values[ARGUS_RCITEMS] = {0};
+   const char *space = " \t\r\n";
+   int cont = 0;
 
-   if (labeler != NULL) {
-      if ((strbuf = ArgusCalloc(1, MAXSTRLEN)) == NULL)
-         ArgusLog (LOG_ERR, "RaInsertRIRTree: ArgusCalloc error %s\n", strerror(errno));
-
-      if (labeler->ArgusFlowQueue == NULL)
-         if ((labeler->ArgusFlowQueue = ArgusNewQueue()) == NULL)
-            ArgusLog (LOG_ERR, "RaReadAddressConfig: ArgusNewList error %s\n", strerror(errno));
-
-      if ((fd = fopen (file, "r")) != NULL) {
-         while ((ptr = fgets (strbuf, MAXSTRLEN, fd)) != NULL) {
-            linenum++;
-            if (*ptr) while (isspace((int)*ptr)) ptr++;
-
-            if (*ptr && (*ptr != '\n') && (*ptr != '!')) {
-               switch (*ptr) {
-                  case '#': {
-                     if (!strncmp((char *)&ptr[1], "include ", 8)) {
-                        char *sptr;
-                        if ((sptr = strtok(&ptr[9], " \t\n")) != NULL)
-                           RaReadFlowLabels (parser, labeler, sptr);
-                     }
-                     break;
-                  }
-
-                  default: {
-                     int i, done = 0, cont = 0, defined = 0;
-
-                     while (!done) {
-                        for (i = 0; i < ARGUS_RCITEMS; i++) {
-                           if (!(strncmp(ptr, ArgusFlowLabelFields[i], strlen(ArgusFlowLabelFields[i])))) {
-                              char *value = NULL;
-
-                              ptr = ptr + strlen(ArgusFlowLabelFields[i]); 
-                              while (*ptr && isspace((int)*ptr)) ptr++;
-
-                              if (!(*ptr == '=') && (i != ARGUS_RC_CONT))
-                                 ArgusLog (LOG_ERR, "ArgusParseFlowLabeler: syntax error line %d %s", linenum, strbuf);
-
-                              ptr++;
-                              if (*ptr) while (*ptr && isspace((int)*ptr)) ptr++;
-
-                              switch (i) {
-                                 case ARGUS_RC_FILTER: 
-                                 case ARGUS_RC_LABEL:
-                                 case ARGUS_RC_COLOR: {
-                                    if ((*ptr == '\"') || (*ptr =='\'')) {
-                                       char delim = *ptr;
-                                       ptr++;
-                                       end = ptr;
-                                       while (*end != delim) end++;
-                                       *end++ = '\0';
-                                       value = strdup(ptr);
-                                       ptr = end;
-                                    }
-                                    break;
-                                 }
-                              }
-
-                              switch (i) {
-                                 case ARGUS_RC_FILTER: filter = value; break;
-                                 case ARGUS_RC_LABEL:  label  = value; break;
-                                 case ARGUS_RC_COLOR:  color  = value; break;
-                                 case ARGUS_RC_CONT: {
-                                   cont++;
-                                   done++;
-                                   break;
-                                 }
-                              }
-
-                              if (*ptr) while (*ptr && isspace((int)*ptr)) ptr++;
-                              defined++;
-                           }
-                        }
-
-                        if (!(done || defined))
-                           ArgusLog (LOG_ERR, "ArgusParseAggregator: syntax error line %d: %s", linenum, strbuf);
-
-                        if (ptr && ((*ptr == '\n') || (*ptr == '\0')))
-                           done++;
-                     }
-
-                     if (defined) {
-                        struct RaFlowLabelStruct *raflow = NULL;
-                        if ((raflow = (void *)ArgusCalloc(1, sizeof(*raflow))) != NULL) {
-                           if (filter != NULL) {
-                              raflow->filterstr = filter; filter = NULL;
-                              if (ArgusFilterCompile (&raflow->filter, raflow->filterstr, ArgusParser->Oflag) < 0)
-                                 ArgusLog (LOG_ERR, "RaReadFlowLabels ArgusFilterCompile returned error");
-                           }
-
-                           if (label != NULL) {
-                              raflow->labelstr = label;
-                              label = NULL;
-                           }
-
-                           if (color != NULL) {
-                              raflow->colorstr = color;
-                              color = NULL;
-                           }
-
-                           if (cont != 0)
-                              raflow->cont = 1;
-                        }
-                        ArgusAddToQueue(labeler->ArgusFlowQueue, &raflow->qhdr, ARGUS_LOCK);
-                     }
-                     retn = 0;
-                     break;
-                  }
-               }
-            }
-            bzero(strbuf, MAXSTRLEN);
-         }
-         fclose(fd);
-
-      } else
-         ArgusLog (LOG_ERR, "%s: %s", file, strerror(errno));
-
-      if (filter != NULL) free(filter);
-      if (label != NULL) free(label);
-      if (color != NULL) free(color);
-
-      ArgusFree(strbuf);
+   while (*ptr && *ptr != '#' && *ptr != '!') {
+      int i;
+      char *end;
+      for (i = 0; i < ARGUS_RCITEMS; i++) {
+         if (!strncmp(ptr, ArgusFlowLabelFields[i], strlen(ArgusFlowLabelFields[i])))
+            break;
+      }
+      if (i == ARGUS_RCITEMS)
+         return "unknown flow rule keyword";
+      ptr += strlen(ArgusFlowLabelFields[i]);
+      if (i == ARGUS_RC_CONT) {
+         cont = 1;
+         break;
+      }
+      ptr += strspn(ptr, space);
+      if (*ptr++ != '=')
+         return "expected '=' in flow rule";
+      ptr += strspn(ptr, space);
+      if (*ptr != '\"' && *ptr != '\'')
+         return "expected quoted flow rule value";
+      end = strchr(ptr + 1, *ptr);
+      if (end == NULL)
+         return "unterminated flow rule value";
+      values[i] = ptr + 1;
+      *end = '\0';
+      ptr = end + 1;
+      ptr += strspn(ptr, space);
    }
- 
-#ifdef ARGUSDEBUG
-   ArgusDebug (7, "RaReadFlowLabels (0x%x, 0x%x, %s) returning %d\n", parser, labeler, file, retn);
-#endif
- 
-   return (retn);
+
+   rule = ArgusCalloc(1, sizeof(*rule));
+   if (rule == NULL)
+      return "out of memory";
+   rule->cont = cont;
+   if ((values[ARGUS_RC_FILTER] && !(rule->filterstr = strdup(values[ARGUS_RC_FILTER]))) ||
+       (values[ARGUS_RC_COLOR] && !(rule->colorstr = strdup(values[ARGUS_RC_COLOR]))) ||
+       (values[ARGUS_RC_LABEL] && !(rule->labelstr = strdup(values[ARGUS_RC_LABEL])))) {
+      RaDeleteFlowLabel(rule);
+      return "out of memory";
+   }
+   if (rule->filterstr && ArgusFilterCompile(&rule->filter, rule->filterstr, parser->Oflag) < 0) {
+      RaDeleteFlowLabel(rule);
+      return "invalid Argus flow filter";
+   }
+   ArgusAddToQueue(queue, &rule->qhdr, ARGUS_LOCK);
+   return NULL;
+}
+
+static int
+RaReadFlowLabelFile(struct ArgusParserStruct *parser, struct ArgusQueueStruct *queue,
+                    const char *file, unsigned depth)
+{
+   char buf[MAXSTRLEN];
+   const char *error = NULL;
+   FILE *fd;
+   unsigned line = 0;
+
+   if (depth >= 64) {
+      ArgusLog(LOG_WARNING, "%s: too many nested flow rule includes", file);
+      return 1;
+   }
+   if ((fd = fopen(file, "r")) == NULL) {
+      ArgusLog(LOG_WARNING, "%s: %s", file, strerror(errno));
+      return 1;
+   }
+   while (fgets(buf, sizeof(buf), fd) != NULL) {
+      char *ptr = buf + strspn(buf, " \t\r\n");
+      line++;
+      if (!strchr(buf, '\n') && !feof(fd)) {
+         error = "flow rule line too long";
+         break;
+      }
+      if (!strncmp(ptr, "#include ", 9)) {
+         ptr += 9;
+         ptr += strspn(ptr, " \t");
+         ptr[strcspn(ptr, " \t\r\n")] = '\0';
+         if (*ptr && RaReadFlowLabelFile(parser, queue, ptr, depth + 1)) {
+            error = "could not load included flow rules";
+            break;
+         }
+      } else if (*ptr && *ptr != '#' && *ptr != '!') {
+         if ((error = RaParseFlowLabel(parser, queue, ptr)) != NULL)
+            break;
+      }
+   }
+   if (ferror(fd))
+      error = strerror(errno);
+   if (error)
+      ArgusLog(LOG_WARNING, "%s:%u: %s", file, line, error);
+   fclose(fd);
+   return error != NULL;
+}
+
+int
+RaReadFlowLabels(struct ArgusParserStruct *parser, struct ArgusLabelerStruct *labeler, char *file)
+{
+   if (labeler == NULL)
+      return 1;
+   if (labeler->ArgusFlowQueue == NULL && (labeler->ArgusFlowQueue = ArgusNewQueue()) == NULL)
+      return 1;
+   return RaReadFlowLabelFile(parser, labeler->ArgusFlowQueue, file, 0);
 }
 
 
@@ -3722,6 +3700,13 @@ ArgusDeleteLabeler (struct ArgusParserStruct *parser, struct ArgusLabelerStruct 
       if (labeler->htable !=  NULL)
          ArgusDeleteHashTable (labeler->htable);
 
+      if (labeler->ArgusFlowQueue != NULL) {
+         struct RaFlowLabelStruct *rule;
+         while ((rule = (void *)ArgusPopQueue(labeler->ArgusFlowQueue, ARGUS_LOCK)) != NULL)
+            RaDeleteFlowLabel(rule);
+         ArgusDeleteQueue(labeler->ArgusFlowQueue);
+      }
+
       if ((ArgusAddrTree = labeler->ArgusAddrTree) != NULL) {
          if (labeler->ArgusAddrTree[AF_INET] != NULL)
             RaDeleteAddressTree (labeler, labeler->ArgusAddrTree[AF_INET]);
@@ -5789,12 +5774,11 @@ RaFlowColor (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
                }
 
                if (pass != 0) {
-                  int slen = strlen(RaFlowColorBuffer);
-                  if (slen) {
-                     snprintf (&RaFlowColorBuffer[slen], 1024 - slen, ";");
-                     slen++;
+                  if (raflow->colorstr) {
+                     size_t slen = strlen(RaFlowColorBuffer);
+                     snprintf(RaFlowColorBuffer + slen, sizeof(RaFlowColorBuffer) - slen,
+                              "%s%s", slen ? ";" : "", raflow->colorstr);
                   }
-                  snprintf (&RaFlowColorBuffer[slen], 1024 - slen, "%s", raflow->colorstr);
                   if (raflow->cont == 0)
                      done = 1;
                }

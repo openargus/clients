@@ -3,6 +3,7 @@ import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
 import {
   type CliRenderer, createCliRenderer, InputRenderable, InputRenderableEvents, TextRenderable,
+  RGBA, StyledText, TextAttributes, type TextChunk,
 } from "@opentui/core"
 
 type Sort = "pkts" | "bytes"
@@ -10,7 +11,7 @@ type Field = "saddr" | "sport" | "daddr" | "dport" | "proto" | "pkts" | "bytes" 
 type Row = Record<Field, string>
 type Reply =
   | { type: "ready"; records: number }
-  | { type: "page"; cached: number; matched: number; rows: Row[] }
+  | { type: "page"; cached: number; matched: number; rows: Row[]; colors?: string[] }
   | { type: "error"; message: string }
 
 interface View {
@@ -27,7 +28,35 @@ const titles: Record<Field, string> = {
   proto: "Proto", pkts: "Packets", bytes: "Bytes", sid: "Sensor",
 }
 
-function formatTable(rows: Row[], hosts: boolean, width: number) {
+// ratop's 256-color pairs. ArgusColorFlowFields dispatches on the first letter.
+const colorIndex: Record<string, number> = { R: 160, G: 64, Y: 136, B: 33, M: 125, C: 37, O: 166, V: 61 }
+const attributes: Record<string, number> = {
+  S: TextAttributes.INVERSE, U: TextAttributes.UNDERLINE, R: TextAttributes.INVERSE,
+  B: TextAttributes.BLINK, D: TextAttributes.DIM, I: TextAttributes.HIDDEN,
+}
+type Paint = Pick<TextChunk, "fg" | "attributes">
+
+function fieldPaints(directives: string, light: boolean) {
+  const paints = new Map<string, Paint>()
+  for (const directive of directives.split(";")) {
+    const [targets, style] = directive.split(":")
+    if (!style) continue
+    const [color, attr = ""] = style.trim().split("+")
+    const base = light ? 241 : 244
+    const white = light ? 235 : 15
+    const index = color[0] === "W" ? white : colorIndex[color[0]] ?? base
+    const paint = { fg: RGBA.fromIndex(index), attributes: attributes[attr[0]] ?? TextAttributes.NONE }
+    if (targets.trim() === "all") {
+      paints.clear() // Later whole-row paints replace earlier column paints.
+      paints.set("all", paint)
+    } else {
+      for (const field of targets.split(",")) paints.set(field.trim(), paint)
+    }
+  }
+  return paints
+}
+
+function formatTable(rows: Row[], hosts: boolean, width: number, light: boolean, colors?: string[]) {
   const fields: Field[] = ["saddr", "daddr"]
   if (!hosts && width >= 68) fields.splice(1, 0, "sport")
   if (!hosts && width >= 68) fields.push("dport", "proto")
@@ -41,12 +70,28 @@ function formatTable(rows: Row[], hosts: boolean, width: number) {
     if (widths[widest] <= 4) break
     widths[widest]--
   }
-  const line = (row: Row) => fields.map((field, i) => {
+  const cells = (row: Row) => fields.map((field, i) => {
     const w = widths[i]
     const value = row[field].length > w ? row[field].slice(0, w - 1) + "…" : row[field]
     return field === "pkts" || field === "bytes" ? value.padStart(w) : value.padEnd(w)
-  }).join(" ")
-  return { heading: line(titles), body: rows.map(line).join("\n") || "No matching rows" }
+  })
+  const heading = cells(titles).join(" ")
+  if (!colors?.some(Boolean)) {
+    return { heading, body: rows.map(row => cells(row).join(" ")).join("\n") || "No matching rows" }
+  }
+  const chunks: TextChunk[] = []
+  const append = (text: string, paint?: Paint) => chunks.push({ __isChunk: true, text, ...paint })
+  rows.forEach((row, i) => {
+    const paints = fieldPaints(colors[i], light)
+    const wholeRow = paints.get("all")
+    if (i) append("\n")
+    cells(row).forEach((cell, j) => {
+      if (j) append(" ", wholeRow)
+      append(cell, paints.get(fields[j]) ?? wholeRow)
+    })
+    if (wholeRow && width > heading.length) append(" ".repeat(width - heading.length), wholeRow)
+  })
+  return { heading, body: new StyledText(chunks) }
 }
 
 export function runClient(renderer: CliRenderer, paths: string[]): Promise<void> {
@@ -209,7 +254,8 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       view.matched = reply.matched
       const range = reply.rows.length ? `${view.offset + 1}–${view.offset + reply.rows.length}` : "0"
       status.content = `${records} flows read   ${range}/${reply.matched} shown   ${reply.cached} cached   sort: ${view.sort}   filter: ${view.filter || "all"}`
-      const formatted = formatTable(reply.rows, view.index === 1, renderer.terminalWidth)
+      const formatted = formatTable(reply.rows, view.index === 1, renderer.terminalWidth,
+                                    renderer.themeMode === "light", reply.colors)
       heading.content = formatted.heading
       table.content = formatted.body
     })

@@ -1,6 +1,7 @@
 """Own one native Reader for the lifetime of an OpenTUI file session."""
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -14,13 +15,20 @@ def serve(paths):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pythonlib"))
     from argusPython import Reader
 
-    if not hasattr(Reader, "aggregate"):
-        raise RuntimeError("rebuild the Python extension with make -C pythonlib")
+    if not hasattr(Reader, "set_color_config"):
+        raise RuntimeError("rebuild the Argus libraries and Python extension with make")
 
     with Reader() as reader:
         for path in paths:
             reader.add_file(path)
         records = reader.aggregate("sid saddr daddr proto sport dport", "sid saddr daddr")
+        config = os.environ.get("RA_COLOR_CONFIG")
+        if config is None:
+            default_config = Path.home() / ".racolor.conf"
+            if default_config.is_file():
+                config = str(default_config)
+        if config:
+            reader.set_color_config(os.path.expanduser(config))
         send({"type": "ready", "records": records})
         for line in sys.stdin:
             try:
