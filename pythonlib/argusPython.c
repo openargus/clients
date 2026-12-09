@@ -51,7 +51,7 @@
 
 void RaArgusInputComplete (struct ArgusInput *input) { return; }
 void RaParseComplete (int sig) { }
-void ArgusClientTimeout () { }
+void ArgusClientTimeout () { ArgusPythonReaderTimeout(); }
 void parse_arg (int argc, char**argv) {}
 void usage () { }
 int RaSendArgusRecord(struct ArgusRecordStruct *argus) {return 0;}

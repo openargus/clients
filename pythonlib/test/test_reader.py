@@ -2,6 +2,8 @@
 """Regression tests for argusPython.Reader streaming and columnar batch APIs."""
 
 import gzip
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import socket
@@ -22,6 +24,30 @@ FIXTURE = os.path.join(
     "valid_v5_record.argus",
 )
 RADSRS_BIN = os.path.join(REPO_ROOT, "bin", "radsrs")
+
+
+@contextmanager
+def live_source(send_records):
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(8)
+
+        def serve():
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(8)
+                send_records(conn)
+                conn.shutdown(socket.SHUT_WR)
+                try:
+                    while conn.recv(4096):
+                        pass
+                except ConnectionResetError:
+                    pass
+
+        done = pool.submit(serve)
+        yield f"argus-tcp://127.0.0.1:{listener.getsockname()[1]}"
+        done.result(timeout=10)
 
 
 class ReaderTest(unittest.TestCase):
@@ -228,6 +254,70 @@ class ReaderTest(unittest.TestCase):
         thread.join(timeout=5)
         self.assertEqual(delivered, 2)
         self.assertEqual(b"".join(r.raw for r in records), self.fixture_bytes)
+
+    def test_live_models_report_before_eof_and_match_files(self):
+        sample = Path(__file__).with_name("argus.2024.01.09.out")
+        data = sample.read_bytes()
+        keys = ("sid saddr daddr proto sport dport", "sid saddr daddr")
+
+        def rows(reader, index):
+            count = reader.snapshot(index, limit=1)["cached"]
+            return [row for offset in range(0, count, 1024)
+                    for row in reader.snapshot(index, offset=offset, limit=1024)["rows"]]
+
+        with argusPython.Reader().add_file(str(sample)) as reader:
+            total = reader.aggregate(*keys)
+            expected = [rows(reader, i) for i in range(2)]
+        first_report = threading.Event()
+
+        def bursts(conn):
+            conn.sendall(data[:len(data) // 2])
+            if not first_report.wait(6):
+                raise AssertionError("no native report before EOF")
+            conn.sendall(data[len(data) // 2:])
+
+        with live_source(bursts) as server, argusPython.Reader() as reader:
+            reader.add_server(server).start_live(*keys, idle_seconds=0)
+
+            def report():
+                if not reader.live_status()["records"]:
+                    return
+                self.assertTrue(reader.snapshot(0, limit=1)["rows"])
+                self.assertTrue(reader.snapshot(1, limit=1)["rows"])
+                with self.assertRaises(RuntimeError):
+                    reader.close()
+                first_report.set()
+
+            reader.follow(report, interval_ms=50)
+            self.assertTrue(first_report.is_set())
+            self.assertEqual(reader.live_status()["records"], total)
+            self.assertEqual(reader.live_status()["evicted"], 0)
+            for i in range(2):
+                self.assertCountEqual(rows(reader, i), expected[i])
+
+    def test_live_capacity_and_quiet_expiry(self):
+        data = Path(__file__).with_name("argus.2024.01.09.out").read_bytes()
+        expired = threading.Event()
+
+        def burst(conn):
+            conn.sendall(data)
+            if not expired.wait(7):
+                raise AssertionError("quiet connection did not expire records")
+
+        with live_source(burst) as server, argusPython.Reader() as reader:
+            reader.add_server(server).start_live("saddr daddr", "daddr", idle_seconds=1, capacity=8)
+
+            def report():
+                stats = reader.live_status()
+                for i in range(2):
+                    self.assertLessEqual(reader.snapshot(i)["cached"], 8)
+                if stats["expired"] and not reader.snapshot()["cached"]:
+                    self.assertGreater(stats["evicted"], 0)
+                    expired.set()
+
+            reader.follow(report, interval_ms=50)
+            self.assertTrue(expired.is_set())
+            self.assertEqual(reader.snapshot(1)["rows"], [])
 
     def test_validation_and_compressed_rejection(self):
         with self.assertRaises(ValueError):

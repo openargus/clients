@@ -72,6 +72,16 @@ always applies the same filter locally, and retries without remote filtering
 if the server rejects negotiation. Check `remote_filter_fallback` after
 `run()` when that distinction matters.
 
+For live aggregation, register one server, then call
+`start_live(*keys, idle_seconds=60, capacity=65536)`. It creates the same
+directed native models as file `aggregate()`. `follow(report, interval_ms=500)`
+connects using the existing native reader. The argument-free `report` callback
+may call `snapshot()` and `live_status()` on that thread while the caches are
+stable; return `False` to stop. On disconnect the caches remain queryable, and
+another `follow()` reconnects. Idle age is arrival time; zero disables idle
+expiry, but capacity must be positive. `close()` releases the models. See
+`examples/opentui/worker-protocol.md` for the worker contract and measurements.
+
 ## Limits
 
 The underlying Argus parser is process-global, so only one `Reader.run()` can

@@ -2,6 +2,8 @@
 
 Baseline: `opentui` at `ab932aa`. Status describes what an operator can do **in the OpenTUI client**. A feature available only in C or Python does not count as UI support. References: [`ratop(1)`](../../man/man1/ratop.1), the [command handlers and built-in help](../ratop/racurses.c), and the [native client](../ratop/raclient.c).
 
+**Changes since this baseline:** `-S` now connects one server to both models, with periodic reports, arrival-idle expiry, a per-model capacity, automatic reconnect, and display pause. `-- EXPR` selects input records for files or a server. Native model IDs, provenance, and report boundaries are documented in the [worker interface](worker-protocol.md). Interactive connect/drop, changing the input filter on a running live session, and arbitrary reporting policies remain open.
+
 | Workflow | Status | Operator-visible behavior or gap |
 | --- | --- | --- |
 | Read one or more completed, uncompressed captures | Supported | Supply positional paths in order. One reader feeds both native aggregations; the first page appears after the last file reaches EOF. |

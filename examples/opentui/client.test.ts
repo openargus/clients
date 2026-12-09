@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
-import { runClient } from "./client"
+import { parseSource, runClient } from "./client"
 
 const file = resolve(import.meta.dir, "../../security-review/regression-tests/fixtures/valid_v5_record.argus")
 const originalHome = process.env.HOME
@@ -52,6 +53,57 @@ test("display filters and sort belong to each view, including views of the same 
     await ui.dispose()
   }
 })
+
+test("live reports preserve the prompt and display pause across one server stream", async () => {
+  const bytes = readFileSync(file)
+  const flow = bytes.subarray(bytes.readUInt16BE(2) * 4)
+  let peer: Socket | undefined
+  let connections = 0
+  const server = createServer(socket => {
+    connections++
+    peer = socket
+    socket.on("error", () => {})
+    socket.resume()
+    socket.write(bytes)
+  })
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("no loopback server")
+  const { paths, source } = parseSource(["-S", `127.0.0.1:${address.port}`])
+  const ui = await createTestRenderer({ width: 110, height: 20 })
+  const session = runClient(ui.renderer, paths, source)
+  ui.renderer.start()
+  const until = (text: string) => ui.waitForFrame(f => f.includes(text), { maxPasses: 1500 })
+  try {
+    await until("1 flow read")
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText("s proto spkts")
+    peer!.write(flow)
+    expect(await until("2 flows read")).toContain(":s proto spkts")
+    ui.mockInput.pressEnter()
+    await until("Proto spkts")
+    ui.mockInput.pressKey("\\")
+    await until("Display paused")
+    peer!.end(flow)
+    // A second handshake proves acquisition and recovery continued while paused.
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("no reconnect while paused")), 5000)
+      server.once("connection", () => { clearTimeout(timeout); resolve() })
+    })
+    expect(ui.captureCharFrame()).toContain("2 flows read")
+    ui.mockInput.pressKey("\\")
+    expect(await until("4 flows read")).toMatch(/udp\s+4/)
+    ui.mockInput.pressTab()
+    expect(await until("[Host pairs]")).toContain("4 flows read")
+    expect(connections).toBe(2)
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+    peer?.destroy()
+    server.close()
+  }
+}, 15000)
 
 test("home racolor rules paint the full row and override individual fields", async () => {
   writeFileSync(resolve(home, ".racolor.conf"), [

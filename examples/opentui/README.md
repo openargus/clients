@@ -1,10 +1,10 @@
 # Argus OpenTUI client
 
-Open one or more uncompressed Argus files in a terminal. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the input files, flow and cache counts, visible range, sort key, and filter.
+Open one or more uncompressed Argus files, or connect to a live Argus server with `-S host[:port]`. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the source, flow and cache counts, visible range, sort key, and display filter.
 
 The split layout fits terminals at least 76 columns wide and 10 rows tall. Smaller terminals show compact status above the table; below six rows, that space goes to the output and prompt. Columns and page size adapt to the output pane.
 
-The files are read once, in argument order. After EOF, use **Tab** to switch between three views:
+Files are read once, in argument order. File results appear after EOF; server results appear while the connection is open. Use **Tab** to switch between three views:
 
 | View | Native aggregation key | Initial sort |
 | --- | --- | --- |
@@ -54,6 +54,12 @@ bun install --frozen-lockfile
 bun run start ../../pythonlib/test/argus.2024.01.09.out
 ```
 
+For a server, for example `bun run start -S localhost:561 -- udp`, the terminating expression is a native **input** filter. It applies before either model sees the record. The reader also requests the filter remotely and falls back to local filtering if the server rejects it. `/` changes only the current tab's **display** filter. Files also accept `-r` and a terminating input filter.
+
+Live mode requests a page every second. Press **\\** to pause automatic display updates; acquisition, model updates, expiry, and connection recovery continue. Manual navigation or commands can still request a fresh page. Press **\\** again to resume. The last displayed page remains visible during a connection attempt. Reconnects use the same caches, with backoff from 1 to 30 seconds. Records retransmitted by a server count as new observations.
+
+Live retention uses last arrival at the model, not the timestamps inside a flow: on reports, keys idle for 60 seconds expire. Each model also evicts its least recently updated keys above 65,536 entries. The sidebar distinguishes expiry from capacity eviction. File mode retains all keys until close. The [worker protocol](worker-protocol.md) describes these limits and report timing.
+
 The example is opt-in; the Argus build does not invoke Bun. To test both layers from the repository root, run `make -C pythonlib test` and `(cd examples/opentui && bun test)`.
 
 ## Color rules
@@ -75,6 +81,6 @@ OpenTUI uses `ratop`’s 256-color palette and supports normal, dim, underline, 
 
 `Reader.snapshot(index, filter=..., sort=..., offset=..., limit=..., fields=...)` filters and sorts the selected **aggregate records**, then returns an owned page (up to 1,024 rows). `Reader.print_fields` lists the available native printers. Pass field names in the desired order, or omit `fields` for `Reader.snapshot_fields`. Packet and byte counts cross the worker boundary as strings to preserve exact values. NDJSON carries only requests and results between Python and OpenTUI.
 
-This version offers directed, cumulative file aggregation. Live sources, idle/status reporting, database input, and interactive aggregation-key changes are not exposed by the UI.
+Both modes use directed, cumulative native aggregation. Server sessions reuse the same model definitions; the native client timeout supplies consistent snapshot boundaries. Database input and interactive changes to model keys are not yet available.
 
 See the [`ratop` workflow coverage matrix](ratop-coverage.md) for command compatibility, remaining gaps, and the live and historical source verification cases.

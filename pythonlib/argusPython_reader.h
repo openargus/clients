@@ -18,6 +18,7 @@ void ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
 int ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
                                    struct ArgusRecordStruct *record);
 int ArgusPythonReaderIsActive(void);
+void ArgusPythonReaderTimeout(void);
 
 PyObject *argus_reader_open(char *filter, PyObject *fields,
                             unsigned long batch_size,
@@ -31,6 +32,9 @@ PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
+int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
+PyObject *argus_reader_live_status(PyObject *reader);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
 PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter,

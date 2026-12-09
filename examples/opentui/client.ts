@@ -10,14 +10,16 @@ import { createScreen } from "./screen"
 type Sort = "pkts" | "bytes"
 interface Column { name: string; width?: number }
 type Row = Record<string, string>
+interface SourceOptions { server?: string; inputFilter?: string }
+interface LiveStats { records?: number; state?: string; detail?: string; connections?: number; expired?: number; evicted?: number }
 type Reply =
   | { type: "ready"; records: number; fields: string[]; startup_fields?: string[]; startup_warning?: string }
-  | { type: "page"; cached: number; matched: number; rows: Row[]; colors?: string[] }
-  | { type: "error"; message: string }
+  | ({ type: "page"; cached: number; matched: number; rows: Row[]; colors?: string[] } & LiveStats)
+  | ({ type: "error"; message: string } & LiveStats)
 
 interface View {
   name: string
-  index: number
+  model: string
   sort: Sort
   filter: string
   offset: number
@@ -61,7 +63,7 @@ function fieldPaints(directives: string, light: boolean) {
 function viewColumns(view: View, width: number): Column[] {
   if (view.columns) return view.columns
   const fields = ["saddr", "daddr"]
-  if (view.index !== 1 && width >= 68) {
+  if (view.model !== "host-pairs" && width >= 68) {
     fields.splice(1, 0, "sport")
     fields.push("dport", "proto")
   }
@@ -149,11 +151,11 @@ function formatTable(page: Row[], columns: Column[], width: number, light: boole
   return { heading, body: new StyledText(chunks) }
 }
 
-export function runClient(renderer: CliRenderer, paths: string[]): Promise<void> {
+export function runClient(renderer: CliRenderer, paths: string[], source: SourceOptions = {}): Promise<void> {
   const views: View[] = [
-    { name: "Flows", index: 0, sort: "pkts", filter: "", offset: 0, matched: 0 },
-    { name: "Host pairs", index: 1, sort: "pkts", filter: "", offset: 0, matched: 0 },
-    { name: "Flow volume", index: 0, sort: "bytes", filter: "", offset: 0, matched: 0 },
+    { name: "Flows", model: "flows", sort: "pkts", filter: "", offset: 0, matched: 0 },
+    { name: "Host pairs", model: "host-pairs", sort: "pkts", filter: "", offset: 0, matched: 0 },
+    { name: "Flow volume", model: "flows", sort: "bytes", filter: "", offset: 0, matched: 0 },
   ]
   let active = 0
   let available = new Set<string>()
@@ -164,13 +166,21 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   let pending: { revision: number; columns: Column[] } | undefined
   let closed = false
 
-  const { viewport, table, heading, editor, help, showViews, showStatus } = createScreen(renderer, paths)
+  let paused = false
+  let facts: string[] = [source.server ? "Connecting…" : "Reading input…"]
+  const { viewport, table, heading, editor, help, showViews, showStatus } = createScreen(renderer, paths, source.server)
+  function updateStatus(next: string[]) {
+    facts = next
+    showStatus(views[active], paused ? ["Display paused", ...facts] : facts)
+  }
   const idlePrompt = "Command  ›  :s columns   / filter"
-  const keys = "Tab view   q quit   s sort   ↑↓ scroll   PgUp/PgDn page"
+  const keys = "Tab view   q quit   " + (source.server ? "\\ pause   " : "") + "s sort   ↑↓ scroll   PgUp/PgDn page"
   editor.placeholder = idlePrompt
   help.content = keys
 
-  const child = spawn(process.env.PYTHON || "python3", [join(import.meta.dir, "worker.py"), ...paths])
+  const args = [join(import.meta.dir, "worker.py"), `--input-filter=${source.inputFilter || ""}`]
+  if (source.server) args.push("-S", source.server)
+  const child = spawn(process.env.PYTHON || "python3", [...args, "--", ...paths])
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   const pageSize = () => Math.max(1, Math.min(1024, viewport.height))
   let diagnostic = ""
@@ -180,7 +190,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
     const view = views[active]
     showViews(views, active)
     if (records === undefined) {
-      showStatus(view, ["Reading input…"])
+      updateStatus(facts)
       return
     }
     if (pending !== undefined || closed || !viewport.width || !viewport.height) return
@@ -195,7 +205,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
     }
     pending = { revision, columns: viewColumns(view, viewport.width) }
     child.stdin.write(JSON.stringify({
-      index: view.index, filter: view.filter, sort: view.sort, offset: view.offset, limit: pageSize(),
+      model: view.model, filter: view.filter, sort: view.sort, offset: view.offset, limit: pageSize(),
       fields: pending.columns.map(col => col.name),
     }) + "\n")
   }
@@ -249,6 +259,14 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
     }
     help.content = keys
     const view = views[active]
+    if (source.server && key.sequence === "\\") {
+      key.preventDefault()
+      paused = !paused
+      revision++
+      updateStatus(facts)
+      if (!paused) request()
+      return
+    }
     switch (key.name) {
       case "q":
         renderer.destroy()
@@ -286,6 +304,7 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   renderer.on("theme_mode", refresh)
 
   return new Promise((resolve, reject) => {
+    const timer = source.server ? setInterval(() => { if (!paused) request() }, 1000) : undefined
     function fail(error: Error) {
       if (closed) return
       reject(error)
@@ -293,10 +312,11 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
     }
     renderer.once("destroy", () => {
       closed = true
+      clearInterval(timer)
       lines.close()
       child.stdin.end()
       // An idle worker closes on EOF. Interrupt a read or a page write on quit.
-      if (records === undefined || pending !== undefined) child.kill()
+      if (source.server || records === undefined || pending !== undefined) child.kill()
       resolve()
     })
     child.on("error", fail)
@@ -323,21 +343,29 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
       const sent = pending
       pending = undefined
       if (!sent || sent.revision !== revision) {
-        request()
+        if (!paused) request()
         return
       }
       const view = views[active]
+      if (reply.records !== undefined) records = reply.records
       const readCount = `${records} ${records === 1 ? "flow" : "flows"} read`
+      const connection = reply.state ? [reply.state, ...(reply.detail ? [reply.detail] : [])] : []
       if (reply.type === "error") {
         view.matched = 0
-        showStatus(view, ["Filter error", readCount])
+        updateStatus([...connection, "Filter error", readCount])
         heading.content = ""
         table.content = `${reply.message}   (/ to edit)`
         return
       }
       view.matched = reply.matched
+      if (view.offset && view.offset >= reply.matched) {
+        view.offset = Math.max(0, reply.matched - pageSize())
+        refresh()
+        return
+      }
       const range = reply.rows.length ? `${view.offset + 1}–${view.offset + reply.rows.length}` : "0"
-      showStatus(view, [`${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`])
+      const retention = reply.state ? [`${reply.expired} expired · ${reply.evicted} evicted`] : []
+      updateStatus([...connection, `${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`, ...retention])
       const formatted = formatTable(reply.rows, sent.columns, viewport.width,
                                     renderer.themeMode === "light", reply.colors)
       heading.content = formatted.heading
@@ -347,19 +375,45 @@ export function runClient(renderer: CliRenderer, paths: string[]): Promise<void>
   })
 }
 
+const usage = "Usage: bun run client.ts ([-r] FILE [FILE ...] | -S HOST[:PORT]) [-- INPUT_FILTER]"
+
+export function parseSource(args: string[]) {
+  const paths: string[] = [], source: SourceOptions = {}
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--") {
+      source.inputFilter = args.slice(i + 1).join(" ")
+      break
+    }
+    if (args[i] === "-S") {
+      if (source.server || !args[i+1] || args[i+1].startsWith("-")) throw new Error(usage)
+      source.server = args[++i]
+    } else if (args[i] === "-r") {
+      if (!args[i+1] || args[i+1].startsWith("-")) throw new Error(usage)
+      paths.push(args[++i])
+    } else {
+      if (args[i].startsWith("-")) throw new Error(usage)
+      paths.push(args[i])
+    }
+  }
+  if (Boolean(paths.length) === Boolean(source.server)) throw new Error(usage)
+  return { paths, source }
+}
+
 if (import.meta.main) {
-  const paths = process.argv.slice(2)
-  if (!paths.length || paths[0] === "--help") {
-    console.log("Usage: bun run client.ts FILE [FILE ...]")
-    process.exitCode = paths.length ? 0 : 2
+  const args = process.argv.slice(2)
+  if (!args.length || args[0] === "--help") {
+    console.log(usage)
+    process.exitCode = args.length ? 0 : 2
   } else {
-    const renderer = await createCliRenderer({ exitOnCtrlC: true, useMouse: false })
+    let renderer: CliRenderer | undefined
     try {
-      await runClient(renderer, paths)
+      const { paths, source } = parseSource(args)
+      renderer = await createCliRenderer({ exitOnCtrlC: true, useMouse: false })
+      await runClient(renderer, paths, source)
       await renderer.closed
     } catch (error) {
-      renderer.destroy()
-      await renderer.closed
+      renderer?.destroy()
+      await renderer?.closed
       console.error(String(error))
       process.exitCode = 1
     }

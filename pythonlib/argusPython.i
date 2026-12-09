@@ -57,6 +57,9 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_run_batches) argus_reader_run_batches;
 %rename(_argus_reader_remote_filter_fallback) argus_reader_remote_filter_fallback;
 %rename(_argus_reader_aggregate) argus_reader_aggregate;
+%rename(_argus_reader_start_live) argus_reader_start_live;
+%rename(_argus_reader_follow) argus_reader_follow;
+%rename(_argus_reader_live_status) argus_reader_live_status;
 %rename(_argus_reader_set_color_config) argus_reader_set_color_config;
 %rename(_argus_reader_print_fields) argus_reader_print_fields;
 %rename(_argus_reader_snapshot) argus_reader_snapshot;
@@ -72,6 +75,9 @@ PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
+int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
+PyObject *argus_reader_live_status(PyObject *reader);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
 PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort, PyObject *fields);
@@ -225,6 +231,20 @@ class Reader:
         return _argus_reader_aggregate(self._require_open(), keys)
 
     snapshot_fields = ("sid", "saddr", "sport", "daddr", "dport", "proto", "pkts", "bytes")
+
+    def start_live(self, *keys, idle_seconds=60, capacity=65536):
+        """Allocate directed models for one server; retention is by last arrival per key."""
+        _argus_reader_start_live(self._require_open(), keys, idle_seconds, capacity)
+        return self
+
+    def follow(self, report, interval_ms=500):
+        """Connect until disconnect or report() returns False. Reconnect with the same caches."""
+        _argus_reader_follow(self._require_open(), report, interval_ms)
+
+    def live_status(self):
+        """Report flow inputs and removals across models at this arrival-time boundary."""
+        return _argus_reader_live_status(self._require_open())
+
     print_fields = tuple(_argus_reader_print_fields())
 
     def set_color_config(self, path):

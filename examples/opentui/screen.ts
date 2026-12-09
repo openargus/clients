@@ -8,7 +8,7 @@ const themes = {
   light: { canvas: "#faf9f6", panel: "#eeede9", edge: "#d6d3cd", text: "#292824", muted: "#605e58", accent: "#875619" },
 }
 
-export function createScreen(renderer: CliRenderer, paths: string[]) {
+export function createScreen(renderer: CliRenderer, paths: string[], server?: string) {
   renderer.root.flexDirection = "row"
   const main = new BoxRenderable(renderer, {
     id: "output", flexDirection: "column", flexGrow: 1, flexBasis: 0, minWidth: 0, paddingX: 1, overflow: "hidden",
@@ -46,9 +46,9 @@ export function createScreen(renderer: CliRenderer, paths: string[]) {
   const viewTitle = text(sidebar, "view-title", { attributes: TextAttributes.BOLD })
   const settings = text(sidebar, "view-settings", { height: "auto", wrapMode: "word", maxHeight: 4 })
   const sourceTitle = text(sidebar, "source-title", {
-    content: paths.length === 1 ? "Input file" : `Input files (${paths.length})`, attributes: TextAttributes.BOLD,
+    content: server ? "Argus server" : paths.length === 1 ? "Input file" : `Input files (${paths.length})`, attributes: TextAttributes.BOLD,
   })
-  const files = paths.map(path => basename(path)).join(", ")
+  const files = server ?? paths.map(path => basename(path)).join(", ")
   const source = text(sidebar, "source", { height: "auto", content: files, wrapMode: "char" })
 
   function layout() {
