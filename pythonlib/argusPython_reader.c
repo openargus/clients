@@ -45,6 +45,7 @@
 #define ARGUS_PYTHON_MAX_BATCH_SIZE     (1UL << 20)
 #define ARGUS_PYTHON_DEFAULT_MAX_BYTES  (8UL * 1024UL * 1024UL)
 #define ARGUS_PYTHON_MAX_RAW_BYTES      (512UL * 1024UL * 1024UL)
+#define ARGUS_PYTHON_MAX_MODELS         16
 
 #define READER_FIELD_SEQUENCE       (1U << 0)
 #define READER_FIELD_RECORD_TYPE    (1U << 1)
@@ -92,6 +93,12 @@ struct ArgusPythonReaderSource {
    enum ArgusPythonReaderSourceType type;
    char *value;
    int fd;  /* optional retained, seekable capture (including anonymous archives) */
+   struct stat identity;  /* regular file first read into this cache */
+};
+
+struct ArgusPythonRetention {
+   int idle_seconds;
+   unsigned int capacity;
 };
 
 struct ArgusPythonReaderBatch {
@@ -140,8 +147,8 @@ struct ArgusPythonReader {
    unsigned long max_bytes;
    unsigned long sequence;
    unsigned long records;
-   unsigned int live_capacity;
-   int idle_seconds;
+   int live;
+   struct ArgusPythonRetention retention[ARGUS_PYTHON_MAX_MODELS];
    int playback_stopped;
    unsigned long expired, evicted;
    unsigned long reporting_thread;
@@ -543,17 +550,18 @@ done:
 static void
 ArgusPythonTrimModels(struct ArgusPythonReader *reader, const struct timeval *now)
 {
-   struct timeval cutoff;
-   if (now) {
-      cutoff = *now;
-      cutoff.tv_sec -= reader->idle_seconds;
-   }
-   for (struct ArgusAggregatorStruct *agg = reader->parser->ArgusAggregator; agg; agg = agg->nxt) {
+   struct ArgusPythonRetention *policy = reader->retention;
+   for (struct ArgusAggregatorStruct *agg = reader->parser->ArgusAggregator; agg; agg = agg->nxt, policy++) {
+      struct timeval cutoff;
+      if (now) {
+         cutoff = *now;
+         cutoff.tv_sec -= policy->idle_seconds;
+      }
       struct ArgusQueueStruct *queue = agg->queue;
       while (queue->start) {
-         if (now && reader->idle_seconds && timercmp(&queue->start->lasttime, &cutoff, <=))
+         if (now && policy->idle_seconds && timercmp(&queue->start->lasttime, &cutoff, <=))
             reader->expired++;
-         else if (queue->count > reader->live_capacity)
+         else if (queue->count > policy->capacity)
             reader->evicted++;
          else
             break;
@@ -587,11 +595,11 @@ ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
             }
             /* The cache contains derived records and outlives this input. */
             struct ArgusRecordStruct source = *record;
-             source.input = NULL;
-             reader->view_aggregation = NULL;
-             ArgusPythonAggregateRecord(parser, parser->ArgusAggregator, &source);
-             if (reader->live_capacity)
-                ArgusPythonTrimModels(reader, NULL);
+            source.input = NULL;
+            reader->view_aggregation = NULL;
+            ArgusPythonAggregateRecord(parser, parser->ArgusAggregator, &source);
+            if (reader->live)
+               ArgusPythonTrimModels(reader, NULL);
             reader->records++;
             break;
          }
@@ -653,7 +661,9 @@ ArgusPythonReaderFinish(struct ArgusPythonReader *reader)
    reader->view_filter = NULL;
    reader->view_sort = NULL;
    reader->view_aggregation = NULL;
-   reader->live_capacity = 0;
+   reader->live = 0;
+   for (struct ArgusPythonReaderSource *s = reader->sources; s; s = s->next)
+      s->identity.st_mode = 0;
    reader->expired = reader->evicted = 0;
    ArgusPythonReaderBatchClear(&reader->batch);
    if (parser != NULL) {
@@ -839,7 +849,36 @@ ArgusPythonReaderRejectCompressed(FILE *file, const char *path)
 }
 
 static int
-ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const struct ArgusPythonReaderSource *source)
+ArgusPythonCheckStoredFile(struct ArgusPythonReaderSource *source, FILE *file)
+{
+   struct stat st;
+   if (fstat(fileno(file), &st) < 0) {
+      PyErr_SetFromErrnoWithFilename(PyExc_OSError, source->value);
+      return -1;
+   }
+   if (!S_ISREG(st.st_mode)) {
+      PyErr_Format(PyExc_ValueError, "stored capture is not a regular file: %s", source->value);
+      return -1;
+   }
+   if (source->identity.st_mode) {
+      const struct stat *old = &source->identity;
+#ifdef __APPLE__
+      int changed_nsec = old->st_mtimespec.tv_nsec != st.st_mtimespec.tv_nsec;
+#else
+      int changed_nsec = old->st_mtim.tv_nsec != st.st_mtim.tv_nsec;
+#endif
+      if (old->st_dev != st.st_dev || old->st_ino != st.st_ino || old->st_size != st.st_size ||
+          old->st_mtime != st.st_mtime || changed_nsec) {
+         PyErr_Format(PyExc_ValueError, "stored capture changed since the first read: %s", source->value);
+         return -1;
+      }
+   } else
+      source->identity = st;
+   return 0;
+}
+
+static int
+ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, struct ArgusPythonReaderSource *source)
 {
    const int is_stdin = source->type == ARGUS_PYTHON_SOURCE_STDIN;
    const char *path = is_stdin ? "-" : source->value;
@@ -849,6 +888,7 @@ ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const struct ArgusPyt
    int fd;
    int read_status;
    int status = -1;
+   int verify = !is_stdin && source->fd < 0 && reader->mode == ARGUS_PYTHON_READER_AGGREGATING;
 
    if (source->fd >= 0) {
       struct stat st;
@@ -897,7 +937,8 @@ ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const struct ArgusPyt
          PyErr_SetFromErrnoWithFilename(PyExc_OSError, path);
          goto done;
       }
-      if (ArgusPythonReaderRejectCompressed(input->file, path) < 0)
+      if ((verify && ArgusPythonCheckStoredFile(source, input->file) < 0) ||
+          ArgusPythonReaderRejectCompressed(input->file, path) < 0)
          goto done;
    }
 
@@ -918,7 +959,8 @@ ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const struct ArgusPyt
    Py_BEGIN_ALLOW_THREADS
    ArgusReadFileStream(parser, input);
    Py_END_ALLOW_THREADS
-   status = PyErr_Occurred() ? -1 : 0;
+   if (!PyErr_Occurred())
+      status = verify ? ArgusPythonCheckStoredFile(source, input->file) : 0;
 
 done:
    RaArgusInputComplete(input);
@@ -990,7 +1032,7 @@ ArgusPythonReaderRunServerAttempt(struct ArgusPythonReader *reader,
       goto done;
    ArgusAddToQueue(parser->ArgusActiveHosts, &input->qhdr, ARGUS_LOCK);
    input = NULL;
-   if (reader->live_capacity)
+   if (reader->live)
       ArgusPythonReaderTimeout(); /* handshake completed; includes a quiet server */
    Py_BEGIN_ALLOW_THREADS
    ArgusReadStream(parser, parser->ArgusActiveHosts);
@@ -1387,7 +1429,7 @@ ArgusPythonPrepareModels(struct ArgusPythonReader *reader, PyObject *keys)
 {
    struct ArgusAggregatorStruct **tail;
 
-   if (!PyTuple_Check(keys) || PyTuple_GET_SIZE(keys) < 1 || PyTuple_GET_SIZE(keys) > 16) {
+   if (!PyTuple_Check(keys) || PyTuple_GET_SIZE(keys) < 1 || PyTuple_GET_SIZE(keys) > ARGUS_PYTHON_MAX_MODELS) {
       PyErr_SetString(PyExc_ValueError, "specify between 1 and 16 aggregation keys");
       return -1;
    }
@@ -1474,8 +1516,9 @@ argus_reader_start_live(PyObject *capsule, PyObject *keys, int idle, int capacit
    }
    if (ArgusPythonPrepareModels(reader, keys) < 0)
       return -1;
-   reader->live_capacity = capacity;
-   reader->idle_seconds = idle;
+   reader->live = 1;
+   for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); i++)
+      reader->retention[i] = (struct ArgusPythonRetention){idle, (unsigned)capacity};
    reader->mode = ARGUS_PYTHON_READER_CACHED;
    return 0;
 }
@@ -1512,14 +1555,14 @@ argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *fi
       PyErr_SetString(PyExc_RuntimeError, "model change requires a cache at a report boundary");
       return -1;
    }
-   if (reader->mode == ARGUS_PYTHON_READER_AGGREGATING && !reader->live_capacity) {
+   if (reader->mode == ARGUS_PYTHON_READER_AGGREGATING && !reader->live) {
       PyErr_SetString(PyExc_ValueError, "finish playback before replacing a model (:U 0)");
       return -1;
    }
    struct ArgusAggregatorStruct **slot = ArgusPythonModelSlot(reader, index);
    if (!slot)
       return -1;
-   if (!reader->live_capacity) {
+   if (!reader->live) {
       for (struct ArgusPythonReaderSource *s = reader->sources; s; s = s->next) {
          if (s->type != ARGUS_PYTHON_SOURCE_FILE) {
             PyErr_SetString(PyExc_ValueError, "model replay requires stored files");
@@ -1532,7 +1575,7 @@ argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *fi
                                         filter ? filter : old->filterstr, label ? label : old->labelstr);
    if (!replacement)
       return -1;
-   if (!reader->live_capacity) {
+   if (!reader->live) {
       /* Replay into only the replacement. On error all published caches survive. */
       struct ArgusAggregatorStruct *head = reader->parser->ArgusAggregator;
       unsigned long records = reader->records;
@@ -1577,7 +1620,7 @@ argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rat
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader) return NULL;
-   if (reader->mode != ARGUS_PYTHON_READER_CACHED || reader->live_capacity) {
+   if (reader->mode != ARGUS_PYTHON_READER_CACHED || reader->live) {
       PyErr_SetString(PyExc_ValueError, "time selection requires a completed stored cache");
       return NULL;
    }
@@ -1656,7 +1699,7 @@ argus_reader_live_status(PyObject *capsule)
    struct timeval now;
    if (!reader)
       return NULL;
-   if (!reader->live_capacity || !ArgusPythonCanSnapshot(reader)) {
+   if (!reader->live || !ArgusPythonCanSnapshot(reader)) {
       PyErr_SetString(PyExc_RuntimeError, "live_status() requires a live cache at a report boundary");
       return NULL;
    }
@@ -1665,6 +1708,27 @@ argus_reader_live_status(PyObject *capsule)
    return Py_BuildValue("{s:k,s:k,s:k,s:d}", "records", reader->records,
                         "expired", reader->expired, "evicted", reader->evicted,
                         "reported_at", now.tv_sec + now.tv_usec / 1000000.0);
+}
+
+int
+argus_reader_set_retention(PyObject *capsule, int index, int idle, int capacity)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader) return -1;
+   if (!reader->live || !ArgusPythonCanSnapshot(reader)) {
+      PyErr_SetString(PyExc_ValueError, "retention requires a live cache at a report boundary");
+      return -1;
+   }
+   if (!ArgusPythonModelSlot(reader, index)) return -1;
+   if (idle < 0 || capacity < 1) {
+      PyErr_SetString(PyExc_ValueError, "idle_seconds must be nonnegative and capacity positive");
+      return -1;
+   }
+   reader->retention[index] = (struct ArgusPythonRetention){idle, (unsigned)capacity};
+   struct timeval now;
+   gettimeofday(&now, NULL);
+   ArgusPythonTrimModels(reader, &now);
+   return 0;
 }
 
 void
@@ -1676,7 +1740,7 @@ ArgusPythonReaderTimeout(void)
    PyGILState_STATE gil = PyGILState_Ensure();
    reader->reporting_thread = PyThread_get_thread_ident();
    PyObject *result;
-   if (reader->live_capacity) {
+   if (reader->live) {
       struct timeval now;
       gettimeofday(&now, NULL);
       ArgusPythonTrimModels(reader, &now);
@@ -1708,7 +1772,7 @@ argus_reader_follow(PyObject *capsule, PyObject *callback, int interval_ms)
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader)
       return -1;
-   if (!reader->live_capacity || reader->mode != ARGUS_PYTHON_READER_CACHED) {
+   if (!reader->live || reader->mode != ARGUS_PYTHON_READER_CACHED) {
       PyErr_SetString(PyExc_RuntimeError, "follow() requires an inactive live cache");
       return -1;
    }
@@ -2109,6 +2173,17 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
       }
       Py_DECREF(key);
       Py_DECREF(pos);
+      if (count) {
+         struct ArgusRecordStruct *record = reader->view_rows[offset];
+         PyObject *times = Py_BuildValue("{s:L,s:L}", "start_us", (long long)ArgusFetchStartuSecTime(record),
+                                        "end_us", (long long)ArgusFetchLastuSecTime(record));
+         if (!times || PyDict_SetItemString(page, "top_time", times) < 0) {
+            Py_XDECREF(times);
+            Py_DECREF(page);
+            return NULL;
+         }
+         Py_DECREF(times);
+      }
    }
    PyObject *colors = NULL;
    if (reader->parser->ArgusColorLabeler != NULL) {

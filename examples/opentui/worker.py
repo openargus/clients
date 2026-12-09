@@ -78,6 +78,17 @@ def page_reply(reader, models, line, status=None):
         if not isinstance(index, int) or not 0 <= index < len(models):
             raise ValueError("unknown model index")
         model = tuple(models)[index]
+        if op == "retention":
+            if not status or "connections" not in status:
+                raise ValueError("arrival retention applies only to live models")
+            current = models[model]
+            idle = request.get("idle_seconds", current["idle_seconds"])
+            capacity = request.get("capacity", current["capacity"])
+            reader.set_retention(index, idle_seconds=idle, capacity=capacity)
+            current.update(idle_seconds=idle, capacity=capacity, retention_from_record=status["records"],
+                           retention_changed_at=time.time())
+            return {"type": "result", "op": op, "model": model, "config": current,
+                    "message": f"{model}: idle {idle}s, capacity {capacity}"}
         if op == "model":
             config = models[model]
             key = request.get("key", config["key"])
@@ -87,7 +98,7 @@ def page_reply(reader, models, line, status=None):
                 raise ValueError("model key, filter and label must be text")
             reader.replace_model(index, key, filter=expression, label=label)
             live = status and "connections" in status
-            models[model] = {"key": key, "filter": expression, "label": label, "generation": config["generation"] + 1,
+            models[model] = {**config, "key": key, "filter": expression, "label": label, "generation": config["generation"] + 1,
                              "from_record": status["records"] if live else 0, "changed_at": time.time()}
             return {"type": "result", "model": model, "config": models[model], "op": op,
                     "message": f"{model}: {key} ({'from now' if live else 'files replayed'})"}
@@ -240,6 +251,8 @@ def serve(paths, server=None, input_filter="", time_range=""):
                   for name, key in MODELS.items()}
         if server:
             reader.add_server(server).start_live(*MODELS.values(), idle_seconds=IDLE_SECONDS, capacity=CAPACITY)
+            for config in models.values():
+                config.update(idle_seconds=IDLE_SECONDS, capacity=CAPACITY, retention_from_record=0, retention_changed_at=started)
             sources = [{"type": "server", "name": server, "replayable": False}]
             records = 0
         else:

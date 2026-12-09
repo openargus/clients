@@ -72,6 +72,17 @@ always applies the same filter locally, and retries without remote filtering
 if the server rejects negotiation. Check `remote_filter_fallback` after
 `run()` when that distinction matters.
 
+For stored projections, `aggregate(*keys, time_range="")` reads once and
+retains one native cache per key. `add_fd(fd, label)` registers a seekable
+native capture, including an anonymous temporary file. `snapshot(index, ...)`
+filters/sorts the model and formats a page; `identify=True` includes a stable
+key within the generation and its first record's event times. `export(path,
+index, ...)` writes the complete matching projection to a new native capture.
+`replace_model(index, key, filter=..., label=...)` replays stored input for
+just that model. `replay(time_range)` rebuilds all models with a new event-time
+selection. `play(rate, report)` paces the existing window in source order;
+`report(count, event_us)` can request pages, return a new rate, or stop.
+
 For live aggregation, register one server, then call
 `start_live(*keys, idle_seconds=60, capacity=65536)`. It creates the same
 directed native models as file `aggregate()`. `follow(report, interval_ms=500)`
@@ -79,14 +90,17 @@ connects using the existing native reader. The argument-free `report` callback
 may call `snapshot()` and `live_status()` on that thread while the caches are
 stable; return `False` to stop. On disconnect the caches remain queryable, and
 another `follow()` reconnects. Idle age is arrival time; zero disables idle
-expiry, but capacity must be positive. `close()` releases the models. See
+expiry, but capacity must be positive. `set_retention(index, idle_seconds=...,
+capacity=...)` changes one cache's bounds in place. A live model replacement
+starts empty at the observation boundary; siblings retain history. `close()`
+releases the models. See
 `examples/opentui/worker-protocol.md` for the worker contract and measurements.
 
 ## Limits
 
-The underlying Argus parser is process-global, so only one `Reader.run()` can
-be active at a time and it cannot be mixed with legacy parser APIs while it is
-running. Input records are not sorted. The in-process reader is
+The underlying Argus parser is process-global: one streaming reader or one
+cached session owns it at a time. A cached session holds it until `close()`,
+including between page requests. Input records are not sorted. The in-process reader is
 intended for trusted, uncompressed native Argus input; isolate malformed or
 untrusted input in a subprocess because legacy core fatal-error paths can
 terminate the hosting process. Legacy filter compilation also forks internally,

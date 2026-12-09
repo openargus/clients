@@ -39,6 +39,7 @@ int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capa
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
 int argus_reader_replace_model(PyObject *reader, int index, PyObject *key, char *filter, char *label);
 PyObject *argus_reader_live_status(PyObject *reader);
+int argus_reader_set_retention(PyObject *reader, int index, int idle, int capacity);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
 PyObject *argus_reader_sort_fields(void);

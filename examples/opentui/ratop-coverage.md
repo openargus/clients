@@ -15,8 +15,8 @@ Status describes the operator-visible OpenTUI implementation. References: [`rato
 | Load operator defaults | Partial | Opening Flows honors `RA_FIELD_SPECIFIER` in `~/.rarc`. Other directives such as `RA_SORT_ALGORITHMS` are not loaded. |
 | Color and label records | Partial | Ordered native `~/.racolor.conf` matches include `cont` and visible-field overrides. `:label` enriches a model's records before merging; labels survive export. Local-address coloring and event correlation are absent. |
 | Navigate and inspect | Partial | Arrows, `j`/`k`, pages, native-key anchoring and Enter/Esc detail inspection. `:search`, `?` and `n`/`N` find literal text in displayed fields. `/` remains the display filter; regex search is not supported. |
-| Monitor status and use help | Partial | Source, connection state, counts, visible range, model sort/filter, retention losses and `:h`. No interactive debug levels. |
-| Expire, refresh and pause | Partial | Native live report boundaries, arrival-idle timeout and least-recently-updated eviction. `\` pauses automatic display refresh only. The worker and UI have independent reporting and refresh cadences. |
+| Monitor status and use help | Partial | Source, connection state, counts, visible range and retention losses. `:info` shows model settings, generation and source provenance. `:h` opens paged help. No interactive debug levels. |
+| Expire, refresh and pause | Supported for live caches | `:T` changes a model's arrival-idle timeout and optional entry bound at a native report boundary. `\` pauses automatic display refresh only. `:u` changes the display cadence independently of reporting. |
 | Historical time controls | Supported for replayable sources | `-t` and `:t` select before modeling. `:U` starts native event-time playback, changes speed in flight, or finishes unpaced at zero. `:u` changes display cadence. Seek is a sequential replay over the captured sources; SQL time predicates are not pushed to the database. |
 | Write native Argus records | Supported | `:w FILE` exports the complete filtered, sorted projection as native records. Atomically creates a new capture; never overwrites an existing file. |
 

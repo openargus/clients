@@ -31580,7 +31580,7 @@ ArgusParseTimeWindow (struct tm *tm, char *str)
    /* time + [time] explicit timestamp with range offset */
 
 
-   if (strlen(str) <= 128) {
+   if (str && strlen(str) <= 128) {
       bzero (buf, sizeof(buf));
       strncpy (buf, str, 128);
 
@@ -31648,11 +31648,7 @@ ArgusParseTimeWindow (struct tm *tm, char *str)
                         default: break;
                      }
 
-                     while (tm->tm_sec  > 59) {tm->tm_min++;  tm->tm_sec -= 60;} 
-                     while (tm->tm_min  > 59) {tm->tm_hour++; tm->tm_min  -= 60;}
-                     while (tm->tm_hour > 23) {tm->tm_mday++; tm->tm_hour -= 24;}
-                     while (tm->tm_mday > RaDaysInAMonth[tm->tm_mon]) {tm->tm_mday -= RaDaysInAMonth[tm->tm_mon]; tm->tm_mon++;} 
-                     while (tm->tm_mon  > 11) {tm->tm_year++; tm->tm_mon  -= 12;}
+                     mktime(tm);
                   }
 
                } else 

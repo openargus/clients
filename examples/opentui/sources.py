@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
@@ -57,9 +58,11 @@ def database_capture(reader, uri):
 def add_stored_source(reader, path):
     if path.startswith("mysql://"):
         return database_capture(reader, path)
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise ValueError(f"{path}: stored input requires a regular capture file")
     with open(path, "rb") as source:
-        stat = os.fstat(source.fileno())
-        info = {"type": "file", "name": path, "replayable": True, "size": stat.st_size, "mtime_ns": str(stat.st_mtime_ns)}
+        metadata = os.fstat(source.fileno())
+        info = {"type": "file", "name": path, "replayable": True, "size": metadata.st_size, "mtime_ns": str(metadata.st_mtime_ns)}
         magic = source.read(6)
         for signature, codec, decode in ((b"\x1f\x8b", "gzip", gzip.open), (b"BZh", "bzip2", bz2.open),
                                          (b"\xfd7zXZ\x00", "xz", lzma.open)):

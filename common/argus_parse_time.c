@@ -64,7 +64,6 @@
 #define ARGUS_MIN       5
 #define ARGUS_SEC       6
 
-static int RaDaysInAMonth[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
 /* 
  * ArgusParseTime takes the buf, and decodes the time format and fills 
@@ -541,12 +540,7 @@ ArgusParseTime (char *wildcarddate, struct tm *startm, struct tm *endtm, char *b
                   default: break;
                }
 
-               while (endtm->tm_sec  > 59) {endtm->tm_min++;  endtm->tm_sec -= 60;}
-               while (endtm->tm_min  > 59) {endtm->tm_hour++; endtm->tm_min  -= 60;}
-               while (endtm->tm_hour > 23) {endtm->tm_mday++; endtm->tm_hour -= 24;}
-               while (endtm->tm_mday > RaDaysInAMonth[endtm->tm_mon]) {endtm->tm_mday -= RaDaysInAMonth[endtm->tm_mon]; endtm->tm_mon++;}
-               while (endtm->tm_mon  > 11) {endtm->tm_year++; endtm->tm_mon  -= 12;}
-
+               /* mktime below normalizes carries, including leap days and year changes. */
 #if HAVE_STRUCT_TM_TM_ZONE
                endtm->tm_isdst  = 0;
                endtm->tm_gmtoff = 0;

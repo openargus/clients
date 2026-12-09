@@ -183,6 +183,42 @@ test("stored playback serves both models mid-read and can finish at full speed",
   }
 }, 10000)
 
+test("an inspected live row can expire independently of the other model", async () => {
+  const bytes = readFileSync(file)
+  let peer: Socket | undefined
+  const server = createServer(socket => { peer = socket; socket.on("error", () => {}); socket.resume(); socket.write(bytes) })
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("no loopback address")
+  const ui = await createTestRenderer({width: 110, height: 22})
+  const session = runClient(ui.renderer, [], {server: `127.0.0.1:${address.port}`})
+  ui.renderer.start()
+  const until = (text: string) => ui.waitForFrame(f => f.includes(text), { maxPasses: 1200 })
+  const command = async (cmd: string) => { ui.mockInput.pressKey(":"); await ui.mockInput.typeText(cmd); ui.mockInput.pressEnter() }
+  try {
+    await until("1 flow read")
+    await command("u 0.1")
+    await command("T 3 2")
+    await until("flows: idle 3s, capacity 2")
+    peer!.write(bytes.subarray(bytes.readUInt16BE(2) * 4))
+    await until("2 flows read")
+    ui.mockInput.pressEnter()
+    await until("Record 1 · flows")
+    await until("Selected record is no longer in this view")
+    await until("No matching rows")
+    ui.mockInput.pressTab()
+    await until("30.0.0.2")
+    await command("info")
+    expect(await until("Retention: 60s idle")).toContain("host-pairs · generation 1")
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+    peer?.destroy()
+    server.close()
+  }
+}, 15000)
+
 test("home racolor rules paint the full row and override individual fields", async () => {
   writeFileSync(resolve(home, ".racolor.conf"), [
     'filter="udp" color="saddr:RED+BLINK" cont',

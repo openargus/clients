@@ -64,6 +64,7 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_follow) argus_reader_follow;
 %rename(_argus_reader_replace_model) argus_reader_replace_model;
 %rename(_argus_reader_live_status) argus_reader_live_status;
+%rename(_argus_reader_set_retention) argus_reader_set_retention;
 %rename(_argus_reader_set_color_config) argus_reader_set_color_config;
 %rename(_argus_reader_print_fields) argus_reader_print_fields;
 %rename(_argus_reader_sort_fields) argus_reader_sort_fields;
@@ -88,6 +89,7 @@ int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capa
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
 int argus_reader_replace_model(PyObject *reader, int index, PyObject *key, char *filter, char *label);
 PyObject *argus_reader_live_status(PyObject *reader);
+int argus_reader_set_retention(PyObject *reader, int index, int idle, int capacity);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
 PyObject *argus_reader_sort_fields(void);
@@ -274,6 +276,10 @@ class Reader:
     def live_status(self):
         """Report flow inputs and removals across models at this arrival-time boundary."""
         return _argus_reader_live_status(self._require_open())
+
+    def set_retention(self, index, *, idle_seconds, capacity):
+        """Apply arrival-idle and entry limits immediately to one existing live model."""
+        _argus_reader_set_retention(self._require_open(), index, idle_seconds, capacity)
 
     def replace_model(self, index, key, *, filter=None, label=None):
         """Replay files into a replacement cache, or start it empty on a live source."""

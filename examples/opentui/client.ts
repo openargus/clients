@@ -10,18 +10,20 @@ import { createScreen } from "./screen"
 interface Column { name: string; width?: number }
 type Row = Record<string, string>
 interface SourceOptions { server?: string; inputFilter?: string; timeRange?: string }
-interface ModelConfig { key: string; filter: string; label: string; generation: number }
+interface ModelConfig { key: string; filter: string; label: string; generation: number; from_record: number; changed_at: number; idle_seconds?: number; capacity?: number }
+interface SourceInfo { type: string; name: string; replayable: boolean; capture_sha256?: string }
 interface TimeWindow { expression: string; start_us: number; end_us: number }
 type Control =
   | { op: "model"; model: string; key?: string; label?: string; filter?: string }
   | { op: "export"; model: string; path: string; filter: string; sort: string; reverse?: boolean }
   | { op: "time"; range: string }
   | { op: "play"; rate: number }
+  | { op: "retention"; model: string; idle_seconds: number; capacity?: number }
 interface LiveStats { records?: number; state?: string; detail?: string; connections?: number; expired?: number; evicted?: number; replay_state?: string; rate?: number; event_time_us?: number }
 type Reply =
-  | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; model_config: Record<string, ModelConfig>; time_window: TimeWindow | null; startup_fields?: string[]; startup_warning?: string }
+  | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; model_config: Record<string, ModelConfig>; time_window: TimeWindow | null; source_info: SourceInfo[]; startup_fields?: string[]; startup_warning?: string }
   | { type: "result"; op: string; model?: string; config?: ModelConfig; model_config?: Record<string, ModelConfig>; records?: number; message: string; time_window?: TimeWindow | null }
-  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; config: ModelConfig; top_key?: string; found?: boolean; colors?: string[] } & LiveStats)
+  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; config: ModelConfig; top_key?: string; top_time?: { start_us: number; end_us: number }; found?: boolean; colors?: string[] } & LiveStats)
   | ({ type: "error"; message: string } & LiveStats)
 
 interface View {
@@ -176,9 +178,10 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   let sortFields = new Set<string>()
   let models: Record<string, ModelConfig> = {}
   let timeWindow: TimeWindow | null = null
+  let sources: SourceInfo[] = []
   let control: Control | undefined
   let manualRefresh = false
-  let showingHelp = false
+  let panel: { title: string; lines: string[]; offset: number } | undefined
   let startupFields: string[] | undefined
   let editing: "filter" | "command" | "search" | undefined
   let records: number | undefined
@@ -224,7 +227,12 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       control = undefined
       return
     }
-    if (showingHelp) return
+    if (panel) {
+      panel.offset = Math.min(panel.offset, Math.max(0, panel.lines.length - pageSize()))
+      heading.content = `${panel.title} · PgUp/PgDn · Esc returns`
+      table.content = panel.lines.slice(panel.offset, panel.offset + pageSize()).join("\n")
+      return
+    }
     if (records === undefined) {
       updateStatus(facts)
       return
@@ -277,7 +285,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       const [command, ...args] = editor.value.trim().replace(/^:/, "").trim().split(/\s+/)
       if (!command) return endEdit()
       try {
-        if (["m", "label", "t", "w", "U"].includes(command) || (command === "f" && args[0] === "model")) {
+        if (["m", "label", "t", "w", "U", "T"].includes(command) || (command === "f" && args[0] === "model")) {
           if (!available.size) throw new Error("Wait for the reader to be ready")
           if (control || pending?.control) throw new Error("A worker command is still running")
           if (command === "m") {
@@ -295,6 +303,13 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
             const rate = Number(args[0])
             if (args.length !== 1 || !Number.isFinite(rate)) throw new Error("Usage: :U RATE (0 finishes playback)")
             control = { op: "play", rate }
+          } else if (command === "T") {
+            if (!source.server) throw new Error("Arrival retention applies only to live models")
+            const config = models[view.model]
+            if (!args.length) { editor.value = `:T ${config.idle_seconds} ${config.capacity}`; return }
+            if (args.length > 2 || args.some(s => !/^\d+$/.test(s))) throw new Error("Usage: :T SECONDS [MAX_ENTRIES]")
+            control = { op: "retention", model: view.model, idle_seconds: Number(args[0]),
+              capacity: args.length === 2 ? Number(args[1]) : config.capacity }
           } else {
             const path = editor.value.trim().replace(/^:\s*w\s*/, "")
             if (!path) throw new Error("Usage: :w NEW_FILE")
@@ -324,18 +339,28 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
           view.anchor = undefined
           view.inspecting = false
         } else if (command === "h" && !args.length) {
-          endEdit()
-          showingHelp = true
-          revision++
-          heading.content = "Commands · Esc returns to output"
-          table.content = [":s / :F   Edit display fields", ":P pkts   Rank by native sort keys", ":v        Reverse the order",
+          panel = { title: "Commands", offset: 0, lines: [":s / :F   Edit display fields", ":P pkts   Rank by native sort keys", ":v        Reverse the order",
             ":m KEY    Change this model (all its views)", ":f model EXPR / :label TEXT   Set model input filter / label",
             ":t RANGE  Replay stored input; :t clears", ":w PATH   Write matching aggregates to a new file",
-            ":U RATE   Play stored input (0 finishes)", ":u SEC    Set display interval",
+            ":U RATE   Play stored input (0 finishes)", ":u SEC    Set display interval", ":T SEC [MAX]   Set live model retention",
+            ":info     Model definition and sources",
             ":search TEXT   Find text; n/N next/previous; ? searches back",
             ":f display EXPR   Filter aggregates", "/         Edit display filter", "Tab       Switch view", "↑↓ j/k    Move one record",
-            "Enter     Inspect top record", "PgUp/PgDn Page", "\\         Pause/resume live display", "q         Quit"].join("\n")
-          return
+            "Enter     Inspect top record", "PgUp/PgDn Page", "\\         Pause/resume display", "q         Quit"] }
+        } else if (command === "info" && !args.length) {
+          const cfg = models[view.model]
+          if (!cfg) throw new Error("Wait for the reader to be ready")
+          panel = { title: `${view.model} · generation ${cfg.generation}`, offset: 0, lines: [
+            `Key: ${cfg.key}`, `Source filter: ${source.inputFilter || "all"}`, `Model filter: ${cfg.filter || "all"}`,
+            `Label: ${cfg.label || "none"}`, `Display filter: ${view.filter || "all"}`,
+            `Configured: ${new Date(cfg.changed_at * 1000).toISOString()} · after ${cfg.from_record} inputs`,
+            `Window: ${timeWindow?.expression || "all event times"}`,
+            ...(timeWindow ? [`Unix µs: ${timeWindow.start_us} – ${timeWindow.end_us}`] : []),
+            ...(cfg.capacity ? [`Retention: ${cfg.idle_seconds}s idle · ${cfg.capacity} entries`] : []),
+            `Display interval: ${refreshMs / 1000}s`, ...sources.flatMap((s, i) => [
+              `${i+1}. ${s.type}: ${s.name}`, s.replayable ? "   Replayable" : "   Forward only",
+              ...(s.capture_sha256 ? [`   SHA-256: ${s.capture_sha256}`] : [])]),
+          ] }
         } else {
           if (command !== "s" && command !== "F") throw new Error(`Unknown command: ${command} (use :h for help)`)
           const current = viewColumns(view, viewport.width)
@@ -374,8 +399,12 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
     }
     help.content = keys
     const view = views[active]
-    if (showingHelp && key.name !== "q") {
-      if (key.name === "escape") { showingHelp = false; refresh() }
+    if (panel && key.name !== "q") {
+      if (key.name === "escape") panel = undefined
+      else if (key.name === "pagedown" || key.name === "down") panel.offset += key.name === "down" ? 1 : pageSize()
+      else if (key.name === "pageup" || key.name === "up") panel.offset = Math.max(0, panel.offset - (key.name === "up" ? 1 : pageSize()))
+      else return
+      refresh()
       return
     }
     if ((source.server || playing || paused) && key.sequence === "\\") {
@@ -489,6 +518,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         available = new Set(reply.fields)
         sortFields = new Set(reply.sort_fields)
         models = reply.model_config
+        sources = reply.source_info
         timeWindow = reply.time_window
         startupFields = reply.startup_fields
         if (reply.startup_warning) help.content = reply.startup_warning
@@ -508,7 +538,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
             playing = true
             setRefreshTimer()
           }
-          for (const view of views.filter(v => reply.model_config || v.model === reply.model)) {
+          for (const view of views.filter(v => reply.model_config || (reply.op === "model" && v.model === reply.model))) {
             view.offset = 0
             view.find = undefined
             view.anchor = view.topKey = undefined
@@ -573,6 +603,9 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         ...(config.label ? [`label: ${config.label}`] : [])])
       if (view.inspecting && reply.rows[0]) {
         const values = Object.entries(reply.rows[0])
+        if (reply.top_time) {
+          values.push(["start (µs)", String(reply.top_time.start_us)], ["end (µs)", String(reply.top_time.end_us)])
+        }
         view.detailOffset = Math.min(view.detailOffset || 0, Math.max(0, values.length - pageSize()))
         heading.content = `Record ${view.offset + 1} · ${view.model} · PgDn fields · Esc returns`
         table.content = values.slice(view.detailOffset, view.detailOffset + pageSize()).map(([field, value]) =>

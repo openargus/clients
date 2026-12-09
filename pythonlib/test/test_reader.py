@@ -196,6 +196,8 @@ class ReaderTest(unittest.TestCase):
                 "-L", "-1", "-c", ",", "-s", *fields], text=True).splitlines()
             self.assertEqual(len(printed), count)
             self.assertCountEqual(printed, [row for row in reference if int(row.split(",")[1]) > 100])
+            packets = [int(row.split(",")[1]) for row in printed]
+            self.assertEqual(packets, sorted(packets, reverse=True))
 
     def test_native_time_replay_preserves_model_settings_and_rolls_back_on_error(self):
         sample = Path(__file__).with_name("argus.2024.01.09.out")
@@ -224,11 +226,19 @@ class ReaderTest(unittest.TestCase):
                 path.unlink()
                 with self.assertRaises(FileNotFoundError):
                     reader.replay()
+                path.write_bytes(self.fixture_bytes)
+                with self.assertRaisesRegex(ValueError, "capture changed"):
+                    reader.replace_model(0, "proto")
+                path.unlink()
                 self.assertEqual(reader.time_window, selection)
                 self.assertEqual(labels, reader.snapshot(fields="label"))
                 path.symlink_to(sample)
                 self.assertEqual(total, reader.replay())
                 self.assertIsNone(reader.time_window)
+                for calendar_day in ("2024/02/29", "2024/12/31"):
+                    self.assertEqual(reader.replay(calendar_day), 0)
+                    resolved = reader.time_window
+                    self.assertEqual(resolved["end_us"] - resolved["start_us"], 86400000000)
 
     def test_search_wraps_within_filtered_projection(self):
         sample = Path(__file__).with_name("argus.2024.01.09.out")
@@ -432,6 +442,28 @@ class ReaderTest(unittest.TestCase):
             reader.follow(report, interval_ms=50)
             self.assertTrue(expired.is_set())
             self.assertEqual(reader.snapshot(1)["rows"], [])
+
+    def test_live_replacement_starts_at_boundary_and_preserves_other_history(self):
+        first = self.fixture_bytes
+        next_flow = first[int.from_bytes(first[2:4], "big") * 4:]
+        changed = threading.Event()
+        def bursts(conn):
+            conn.sendall(first)
+            self.assertTrue(changed.wait(5))
+            conn.sendall(next_flow)
+
+        with live_source(bursts) as server, argusPython.Reader() as reader:
+            reader.add_server(server).start_live("daddr", "saddr", idle_seconds=0)
+            def report():
+                if reader.live_status()["records"] == 1 and not changed.is_set():
+                    reader.set_retention(0, idle_seconds=60, capacity=1)
+                    reader.replace_model(0, "proto", filter="udp", label="team=live")
+                    self.assertEqual(reader.snapshot(0)["cached"], 0)
+                    self.assertEqual(reader.snapshot(1, fields="pkts")["rows"], [("1",)])
+                    changed.set()
+            reader.follow(report, interval_ms=50)
+            self.assertEqual(reader.snapshot(0, fields="proto pkts label")["rows"], [("udp", "1", "team=live")])
+            self.assertEqual(reader.snapshot(1, fields="pkts label")["rows"], [("2", "")])
 
     def test_validation_and_compressed_rejection(self):
         with self.assertRaises(ValueError):
