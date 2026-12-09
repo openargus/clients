@@ -73,6 +73,8 @@ include/argus_config.h
 
 # pythonlib
 /pythonlib/__pycache__/
+/pythonlib/test/__pycache__/
+/examples/opentui/__pycache__/
 /pythonlib/argusWgan.py
 /pythonlib/argusWgan_wrap.c
 /pythonlib/build/

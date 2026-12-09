@@ -10,6 +10,7 @@ import re
 import sys
 from threading import Event, Thread
 import time
+from sources import add_stored_source
 
 
 MODELS = {"flows": "sid saddr daddr proto sport dport", "host-pairs": "sid saddr daddr"}
@@ -156,10 +157,10 @@ def serve(paths, server=None, input_filter=""):
                   for name, key in MODELS.items()}
         if server:
             reader.add_server(server).start_live(*MODELS.values(), idle_seconds=IDLE_SECONDS, capacity=CAPACITY)
+            sources = [{"type": "server", "name": server, "replayable": False}]
             records = 0
         else:
-            for path in paths:
-                reader.add_file(path)
+            sources = [add_stored_source(reader, path) for path in paths]
             records = reader.aggregate(*MODELS.values())
         config = os.environ.get("RA_COLOR_CONFIG")
         if config is None:
@@ -170,7 +171,7 @@ def serve(paths, server=None, input_filter=""):
             reader.set_color_config(os.path.expanduser(config))
         ready = {"type": "ready", "records": records, "fields": reader.print_fields,
                  "sort_fields": reader.sort_fields, "models": MODELS, "model_config": models,
-                 "input_filter": input_filter, "sources": [server] if server else paths,
+                 "input_filter": input_filter, "sources": [s["name"] for s in sources], "source_info": sources,
                  "source_type": "server" if server else "files", "correction": False,
                  "idle_seconds": IDLE_SECONDS if server else 0, "capacity": CAPACITY if server else None}
         try:

@@ -26,6 +26,7 @@ PyObject *argus_reader_open(char *filter, PyObject *fields,
 int argus_reader_close(PyObject *reader);
 int argus_reader_set_filter(PyObject *reader, char *filter);
 int argus_reader_add_file(PyObject *reader, char *path);
+int argus_reader_add_fd(PyObject *reader, int fd, char *label);
 int argus_reader_add_stdin(PyObject *reader);
 int argus_reader_add_server(PyObject *reader, char *server);
 PyObject *argus_reader_run(PyObject *reader, PyObject *callback);

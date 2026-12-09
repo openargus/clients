@@ -51,6 +51,7 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_close) argus_reader_close;
 %rename(_argus_reader_set_filter) argus_reader_set_filter;
 %rename(_argus_reader_add_file) argus_reader_add_file;
+%rename(_argus_reader_add_fd) argus_reader_add_fd;
 %rename(_argus_reader_add_stdin) argus_reader_add_stdin;
 %rename(_argus_reader_add_server) argus_reader_add_server;
 %rename(_argus_reader_run) argus_reader_run;
@@ -71,6 +72,7 @@ PyObject *argus_reader_open(char *filter, PyObject *fields, unsigned long batch_
 int argus_reader_close(PyObject *reader);
 int argus_reader_set_filter(PyObject *reader, char *filter);
 int argus_reader_add_file(PyObject *reader, char *path);
+int argus_reader_add_fd(PyObject *reader, int fd, char *label);
 int argus_reader_add_stdin(PyObject *reader);
 int argus_reader_add_server(PyObject *reader, char *server);
 PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
@@ -201,6 +203,11 @@ class Reader:
 
     def add_file(self, path):
         _argus_reader_add_file(self._require_open(), path)
+        return self
+
+    def add_fd(self, fd, label="capture"):
+        """Retain a duplicate of a seekable native capture; reads share its file offset."""
+        _argus_reader_add_fd(self._require_open(), fd, label)
         return self
 
     def add_stdin(self):

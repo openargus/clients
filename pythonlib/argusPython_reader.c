@@ -90,6 +90,7 @@ struct ArgusPythonReaderSource {
    struct ArgusPythonReaderSource *next;
    enum ArgusPythonReaderSourceType type;
    char *value;
+   int fd;  /* optional retained, seekable capture (including anonymous archives) */
 };
 
 struct ArgusPythonReaderBatch {
@@ -625,6 +626,8 @@ ArgusPythonReaderFreeSources(struct ArgusPythonReader *reader)
    while (source != NULL) {
       struct ArgusPythonReaderSource *next = source->next;
 
+      if (source->fd >= 0)
+         close(source->fd);
       free(source->value);
       free(source);
       source = next;
@@ -738,6 +741,7 @@ ArgusPythonReaderAddSource(struct ArgusPythonReader *reader,
       }
    }
    source->type = type;
+   source->fd = -1;
    if (reader->sources_tail == NULL)
       reader->sources = source;
    else
@@ -831,9 +835,10 @@ ArgusPythonReaderRejectCompressed(FILE *file, const char *path)
 }
 
 static int
-ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const char *path,
-                         int is_stdin)
+ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const struct ArgusPythonReaderSource *source)
 {
+   const int is_stdin = source->type == ARGUS_PYTHON_SOURCE_STDIN;
+   const char *path = is_stdin ? "-" : source->value;
    struct ArgusParserStruct *parser = reader->parser;
    struct ArgusFileInput file;
    struct ArgusInput *input;
@@ -841,6 +846,15 @@ ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const char *path,
    int read_status;
    int status = -1;
 
+   if (source->fd >= 0) {
+      struct stat st;
+      if (fstat(source->fd, &st) < 0) {
+         PyErr_SetFromErrno(PyExc_OSError);
+         return -1;
+      }
+      if (st.st_size == 0)
+         return 0;  /* a successful database query with no record blobs */
+   }
    memset(&file, 0, sizeof(file));
    file.filename = (char *)(is_stdin ? "-" : path);
    file.ostart = -1;
@@ -853,9 +867,13 @@ ArgusPythonReaderRunFile(struct ArgusPythonReader *reader, const char *path,
       return -1;
    }
    ArgusInputFromFile(input, &file);
-   if (is_stdin) {
-      /* Argus owns and closes input->file, so never pass it the host's stdin. */
-      fd = dup(fileno(stdin));
+   if (is_stdin || source->fd >= 0) {
+      /* Start each replay at the beginning. Argus owns only the duplicate. */
+      if (source->fd >= 0 && lseek(source->fd, 0, SEEK_SET) == -1) {
+         PyErr_SetFromErrnoWithFilename(PyExc_OSError, path);
+         goto done;
+      }
+      fd = dup(is_stdin ? fileno(stdin) : source->fd);
       if (fd < 0) {
          PyErr_SetFromErrno(PyExc_OSError);
          goto done;
@@ -1092,12 +1110,10 @@ ArgusPythonReaderReadSources(struct ArgusPythonReader *reader)
 
    for (source = reader->sources; source != NULL && status == 0;
         source = source->next) {
-      if (source->type == ARGUS_PYTHON_SOURCE_FILE)
-         status = ArgusPythonReaderRunFile(reader, source->value, 0);
-      else if (source->type == ARGUS_PYTHON_SOURCE_STDIN)
-         status = ArgusPythonReaderRunFile(reader, "-", 1);
-      else
+      if (source->type == ARGUS_PYTHON_SOURCE_SERVER)
          status = ArgusPythonReaderRunServer(reader, source->value);
+      else
+         status = ArgusPythonReaderRunFile(reader, source);
       if (reader->parser != NULL && !PyErr_Occurred())
          reader->parser->RaParseDone = 0;
    }
@@ -1218,6 +1234,29 @@ argus_reader_add_file(PyObject *capsule, char *path)
       return -1;
    }
    return ArgusPythonReaderAddSource(reader, ARGUS_PYTHON_SOURCE_FILE, path);
+}
+
+int
+argus_reader_add_fd(PyObject *capsule, int fd, char *label)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader)
+      return -1;
+   if (lseek(fd, 0, SEEK_CUR) == -1) {
+      PyErr_SetFromErrno(PyExc_OSError);
+      return -1;
+   }
+   int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+   if (copy < 0) {
+      PyErr_SetFromErrno(PyExc_OSError);
+      return -1;
+   }
+   if (ArgusPythonReaderAddSource(reader, ARGUS_PYTHON_SOURCE_FILE, label) < 0) {
+      close(copy);
+      return -1;
+   }
+   reader->sources_tail->fd = copy;
+   return 0;
 }
 
 int

@@ -189,7 +189,8 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
 
   const args = [join(import.meta.dir, "worker.py"), `--input-filter=${source.inputFilter || ""}`]
   if (source.server) args.push("-S", source.server)
-  const child = spawn(process.env.PYTHON || "python3", [...args, "--", ...paths])
+  const hasDatabase = paths.some(path => path.startsWith("mysql://"))
+  const child = spawn(process.env.PYTHON || "python3", [...args, "--", ...paths], { detached: hasDatabase })
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   const pageSize = () => Math.max(1, Math.min(1024, viewport.height))
   let diagnostic = ""
@@ -399,7 +400,14 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       lines.close()
       child.stdin.end()
       // An idle worker closes on EOF. Interrupt a read or a page write on quit.
-      if (source.server || records === undefined || pending !== undefined) child.kill()
+      if (source.server || records === undefined || pending !== undefined) {
+        if (hasDatabase && child.pid) {
+          // Terminate the query process as well if quit interrupts materialization.
+          try { process.kill(-child.pid, "SIGTERM") } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err
+          }
+        } else child.kill()
+      }
       resolve()
     })
     child.on("error", fail)

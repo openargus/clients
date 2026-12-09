@@ -1,6 +1,6 @@
 # Argus OpenTUI client
 
-Open one or more uncompressed Argus files, or connect to a live Argus server with `-S host[:port]`. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the source, flow and cache counts, visible range, sort key, and display filter.
+Open one or more stored Argus captures (including gzip, bzip2, and xz), a MySQL native-record table, or a live Argus server with `-S host[:port]`. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the source, flow and cache counts, visible range, sort key, and display filter.
 
 The split layout fits terminals at least 76 columns wide and 10 rows tall. Smaller terminals show compact status above the table; below six rows, that space goes to the output and prompt. Columns and page size adapt to the output pane.
 
@@ -62,6 +62,10 @@ bun run start ../../pythonlib/test/argus.2024.01.09.out
 ```
 
 For a server, for example `bun run start -S localhost:561 -- udp`, the terminating expression is a native **input** filter. It applies before either model sees the record. The reader also requests the filter remotely and falls back to local filtering if the server rejects it. `/` changes only the current tab's **display** filter. Files also accept `-r` and a terminating input filter.
+
+Stored sources may be mixed in argument order, for example `bun run start day1.argus.gz day2.argus.xz`. Compression is detected by content. For a native SQL `record` BLOB table use `bun run start -r mysql://observer@localhost/argus/flows`. This needs a MySQL-enabled `rasql` supporting `-M nocreate`: the worker uses `RASQL`, then `bin/rasql` in this checkout, then `rasql` on PATH. Build it with the repository's `--with-mysql=DIR` configure option if needed. Use MySQL client option files for credentials. Only simple database/table names are supported.
+
+Compressed and SQL sources are copied in bounded chunks into anonymous temporary files for replay. Allow temporary disk space for the expanded native captures. Replaying these sources does not run the query or decompression again. Plain-file replay reopens the original path.
 
 Live mode requests a page every second. Press **\\** to pause automatic display updates; acquisition, model updates, expiry, and connection recovery continue. Manual navigation or commands can still request a fresh page. Press **\\** again to resume. The last displayed page remains visible during a connection attempt. Reconnects use the same caches, with backoff from 1 to 30 seconds. Records retransmitted by a server count as new observations.
 

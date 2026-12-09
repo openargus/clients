@@ -14,6 +14,12 @@ Requests and replies are ordered. A consumer sends one request and reads its rep
 
 `{"op":"model","model":"flows","key":"sid saddr"}` replaces only that model; it does not name a visual tab. File replay finishes before the new cache is installed; a live replacement starts with the next observation. `ready.model_config`, subsequent page `config`, and the control `result` identify the key, generation, time of change, and accepted input count before this generation began (`from_record`). `{"op":"export","model":"flows","path":"out.argus","filter":"udp","sort":"bytes"}` atomically publishes a new capture. Both commands return `result` or `error` and are executed once per request. Explicit file replay, projection sorting, and export are synchronous operations at the reader boundary; a large export can delay ingestion.
 
+### Stored source capabilities
+
+`ready.source_info` describes each source in input order: `type` (`file`, `gzip`, `bzip2`, `xz`, `mysql`, or `server`), `name`, and `replayable`. File-backed inputs include byte size and modification time in nanoseconds. Materialized inputs include the SHA-256 of the native capture supplied to the reader. Database names omit user information. SQL uses the native Argus `rasql -M nocreate` reader; Python does not parse or synthesize binary records. Compression uses the Python standard library codecs. `Reader.add_fd()` retains a seekable descriptor so temporary captures survive view/model changes but disappear when the worker closes. A zero-length staged SQL result represents an empty table.
+
+`python3 examples/opentui/test_sources.py` compares mixed compressed/plain collections and model replay. `ARGUS_TEST_MYSQL=1 python3 examples/opentui/test_sources.py` also creates a disposable socket-only MySQL instance and verifies both model pages and replay against equivalent files using a SELECT-only account. This optional integration test requires `mysqld`, `mysql` and `rasql`.
+
 ## Live checkpoint validation
 
 `make -C pythonlib test` checks two bursts on one loopback connection against both complete file models, bounded capacity and expiry during silence. File parity is independently checked with `racluster -M nocorrect`. `bun test` in this directory checks typed input during live updates, display pause, continued acquisition and recovery, as well as the original file workflows.
