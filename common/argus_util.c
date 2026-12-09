@@ -31563,7 +31563,7 @@ ArgusParseTimeArg(char **argp, char *args[], int ind, struct tm *tm,
 int RaDaysInAMonth[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
 int
-ArgusCheckTimeFormat (struct tm *tm, char *str)
+ArgusParseTimeWindow (struct tm *tm, char *str)
 {
    int retn = 0, startfrac = 0, lastfrac = 0;
    char *ptr, buf[132];
@@ -31595,14 +31595,15 @@ ArgusCheckTimeFormat (struct tm *tm, char *str)
 
          *ptr++ = '\0';
 
-         while (isspace((int) buf[strlen(buf) - 1]))
+         while (*buf && isspace((unsigned char)buf[strlen(buf) - 1]))
             buf[strlen(buf) - 1] = 0;
          while (isspace((int) *ptr))
             ptr++;
 
          if ((retn = ArgusParseTime (&ArgusParser->RaWildCardDate, &ArgusParser->RaStartFilter, tm, buf, ' ', &startfrac, 0)) > 0) {
             bcopy(&ArgusParser->RaStartFilter, tm, sizeof(*tm));
-            ArgusParseTime (&ArgusParser->RaWildCardDate, &ArgusParser->RaLastFilter, tm, ptr, mode, &lastfrac, 1);
+            if (ArgusParseTime (&ArgusParser->RaWildCardDate, &ArgusParser->RaLastFilter, tm, ptr, mode, &lastfrac, 1) < 0)
+               return -1;
          }
 
          if (retn >= 0)
@@ -31663,9 +31664,7 @@ ArgusCheckTimeFormat (struct tm *tm, char *str)
          if (!((ArgusParser->lasttime_t.tv_sec  > ArgusParser->startime_t.tv_sec) ||
               ((ArgusParser->lasttime_t.tv_sec == ArgusParser->startime_t.tv_sec) &&
               ((ArgusParser->lasttime_t.tv_usec > ArgusParser->startime_t.tv_usec))))) {
-            ArgusLog (LOG_ERR, "error: invalid time range startime_t %d.%06d lasttime_t %d.%06d\n",
-                    (int)ArgusParser->startime_t.tv_sec, (int)ArgusParser->startime_t.tv_usec,
-                    (int)ArgusParser->lasttime_t.tv_sec, (int)ArgusParser->lasttime_t.tv_usec);
+            return -ERANGE;
          }
       }
 #ifdef ARGUSDEBUG
@@ -31675,11 +31674,23 @@ ArgusCheckTimeFormat (struct tm *tm, char *str)
 #endif
    } else {
 #ifdef ARGUSDEBUG
-   ArgusDebug (1, "ArgusCheckTimeFormat (%p) string too long (> 128)\n", tm);
+      ArgusDebug (1, "ArgusCheckTimeFormat (%p) string too long (> 128)\n", tm);
 #endif
+      return -1;
    }
 
    return (retn);
+}
+
+int
+ArgusCheckTimeFormat (struct tm *tm, char *str)
+{
+   int result = ArgusParseTimeWindow(tm, str);
+   if (result == -ERANGE)
+      ArgusLog (LOG_ERR, "error: invalid time range startime_t %d.%06d lasttime_t %d.%06d\n",
+                (int)ArgusParser->startime_t.tv_sec, (int)ArgusParser->startime_t.tv_usec,
+                (int)ArgusParser->lasttime_t.tv_sec, (int)ArgusParser->lasttime_t.tv_usec);
+   return result;
 }
 
 int
@@ -31874,6 +31885,9 @@ ArgusCheckTime(struct ArgusParserStruct *parser, struct ArgusRecordStruct *ns,
          }
       } else {
          struct timeval tvbuf, *tvp = &tvbuf;
+
+         if (!dtime)
+            return ArgusTimeRangeNegation != 0;
 
          tvp->tv_sec  = dtime->src.start.tv_sec;
          tvp->tv_usec = dtime->src.start.tv_usec;

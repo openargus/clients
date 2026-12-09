@@ -11737,6 +11737,7 @@ ArgusDeleteAggregator (struct ArgusParserStruct *parser, struct ArgusAggregatorS
 
    if (agg->modelstr)
       free(agg->modelstr);
+   free(agg->labelstr);
 
    if (agg->filterstr) {
       free(agg->filterstr);

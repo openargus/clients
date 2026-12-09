@@ -9,15 +9,15 @@ Status describes the operator-visible OpenTUI implementation. References: [`rato
 | Manage live sources | Partial | `-S host[:port]` uses the native reader, with connection state, retries and continuous caches. No interactive connect/drop or simultaneous servers. |
 | Browse independent models | Supported | Flow and host-pair caches share one input; Flows and Flow volume share one model. Each view has independent columns, filter, ranking and position. |
 | Change aggregation (`:m`, `-M`) | Partial | `:m` replaces one model and updates its generation for all referencing views. Stored input replays; live input starts at the next observation. Six directed key components are supported. Matrix, address masks, reverse-flow correction and other parser-wide modes are not exposed. |
-| Apply display, local and remote filters | Partial | `:f display` or `/` changes only the view. `-- EXPR` is an input filter: on a server it is also requested remotely with native local fallback. No interactive replacement of independent remote and local filters. |
+| Apply display, local and remote filters | Partial | `:f display` or `/` changes only the view. `:f model` changes one model's input filter. `-- EXPR` is a source input filter: on a server it is also requested remotely with native local fallback. No interactive replacement of the remote filter. |
 | Choose fields and formatting | Partial | `:s`/`:F` replace, append, insert, remove or set display widths. Values use native printers. Custom printf formats, field index expressions and interactive name/precision controls are absent. |
 | Rank records | Supported for native sort keywords | `:P` takes ordered sort keys, `:v` reverses order; `s` remains a packet/byte shortcut. No sort address-prefix modifiers. |
 | Load operator defaults | Partial | Opening Flows honors `RA_FIELD_SPECIFIER` in `~/.rarc`. Other directives such as `RA_SORT_ALGORITHMS` are not loaded. |
-| Color and label records | Partial | Ordered native `~/.racolor.conf` matches include `cont` and visible-field overrides. Existing labels can be inspected. Interactive enrichment, local-address coloring and event correlation are absent. |
-| Navigate and inspect | Partial | Arrows, `j`/`k`, pages, native-key anchoring and Enter/Esc detail inspection. `/` edits a display filter; it is not `ratop`'s text search. |
+| Color and label records | Partial | Ordered native `~/.racolor.conf` matches include `cont` and visible-field overrides. `:label` enriches a model's records before merging; labels survive export. Local-address coloring and event correlation are absent. |
+| Navigate and inspect | Partial | Arrows, `j`/`k`, pages, native-key anchoring and Enter/Esc detail inspection. `:search`, `?` and `n`/`N` find literal text in displayed fields. `/` remains the display filter; regex search is not supported. |
 | Monitor status and use help | Partial | Source, connection state, counts, visible range, model sort/filter, retention losses and `:h`. No interactive debug levels. |
 | Expire, refresh and pause | Partial | Native live report boundaries, arrival-idle timeout and least-recently-updated eviction. `\` pauses automatic display refresh only. The worker and UI have independent reporting and refresh cadences. |
-| Historical time controls | Partial | Replay from the start to change a model. No interactive `:t` time range or `:U` event-time playback rate in the baseline stored browser. |
+| Historical time controls | Partial | `-t` and interactive `:t` apply native time selection before modeling. All stored sources can be replayed from the start into the selected window; no indexed seeks. |
 | Write native Argus records | Supported | `:w FILE` exports the complete filtered, sorted projection as native records. Atomically creates a new capture; never overwrites an existing file. |
 
 ## Native binding decisions and evidence

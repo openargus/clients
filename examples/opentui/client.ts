@@ -9,12 +9,18 @@ import { createScreen } from "./screen"
 
 interface Column { name: string; width?: number }
 type Row = Record<string, string>
-interface SourceOptions { server?: string; inputFilter?: string }
+interface SourceOptions { server?: string; inputFilter?: string; timeRange?: string }
+interface ModelConfig { key: string; filter: string; label: string; generation: number }
+interface TimeWindow { expression: string; start_us: number; end_us: number }
+type Control =
+  | { op: "model"; model: string; key?: string; label?: string; filter?: string }
+  | { op: "export"; model: string; path: string; filter: string; sort: string; reverse?: boolean }
+  | { op: "time"; range: string }
 interface LiveStats { records?: number; state?: string; detail?: string; connections?: number; expired?: number; evicted?: number }
 type Reply =
-  | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; models: Record<string, string>; startup_fields?: string[]; startup_warning?: string }
-  | { type: "result"; op: string; model?: string; config?: { key: string }; message: string }
-  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; top_key?: string; colors?: string[] } & LiveStats)
+  | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; model_config: Record<string, ModelConfig>; time_window: TimeWindow | null; startup_fields?: string[]; startup_warning?: string }
+  | { type: "result"; op: string; model?: string; config?: ModelConfig; model_config?: Record<string, ModelConfig>; records?: number; message: string; time_window?: TimeWindow | null }
+  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; top_key?: string; found?: boolean; colors?: string[] } & LiveStats)
   | ({ type: "error"; message: string } & LiveStats)
 
 interface View {
@@ -26,6 +32,8 @@ interface View {
   detailOffset?: number
   topKey?: string
   anchor?: string
+  search?: string
+  find?: { search: string; backwards: boolean }
   filter: string
   offset: number
   matched: number
@@ -165,11 +173,13 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   let active = 0
   let available = new Set<string>()
   let sortFields = new Set<string>()
-  let models: Record<string, string> = {}
-  let control: { op: "model" | "export"; model: string; key?: string; path?: string; filter?: string; sort?: string; reverse?: boolean } | undefined
+  let models: Record<string, ModelConfig> = {}
+  let timeWindow: TimeWindow | null = null
+  let control: Control | undefined
+  let manualRefresh = false
   let showingHelp = false
   let startupFields: string[] | undefined
-  let editing: "filter" | "command" | undefined
+  let editing: "filter" | "command" | "search" | undefined
   let records: number | undefined
   let revision = 0
   let pending: { revision: number; columns: Column[]; control?: boolean } | undefined
@@ -188,6 +198,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   help.content = keys
 
   const args = [join(import.meta.dir, "worker.py"), `--input-filter=${source.inputFilter || ""}`]
+  if (source.timeRange) args.push(`-t${source.timeRange}`)
   if (source.server) args.push("-S", source.server)
   const hasDatabase = paths.some(path => path.startsWith("mysql://"))
   const child = spawn(process.env.PYTHON || "python3", [...args, "--", ...paths], { detached: hasDatabase })
@@ -211,6 +222,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       return
     }
     if (pending !== undefined || closed || !viewport.width || !viewport.height) return
+    manualRefresh = false
     if (startupFields?.length) {
       const flows = views[0]
       try {
@@ -225,13 +237,23 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
     child.stdin.write(JSON.stringify({
       model: view.model, filter: view.filter, sort: view.sort, reverse: !!view.reverse,
       offset: view.offset, limit: view.inspecting ? 1 : pageSize(), identify: true, anchor: view.anchor,
+      ...view.find,
       fields: view.inspecting ? [...new Set([...fields, ..."sid stime ltime dur saddr sport daddr dport proto spkts dpkts sbytes dbytes state label".split(" ")])] : fields,
     }) + "\n")
   }
 
   function refresh() {
     revision++
+    manualRefresh = true
     request()
+  }
+
+  function find(view: View, text: string, backwards: boolean) {
+    if (!text) throw new Error("No search text")
+    view.search = text
+    view.find = { search: text, backwards }
+    view.inspecting = false
+    view.anchor = view.topKey
   }
 
   function endEdit() {
@@ -247,17 +269,26 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       const [command, ...args] = editor.value.trim().replace(/^:/, "").trim().split(/\s+/)
       if (!command) return endEdit()
       try {
-        if (command === "m" || command === "w") {
+        if (["m", "label", "t", "w"].includes(command) || (command === "f" && args[0] === "model")) {
           if (!available.size) throw new Error("Wait for the reader to be ready")
-          if (control || pending?.control) throw new Error("A model or export command is still running")
+          if (control || pending?.control) throw new Error("A worker command is still running")
           if (command === "m") {
-            if (!args.length) { editor.value = `:m ${models[view.model]} `; return }
+            if (!args.length) { editor.value = `:m ${models[view.model].key} `; return }
             control = { op: "model", model: view.model, key: args.join(" ") }
+          } else if (command === "label") {
+            control = { op: "model", model: view.model, label: args.join(" ") }
+          } else if (command === "f") {
+            control = { op: "model", model: view.model, filter: args.slice(1).join(" ") }
+          } else if (command === "t") {
+            if (source.server) throw new Error("Historical time selection requires a stored source")
+            control = { op: "time", range: args.join(" ") }
           } else {
             const path = editor.value.trim().replace(/^:\s*w\s*/, "")
             if (!path) throw new Error("Usage: :w NEW_FILE")
             control = { op: "export", model: view.model, path, filter: view.filter, sort: view.sort, reverse: view.reverse }
           }
+        } else if (command === "search") {
+          find(view, args.join(" ") || view.search || "", false)
         } else if (command === "P") {
           if (!args.length) { editor.value = `:P ${view.sort} `; return }
           if (args.length > 91 || args.some(name => !sortFields.has(name))) throw new Error("Unknown or excessive sort fields (:P)")
@@ -279,7 +310,9 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
           revision++
           heading.content = "Commands · Esc returns to output"
           table.content = [":s / :F   Edit display fields", ":P pkts   Rank by native sort keys", ":v        Reverse the order",
-            ":m KEY    Change this model (all its views)", ":w PATH   Write matching aggregates to a new file",
+            ":m KEY    Change this model (all its views)", ":f model EXPR / :label TEXT   Set model input filter / label",
+            ":t RANGE  Replay stored input; :t clears", ":w PATH   Write matching aggregates to a new file",
+            ":search TEXT   Find text; n/N next/previous; ? searches back",
             ":f display EXPR   Filter aggregates", "/         Edit display filter", "Tab       Switch view", "↑↓ j/k    Move one record",
             "Enter     Inspect top record", "PgUp/PgDn Page", "\\         Pause/resume live display", "q         Quit"].join("\n")
           return
@@ -298,6 +331,9 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         help.content = (error as Error).message
         return
       }
+    } else if (editing === "search") {
+      const text = editor.value || view.search
+      if (text) find(view, text, true)
     } else {
       view.filter = editor.value.trim()
       view.offset = 0
@@ -325,9 +361,15 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
     if (source.server && key.sequence === "\\") {
       key.preventDefault()
       paused = !paused
+      manualRefresh = false
       revision++
       updateStatus(facts)
       if (!paused) request()
+      return
+    }
+    if (key.sequence === "n" || key.sequence === "N") {
+      if (view.search) { find(view, view.search, key.sequence === "N"); refresh() }
+      else help.content = "Use :search TEXT first"
       return
     }
     switch (key.name) {
@@ -371,12 +413,12 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         break
       }
       default:
-        if (key.sequence !== "/" && key.sequence !== ":" && key.name !== ":") return
+        if (key.sequence !== "/" && key.sequence !== "?" && key.sequence !== ":" && key.name !== ":") return
         key.preventDefault()
-        editing = key.sequence === "/" ? "filter" : "command"
-        help.content = `${editing === "filter" ? "Filter" : "Command"}   Enter apply   Esc cancel`
-        editor.placeholder = editing === "filter" ? "Argus display filter (empty shows all)" : ":s field ..."
-        editor.value = editing === "filter" ? view.filter : ":"
+        editing = key.sequence === "/" ? "filter" : key.sequence === "?" ? "search" : "command"
+        help.content = `${editing}   Enter apply   Esc cancel`
+        editor.placeholder = editing === "filter" ? "Argus display filter (empty shows all)" : editing === "search" ? "Find previous text" : ":s field ..."
+        editor.value = editing === "filter" ? view.filter : editing === "search" ? (view.search || "") : ":"
         editor.focus()
         return
     }
@@ -426,7 +468,8 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         records = reply.records
         available = new Set(reply.fields)
         sortFields = new Set(reply.sort_fields)
-        models = reply.models
+        models = reply.model_config
+        timeWindow = reply.time_window
         startupFields = reply.startup_fields
         if (reply.startup_warning) help.content = reply.startup_warning
         request()
@@ -436,10 +479,14 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       const sent = pending
       pending = undefined
       if (reply.type === "result" || sent?.control) {
-        if (reply.type === "result" && reply.model && reply.config) {
-          models[reply.model] = reply.config.key
-          for (const view of views.filter(v => v.model === reply.model)) {
+        if (reply.type === "result") {
+          if (reply.config && reply.model) models[reply.model] = reply.config
+          if (reply.model_config) models = reply.model_config
+          if (reply.time_window !== undefined) timeWindow = reply.time_window
+          if (reply.records !== undefined) records = reply.records
+          for (const view of views.filter(v => reply.op === "time" || v.model === reply.model)) {
             view.offset = 0
+            view.find = undefined
             view.anchor = view.topKey = undefined
             view.inspecting = false
           }
@@ -449,10 +496,11 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         return
       }
       if (!sent || sent.revision !== revision) {
-        if (!paused || control) request()
+        if (!paused || control || manualRefresh) request()
         return
       }
       const view = views[active]
+      view.find = undefined
       if (reply.records !== undefined) records = reply.records
       const readCount = `${records} ${records === 1 ? "flow" : "flows"} read`
       const connection = reply.state ? [reply.state, ...(reply.detail ? [reply.detail] : [])] : []
@@ -464,6 +512,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         return
       }
       view.matched = reply.matched
+      if (reply.found === false && !editing) help.content = `Text not found: ${view.search}`
       if (view.inspecting && view.anchor && reply.top_key !== view.anchor) {
         view.inspecting = false
         view.anchor = undefined
@@ -481,7 +530,10 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       }
       const range = reply.rows.length ? `${view.offset + 1}–${view.offset + reply.rows.length}` : "0"
       const retention = reply.state ? [`${reply.expired} expired · ${reply.evicted} evicted`] : []
-      updateStatus([...connection, `${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`, ...retention])
+      const config = models[view.model]
+      updateStatus([...connection, `${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`, ...retention,
+        ...(timeWindow ? [`time: ${timeWindow.expression}`] : []), ...(config.filter ? [`model filter: ${config.filter}`] : []),
+        ...(config.label ? [`label: ${config.label}`] : [])])
       if (view.inspecting && reply.rows[0]) {
         const values = Object.entries(reply.rows[0])
         view.detailOffset = Math.min(view.detailOffset || 0, Math.max(0, values.length - pageSize()))
@@ -499,7 +551,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   })
 }
 
-const usage = "Usage: bun run client.ts ([-r] FILE [FILE ...] | -S HOST[:PORT]) [-- INPUT_FILTER]"
+const usage = "Usage: bun run client.ts ([-t RANGE] [-r] SOURCE [SOURCE ...] | -S HOST[:PORT]) [-- INPUT_FILTER]"
 
 export function parseSource(args: string[]) {
   const paths: string[] = [], source: SourceOptions = {}
@@ -508,7 +560,10 @@ export function parseSource(args: string[]) {
       source.inputFilter = args.slice(i + 1).join(" ")
       break
     }
-    if (args[i] === "-S") {
+    if (args[i] === "-t") {
+      if (source.timeRange || !args[i+1] || args[i+1] === "--") throw new Error(usage)
+      source.timeRange = args[++i]
+    } else if (args[i] === "-S") {
       if (source.server || !args[i+1] || args[i+1].startsWith("-")) throw new Error(usage)
       source.server = args[++i]
     } else if (args[i] === "-r") {
@@ -520,6 +575,7 @@ export function parseSource(args: string[]) {
     }
   }
   if (Boolean(paths.length) === Boolean(source.server)) throw new Error(usage)
+  if (source.timeRange && source.server) throw new Error("Historical time selection requires a stored source")
   return { paths, source }
 }
 

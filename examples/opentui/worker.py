@@ -53,15 +53,27 @@ def page_reply(reader, models, line, status=None):
         op = request.pop("op", "page")
         if op == "status" and status is not None:
             return {"type": "status", **status}
+        if op == "time":
+            count = reader.replay(request["range"])
+            changed_at = time.time()
+            for config in models.values():
+                config.update(generation=config["generation"] + 1, changed_at=changed_at)
+            return {"type": "result", "op": op, "model_config": models, "records": count,
+                    "time_window": reader.time_window, "message": f"Replayed {count} flows"}
         model = request.pop("model", None)
         index = request.pop("index", 0) if model is None else tuple(models).index(model)
         if not isinstance(index, int) or not 0 <= index < len(models):
             raise ValueError("unknown model index")
         model = tuple(models)[index]
         if op == "model":
-            key = request["key"]
-            reader.replace_model(index, key)
-            models[model] = {"key": key, "generation": models[model]["generation"] + 1,
+            config = models[model]
+            key = request.get("key", config["key"])
+            expression = request.get("filter", config["filter"])
+            label = request.get("label", config["label"])
+            if not all(isinstance(s, str) and "\0" not in s for s in (key, expression, label)):
+                raise ValueError("model key, filter and label must be text")
+            reader.replace_model(index, key, filter=expression, label=label)
+            models[model] = {"key": key, "filter": expression, "label": label, "generation": config["generation"] + 1,
                              "from_record": status["records"] if status else 0, "changed_at": time.time()}
             return {"type": "result", "model": model, "config": models[model], "op": op,
                     "message": f"{model}: {key} ({'from now' if status else 'files replayed'})"}
@@ -78,7 +90,8 @@ def page_reply(reader, models, line, status=None):
             fields = fields.split()
         page = reader.snapshot(index, fields=fields, **request)
         page["rows"] = [dict(zip(fields, row)) for row in page["rows"]]
-        return {"type": "page", "model": model, "config": models[model], **page, **(status or {})}
+        return {"type": "page", "model": model, "config": models[model], "time_window": reader.time_window,
+                **page, **(status or {})}
     except (TypeError, ValueError, KeyError, IndexError, OSError, OverflowError) as exc:
         return {"type": "error", "message": str(exc), **(status or {})}
 
@@ -143,7 +156,7 @@ def serve_live(reader, models):
         delay = min(30, delay * 2)
 
 
-def serve(paths, server=None, input_filter=""):
+def serve(paths, server=None, input_filter="", time_range=""):
     # Prefer the extension built in this checkout to a system installation.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pythonlib"))
     from argusPython import Reader
@@ -153,7 +166,7 @@ def serve(paths, server=None, input_filter=""):
 
     with Reader(filter=input_filter) as reader:
         started = time.time()
-        models = {name: {"key": key, "generation": 1, "from_record": 0, "changed_at": started}
+        models = {name: {"key": key, "filter": "", "label": "", "generation": 1, "from_record": 0, "changed_at": started}
                   for name, key in MODELS.items()}
         if server:
             reader.add_server(server).start_live(*MODELS.values(), idle_seconds=IDLE_SECONDS, capacity=CAPACITY)
@@ -161,7 +174,7 @@ def serve(paths, server=None, input_filter=""):
             records = 0
         else:
             sources = [add_stored_source(reader, path) for path in paths]
-            records = reader.aggregate(*MODELS.values())
+            records = reader.aggregate(*MODELS.values(), time_range=time_range)
         config = os.environ.get("RA_COLOR_CONFIG")
         if config is None:
             default_config = Path.home() / ".racolor.conf"
@@ -170,7 +183,7 @@ def serve(paths, server=None, input_filter=""):
         if config:
             reader.set_color_config(os.path.expanduser(config))
         ready = {"type": "ready", "records": records, "fields": reader.print_fields,
-                 "sort_fields": reader.sort_fields, "models": MODELS, "model_config": models,
+                 "sort_fields": reader.sort_fields, "models": MODELS, "model_config": models, "time_window": reader.time_window,
                  "input_filter": input_filter, "sources": [s["name"] for s in sources], "source_info": sources,
                  "source_type": "server" if server else "files", "correction": False,
                  "idle_seconds": IDLE_SECONDS if server else 0, "capacity": CAPACITY if server else None}
@@ -188,12 +201,15 @@ def serve(paths, server=None, input_filter=""):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("-S", dest="server")
+    cli.add_argument("-t", dest="time_range", default="")
     cli.add_argument("--input-filter", default="")
     cli.add_argument("paths", nargs="*")
     args = cli.parse_args()
     if bool(args.paths) == bool(args.server):
         cli.error("provide files or one -S server")
     try:
-        serve(args.paths, args.server, args.input_filter)
+        if args.server and args.time_range:
+            cli.error("historical time selection requires a stored source")
+        serve(args.paths, args.server, args.input_filter, args.time_range)
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
         sys.exit(f"Argus reader: {exc}")

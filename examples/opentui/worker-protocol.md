@@ -16,6 +16,10 @@ Requests and replies are ordered. A consumer sends one request and reads its rep
 
 ### Stored source capabilities
 
+Model requests accept optional `key`, `filter` and `label`; omitted settings keep their values. The native aggregator filters input before merging and labels its own record copies. Its full configuration appears in `model_config` and each page's `config`. Page requests accept optional `search` and `backwards`: search native-formatted values one row beyond `anchor` (or `offset`), wrap once, return `found` and the resulting page. A miss leaves the start unchanged.
+
+Stored sessions accept `-t RANGE` at startup and `{"op":"time","range":"2024/01/09.10:00+1h"}` after startup. An empty range clears the selection. All model generations are rebuilt together in input order using the native `ra -t` intersection test before aggregation. Changes take effect only after successful replay. `time_window` in `ready`, pages and time results is null or contains the original expression, resolved `start_us` and `end_us` (Unix microseconds), and the native `wildcard_mask`. Relative expressions resolve at selection time; changing a single model retains those resolved bounds.
+
 `ready.source_info` describes each source in input order: `type` (`file`, `gzip`, `bzip2`, `xz`, `mysql`, or `server`), `name`, and `replayable`. File-backed inputs include byte size and modification time in nanoseconds. Materialized inputs include the SHA-256 of the native capture supplied to the reader. Database names omit user information. SQL uses the native Argus `rasql -M nocreate` reader; Python does not parse or synthesize binary records. Compression uses the Python standard library codecs. `Reader.add_fd()` retains a seekable descriptor so temporary captures survive view/model changes but disappear when the worker closes. A zero-length staged SQL result represents an empty table.
 
 `python3 examples/opentui/test_sources.py` compares mixed compressed/plain collections and model replay. `ARGUS_TEST_MYSQL=1 python3 examples/opentui/test_sources.py` also creates a disposable socket-only MySQL instance and verifies both model pages and replay against equivalent files using a SELECT-only account. This optional integration test requires `mysqld`, `mysql` and `rasql`.
@@ -33,3 +37,5 @@ On the development macOS host, each fresh worker received `pythonlib/test/argus.
 | 4 | 77,036 | 939.0 | 1.30 |
 
 Reproduce from the repository root: `PYTHONPATH=pythonlib python3 pythonlib/test/bench_live.py 2` (also run with `1` and `4`). On the one-model run, one pass peaked at 910.6 MiB versus 913.0 MiB after 100 passes over the same key set. These are record-count bounds and sample measurements, not a byte limit or an end-to-end latency guarantee.
+
+On the same development host, a stored two-model read of the sample took 144 ms; a missing literal searched across all eight default fields on 10,968 flow aggregates in 21 ms. Replaying the `2024/01/09.10:00+1h` selection took 27 ms (383 inputs in the development timezone). These timings include projection or replay work in `Reader`, not terminal rendering.

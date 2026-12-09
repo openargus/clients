@@ -32,10 +32,12 @@ int argus_reader_add_server(PyObject *reader, char *server);
 PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
-PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range);
+PyObject *argus_reader_replay(PyObject *reader, char *range);
+PyObject *argus_reader_time_window(PyObject *reader);
 int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
-int argus_reader_replace_model(PyObject *reader, int index, PyObject *key);
+int argus_reader_replace_model(PyObject *reader, int index, PyObject *key, char *filter, char *label);
 PyObject *argus_reader_live_status(PyObject *reader);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
@@ -43,6 +45,6 @@ PyObject *argus_reader_sort_fields(void);
 PyObject *argus_reader_export(PyObject *reader, int index, char *filter, char *sort, int reverse, int fd);
 PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter,
                                 int offset, int limit, char *sort, PyObject *fields,
-                                int reverse, PyObject *anchor, int identify);
+                                int reverse, PyObject *anchor, int identify, PyObject *search, int backwards);
 
 #endif

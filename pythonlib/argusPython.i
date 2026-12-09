@@ -58,6 +58,8 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_run_batches) argus_reader_run_batches;
 %rename(_argus_reader_remote_filter_fallback) argus_reader_remote_filter_fallback;
 %rename(_argus_reader_aggregate) argus_reader_aggregate;
+%rename(_argus_reader_replay) argus_reader_replay;
+%rename(_argus_reader_time_window) argus_reader_time_window;
 %rename(_argus_reader_start_live) argus_reader_start_live;
 %rename(_argus_reader_follow) argus_reader_follow;
 %rename(_argus_reader_replace_model) argus_reader_replace_model;
@@ -79,16 +81,18 @@ PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 
-PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
+PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range);
+PyObject *argus_reader_replay(PyObject *reader, char *range);
+PyObject *argus_reader_time_window(PyObject *reader);
 int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
-int argus_reader_replace_model(PyObject *reader, int index, PyObject *key);
+int argus_reader_replace_model(PyObject *reader, int index, PyObject *key, char *filter, char *label);
 PyObject *argus_reader_live_status(PyObject *reader);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
 PyObject *argus_reader_sort_fields(void);
 PyObject *argus_reader_export(PyObject *reader, int index, char *filter, char *sort, int reverse, int fd);
-PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort, PyObject *fields, int reverse, PyObject *anchor, int identify);
+PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort, PyObject *fields, int reverse, PyObject *anchor, int identify, PyObject *search, int backwards);
 
 %pythoncode %{
 import warnings as _warnings
@@ -239,9 +243,17 @@ class Reader:
 
     batches = run_batches
 
-    def aggregate(self, *keys):
+    def aggregate(self, *keys, time_range=""):
         """Read files once into independently keyed native caches; retain until close()."""
-        return _argus_reader_aggregate(self._require_open(), keys)
+        return _argus_reader_aggregate(self._require_open(), keys, time_range)
+
+    def replay(self, time_range=""):
+        """Rebuild all models from stored input with a new native event-time selection."""
+        return _argus_reader_replay(self._require_open(), time_range)
+
+    @property
+    def time_window(self):
+        return _argus_reader_time_window(self._require_open())
 
     snapshot_fields = ("sid", "saddr", "sport", "daddr", "dport", "proto", "pkts", "bytes")
 
@@ -258,9 +270,9 @@ class Reader:
         """Report flow inputs and removals across models at this arrival-time boundary."""
         return _argus_reader_live_status(self._require_open())
 
-    def replace_model(self, index, key):
+    def replace_model(self, index, key, *, filter=None, label=None):
         """Replay files into a replacement cache, or start it empty on a live source."""
-        _argus_reader_replace_model(self._require_open(), index, key)
+        _argus_reader_replace_model(self._require_open(), index, key, filter, label)
 
     def export(self, path, index=0, filter="", sort="pkts", reverse=False):
         """Publish a new native capture of all matching aggregates; never overwrite a file."""
@@ -280,7 +292,7 @@ class Reader:
         return self
 
     def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts", fields=None,
-                 reverse=False, anchor=None, identify=False):
+                 reverse=False, anchor=None, identify=False, search=None, backwards=False):
         """Return counts, rows in requested print-field order (default: snapshot_fields), and optional colors."""
         if fields is None:
             fields = self.snapshot_fields
@@ -289,7 +301,7 @@ class Reader:
         if anchor is not None:
             anchor = bytes.fromhex(anchor)
         page = _argus_reader_snapshot(self._require_open(), index, filter, offset, limit, sort,
-                                      tuple(fields), reverse, anchor, identify)
+                                      tuple(fields), reverse, anchor, identify, search, backwards)
         if page.get("top_key") is not None:
             page["top_key"] = page["top_key"].hex()
         return page

@@ -39,8 +39,11 @@ Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 
 * `:P bytes pkts` uses native sort keys in order; `:v` reverses the order. `:f display udp` is equivalent to entering `udp` at the `/` prompt. `:h` opens help.
 * `j`/`k` or the arrows move the top record. **Enter** inspects it; **PgUp/PgDn** page its fields, **Esc** returns. In a scrolled live view or inspection, the native aggregation key keeps the same record in sight if its rank changes. If an inspected record disappears, the table resumes.
+* `:search TEXT` finds the next occurrence in the active view's native-formatted columns (before terminal truncation). `?` searches backward. `n`/`N` repeat forward/backward, wrapping once. Text is literal and case-sensitive; a miss keeps the current position.
 * `:m` edits the current model key; for example, `:m sid saddr`. This changes **all tabs using that model**. Stored files are replayed into a replacement cache; live changes start empty at the next report boundary. The other model keeps its history. Supported key components are `sid`, `saddr`, `daddr`, `proto`, `sport`, and `dport`.
 * `:w FILE` writes **all** aggregates matching the active display filter, in display order, as a new native Argus capture. Column selection and page size do not limit the export. An existing file is preserved.
+* `:f model udp` filters observations entering this model. `:label team=ops` attaches a native Argus label as those records are modeled. These have the same replay/live boundary as `:m`, preserve the other model, and affect all tabs sharing the changed model. Omit the expression or label to clear it. `:s +label` displays the label, which is also included in binary exports.
+* `:t 2024/01/09.10:00+1h` replays **all models** over that native Argus event-time range. `:t` by itself restores the entire input. Use `-t RANGE` at startup to select a window on the first read. These commands work with plain, compressed and materialized database sources; a live server cannot rewind. A failed replay keeps the previous models.
 
 ## Build and run
 

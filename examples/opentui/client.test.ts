@@ -135,6 +135,18 @@ test("ratop sort and filter commands, help, and native record inspection", async
     await command(`w ${resolve(home, "export.argus")}`)
     await ui.waitForFrame(f => f.includes("Wrote 1 aggregates"))
     expect(readFileSync(resolve(home, "export.argus")).length).toBeGreaterThan(0)
+    await command("label team=ops")
+    await ui.waitForFrame(f => f.includes("label: team=ops"))
+    await command("search absent")
+    await ui.waitForFrame(f => f.includes("Text not found: absent"))
+    await command("f model tcp")
+    await ui.waitForFrame(f => f.includes("No matching rows"))
+    ui.mockInput.pressTab()
+    await ui.waitForFrame(f => f.includes("[Host pairs]") && f.includes("30.0.0.2"))
+    await command("t 2001/02/03")
+    await ui.waitForFrame(f => f.includes("Replayed 0 flows") && f.includes("0 cached"))
+    await command("t")
+    await ui.waitForFrame(f => f.includes("Replayed 1 flows") && f.includes("30.0.0.2"))
     ui.mockInput.pressKey("q")
     await session
   } finally {

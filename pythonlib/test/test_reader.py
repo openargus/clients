@@ -196,6 +196,53 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(len(printed), count)
             self.assertCountEqual(printed, [row for row in reference if int(row.split(",")[1]) > 100])
 
+    def test_native_time_replay_preserves_model_settings_and_rolls_back_on_error(self):
+        sample = Path(__file__).with_name("argus.2024.01.09.out")
+        window = "2024/01/09.10:00+1h"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "capture"
+            path.symlink_to(sample)
+            with argusPython.Reader().add_file(str(path)) as reader:
+                total = reader.aggregate("saddr", "proto")
+                reader.replace_model(0, "saddr", filter="udp", label="team=ops")
+                count = reader.replay(window)
+                self.assertTrue(0 < count < total)
+                selection = reader.time_window
+                self.assertEqual(selection["end_us"] - selection["start_us"], 3600000000)
+                for index, key, expression in ((0, "saddr", ["--", "udp"]), (1, "proto", [])):
+                    rows = reader.snapshot(index, limit=1024, fields=(key, "bytes", "pkts"))
+                    reference = subprocess.check_output([
+                        os.path.join(REPO_ROOT, "bin", "racluster"), "-X", "-n", "-M", "nocorrect", "-t", window,
+                        "-r", str(sample), "-m", key, "-L", "-1", "-c", ",", "-s", key, "bytes", "pkts", *expression],
+                        text=True).splitlines()
+                    self.assertCountEqual([",".join(row) for row in rows["rows"]], reference)
+                labels = reader.snapshot(fields="label")
+                self.assertEqual(set(labels["rows"]), {("team=ops",)})
+                with self.assertRaises(ValueError):
+                    reader.replay("2024/01/10-2024/01/09")
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    reader.replay()
+                self.assertEqual(reader.time_window, selection)
+                self.assertEqual(labels, reader.snapshot(fields="label"))
+                path.symlink_to(sample)
+                self.assertEqual(total, reader.replay())
+                self.assertIsNone(reader.time_window)
+
+    def test_search_wraps_within_filtered_projection(self):
+        sample = Path(__file__).with_name("argus.2024.01.09.out")
+        with argusPython.Reader().add_file(str(sample)) as reader:
+            reader.aggregate("proto saddr")
+            opts = dict(fields="proto saddr", filter="tcp", sort="bytes", identify=True, limit=1)
+            first = reader.snapshot(**opts)
+            last = reader.snapshot(**opts, search="tcp", backwards=True)
+            self.assertEqual(last["offset"], first["matched"] - 1)
+            wrapped = reader.snapshot(**opts, anchor=last["top_key"], search="tcp")
+            self.assertEqual(wrapped["top_key"], first["top_key"])
+            missing = reader.snapshot(**opts, anchor=last["top_key"], search="udp")
+            self.assertFalse(missing["found"])
+            self.assertEqual(missing["top_key"], last["top_key"])
+
     def test_snapshot_print_columns_are_a_projection_of_the_cached_page(self):
         key = "sid saddr daddr proto sport dport"
         fields = "stime dir ndir proto spkts dbytes label cor ind dsrs".split()
