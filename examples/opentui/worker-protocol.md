@@ -8,6 +8,12 @@ Start `python3 worker.py [--input-filter EXPR] -- FILE ...` for files or `python
 
 Requests and replies are ordered. A consumer sends one request and reads its reply before sending another. There is no per-record NDJSON stream. The native Argus read loop calls the report handler on connection and on its 500 ms timer (also during silence; socket polling can add up to 500 ms). The reader thread snapshots at most one request at a boundary; ingestion resumes as soon as that owned page has been constructed. A separate pipe thread writes the reply, so a slow terminal cannot accumulate reports or stall ingest on an output write. During backoff, requests are serviced against the surviving cache. A blocking native handshake may delay the next reply.
 
+### Model control and selection
+
+`ready.sort_fields` lists the native sorter vocabulary. A page accepts a space-separated `sort` list and `reverse`. With `identify:true`, the reply includes its actual `offset` and `top_key`, an opaque hex encoding of the native key bytes. Send `anchor:top_key` to move the start of the page with that key as its rank changes. If the key is absent the requested offset is used. Keys are scoped to one model and generation.
+
+`{"op":"model","model":"flows","key":"sid saddr"}` replaces only that model; it does not name a visual tab. File replay finishes before the new cache is installed; a live replacement starts with the next observation. `ready.model_config`, subsequent page `config`, and the control `result` identify the key, generation, time of change, and accepted input count before this generation began (`from_record`). `{"op":"export","model":"flows","path":"out.argus","filter":"udp","sort":"bytes"}` atomically publishes a new capture. Both commands return `result` or `error` and are executed once per request. Explicit file replay, projection sorting, and export are synchronous operations at the reader boundary; a large export can delay ingestion.
+
 ## Live checkpoint validation
 
 `make -C pythonlib test` checks two bursts on one loopback connection against both complete file models, bounded capacity and expiry during silence. File parity is independently checked with `racluster -M nocorrect`. `bun test` in this directory checks typed input during live updates, display pause, continued acquisition and recovery, as well as the original file workflows.

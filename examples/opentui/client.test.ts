@@ -105,6 +105,43 @@ test("live reports preserve the prompt and display pause across one server strea
   }
 }, 15000)
 
+test("ratop sort and filter commands, help, and native record inspection", async () => {
+  const ui = await createTestRenderer({ width: 120, height: 23 })
+  const session = runClient(ui.renderer, [file])
+  ui.renderer.start()
+  const command = async (value: string) => {
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText(value)
+    ui.mockInput.pressEnter()
+  }
+  try {
+    await ui.waitForFrame(f => f.includes("30.0.0.2"), {maxPasses: 200})
+    await command("P dur spkts")
+    await ui.waitForFrame(f => f.includes("sort: dur spkts"))
+    await command("v")
+    await ui.waitForFrame(f => f.includes("dur spkts (reverse)"))
+    await command("f display udp")
+    await ui.waitForFrame(f => f.includes("filter: udp"))
+    ui.mockInput.pressEnter()
+    const details = await ui.waitForFrame(f => f.includes("Record 1 · flows"))
+    expect(details).toMatch(/spkts\s+1/)
+    ui.mockInput.pressEscape()
+    await command("h")
+    await ui.waitForFrame(f => f.includes("Rank by native sort keys"))
+    ui.mockInput.pressEscape()
+    await ui.waitForFrame(f => f.includes("30.0.0.2"))
+    await command("m saddr")
+    await ui.waitForFrame(f => f.includes("files replayed"))
+    await command(`w ${resolve(home, "export.argus")}`)
+    await ui.waitForFrame(f => f.includes("Wrote 1 aggregates"))
+    expect(readFileSync(resolve(home, "export.argus")).length).toBeGreaterThan(0)
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+  }
+})
+
 test("home racolor rules paint the full row and override individual fields", async () => {
   writeFileSync(resolve(home, ".racolor.conf"), [
     'filter="udp" color="saddr:RED+BLINK" cont',

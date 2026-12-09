@@ -89,7 +89,7 @@ uninstall-user:
 
 test:
 	$(MAKE) -C ../common
-	$(MAKE) -C ../clients @INSTALL_BIN@/racluster
+	$(MAKE) -C ../clients @INSTALL_BIN@/ra @INSTALL_BIN@/racluster
 	$(MAKE) -C ../examples/radsrs
 	$(MAKE) $(EXTENSION)
 	PYTHONPATH=. $(PYTHON) test/test_reader.py

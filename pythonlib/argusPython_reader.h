@@ -34,10 +34,14 @@ int argus_reader_remote_filter_fallback(PyObject *reader);
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
 int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
+int argus_reader_replace_model(PyObject *reader, int index, PyObject *key);
 PyObject *argus_reader_live_status(PyObject *reader);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
+PyObject *argus_reader_sort_fields(void);
+PyObject *argus_reader_export(PyObject *reader, int index, char *filter, char *sort, int reverse, int fd);
 PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter,
-                                int offset, int limit, char *sort, PyObject *fields);
+                                int offset, int limit, char *sort, PyObject *fields,
+                                int reverse, PyObject *anchor, int identify);
 
 #endif

@@ -92,8 +92,8 @@ export function createScreen(renderer: CliRenderer, paths: string[], server?: st
     tabs.content = new StyledText(labels)
   }
 
-  function showStatus(view: { name: string; sort: string; filter: string }, facts: string[]) {
-    const sort = `sort: ${view.sort}`
+  function showStatus(view: { name: string; sort: string; reverse?: boolean; filter: string }, facts: string[]) {
+    const sort = `sort: ${view.sort}${view.reverse ? " (reverse)" : ""}`
     const filter = `filter: ${view.filter || "all"}`
     counts.content = facts.join("\n")
     viewTitle.content = view.name

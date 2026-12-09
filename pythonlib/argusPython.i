@@ -59,9 +59,12 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_aggregate) argus_reader_aggregate;
 %rename(_argus_reader_start_live) argus_reader_start_live;
 %rename(_argus_reader_follow) argus_reader_follow;
+%rename(_argus_reader_replace_model) argus_reader_replace_model;
 %rename(_argus_reader_live_status) argus_reader_live_status;
 %rename(_argus_reader_set_color_config) argus_reader_set_color_config;
 %rename(_argus_reader_print_fields) argus_reader_print_fields;
+%rename(_argus_reader_sort_fields) argus_reader_sort_fields;
+%rename(_argus_reader_export) argus_reader_export;
 %rename(_argus_reader_snapshot) argus_reader_snapshot;
 
 PyObject *argus_reader_open(char *filter, PyObject *fields, unsigned long batch_size, unsigned long max_bytes);
@@ -77,10 +80,13 @@ int argus_reader_remote_filter_fallback(PyObject *reader);
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys);
 int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
+int argus_reader_replace_model(PyObject *reader, int index, PyObject *key);
 PyObject *argus_reader_live_status(PyObject *reader);
 int argus_reader_set_color_config(PyObject *reader, char *path);
 PyObject *argus_reader_print_fields(void);
-PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort, PyObject *fields);
+PyObject *argus_reader_sort_fields(void);
+PyObject *argus_reader_export(PyObject *reader, int index, char *filter, char *sort, int reverse, int fd);
+PyObject *argus_reader_snapshot(PyObject *reader, int index, char *filter, int offset, int limit, char *sort, PyObject *fields, int reverse, PyObject *anchor, int identify);
 
 %pythoncode %{
 import warnings as _warnings
@@ -245,18 +251,39 @@ class Reader:
         """Report flow inputs and removals across models at this arrival-time boundary."""
         return _argus_reader_live_status(self._require_open())
 
+    def replace_model(self, index, key):
+        """Replay files into a replacement cache, or start it empty on a live source."""
+        _argus_reader_replace_model(self._require_open(), index, key)
+
+    def export(self, path, index=0, filter="", sort="pkts", reverse=False):
+        """Publish a new native capture of all matching aggregates; never overwrite a file."""
+        import os
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(path))) as stage:
+            count = _argus_reader_export(self._require_open(), index, filter, sort, reverse, stage.fileno())
+            os.link(stage.name, path)
+        return count
+
     print_fields = tuple(_argus_reader_print_fields())
+    sort_fields = tuple(dict.fromkeys(_argus_reader_sort_fields()))
 
     def set_color_config(self, path):
         """Load racolor rules for snapshots after aggregate(); None clears the rules."""
         _argus_reader_set_color_config(self._require_open(), path or "")
         return self
 
-    def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts", fields=None):
+    def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts", fields=None,
+                 reverse=False, anchor=None, identify=False):
         """Return counts, rows in requested print-field order (default: snapshot_fields), and optional colors."""
         if fields is None:
             fields = self.snapshot_fields
         elif isinstance(fields, str):
             fields = fields.split()
-        return _argus_reader_snapshot(self._require_open(), index, filter, offset, limit, sort, tuple(fields))
+        if anchor is not None:
+            anchor = bytes.fromhex(anchor)
+        page = _argus_reader_snapshot(self._require_open(), index, filter, offset, limit, sort,
+                                      tuple(fields), reverse, anchor, identify)
+        if page.get("top_key") is not None:
+            page["top_key"] = page["top_key"].hex()
+        return page
 %}

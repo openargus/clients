@@ -7,20 +7,25 @@ import {
 } from "@opentui/core"
 import { createScreen } from "./screen"
 
-type Sort = "pkts" | "bytes"
 interface Column { name: string; width?: number }
 type Row = Record<string, string>
 interface SourceOptions { server?: string; inputFilter?: string }
 interface LiveStats { records?: number; state?: string; detail?: string; connections?: number; expired?: number; evicted?: number }
 type Reply =
-  | { type: "ready"; records: number; fields: string[]; startup_fields?: string[]; startup_warning?: string }
-  | ({ type: "page"; cached: number; matched: number; rows: Row[]; colors?: string[] } & LiveStats)
+  | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; models: Record<string, string>; startup_fields?: string[]; startup_warning?: string }
+  | { type: "result"; op: string; model?: string; config?: { key: string }; message: string }
+  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; top_key?: string; colors?: string[] } & LiveStats)
   | ({ type: "error"; message: string } & LiveStats)
 
 interface View {
   name: string
   model: string
-  sort: Sort
+  sort: string
+  reverse?: boolean
+  inspecting?: boolean
+  detailOffset?: number
+  topKey?: string
+  anchor?: string
   filter: string
   offset: number
   matched: number
@@ -159,11 +164,15 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   ]
   let active = 0
   let available = new Set<string>()
+  let sortFields = new Set<string>()
+  let models: Record<string, string> = {}
+  let control: { op: "model" | "export"; model: string; key?: string; path?: string; filter?: string; sort?: string; reverse?: boolean } | undefined
+  let showingHelp = false
   let startupFields: string[] | undefined
   let editing: "filter" | "command" | undefined
   let records: number | undefined
   let revision = 0
-  let pending: { revision: number; columns: Column[] } | undefined
+  let pending: { revision: number; columns: Column[]; control?: boolean } | undefined
   let closed = false
 
   let paused = false
@@ -189,6 +198,13 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   function request() {
     const view = views[active]
     showViews(views, active)
+    if (control && !pending && !closed) {
+      pending = { revision, columns: [], control: true }
+      child.stdin.write(JSON.stringify(control) + "\n")
+      control = undefined
+      return
+    }
+    if (showingHelp) return
     if (records === undefined) {
       updateStatus(facts)
       return
@@ -204,9 +220,11 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       startupFields = undefined
     }
     pending = { revision, columns: viewColumns(view, viewport.width) }
+    const fields = pending.columns.map(col => col.name)
     child.stdin.write(JSON.stringify({
-      model: view.model, filter: view.filter, sort: view.sort, offset: view.offset, limit: pageSize(),
-      fields: pending.columns.map(col => col.name),
+      model: view.model, filter: view.filter, sort: view.sort, reverse: !!view.reverse,
+      offset: view.offset, limit: view.inspecting ? 1 : pageSize(), identify: true, anchor: view.anchor,
+      fields: view.inspecting ? [...new Set([...fields, ..."sid stime ltime dur saddr sport daddr dport proto spkts dpkts sbytes dbytes state label".split(" ")])] : fields,
     }) + "\n")
   }
 
@@ -228,14 +246,52 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       const [command, ...args] = editor.value.trim().replace(/^:/, "").trim().split(/\s+/)
       if (!command) return endEdit()
       try {
-        if (command !== "s" && command !== "F") throw new Error(`Unknown command: ${command} (use :s for columns)`)
-        const current = viewColumns(view, viewport.width)
-        if (!args.length) {
-          editor.value = ":s " + current.map(c => c.width ? `${c.name}:${c.width}` : c.name).join(" ") + " "
+        if (command === "m" || command === "w") {
+          if (!available.size) throw new Error("Wait for the reader to be ready")
+          if (control || pending?.control) throw new Error("A model or export command is still running")
+          if (command === "m") {
+            if (!args.length) { editor.value = `:m ${models[view.model]} `; return }
+            control = { op: "model", model: view.model, key: args.join(" ") }
+          } else {
+            const path = editor.value.trim().replace(/^:\s*w\s*/, "")
+            if (!path) throw new Error("Usage: :w NEW_FILE")
+            control = { op: "export", model: view.model, path, filter: view.filter, sort: view.sort, reverse: view.reverse }
+          }
+        } else if (command === "P") {
+          if (!args.length) { editor.value = `:P ${view.sort} `; return }
+          if (args.length > 91 || args.some(name => !sortFields.has(name))) throw new Error("Unknown or excessive sort fields (:P)")
+          view.sort = args.join(" ")
+          view.offset = 0
+          if (!view.inspecting) view.anchor = undefined
+        } else if (command === "v" && !args.length) {
+          view.reverse = !view.reverse
+          view.offset = 0
+          if (!view.inspecting) view.anchor = undefined
+        } else if (command === "f" && args[0] === "display") {
+          view.filter = args.slice(1).join(" ")
+          view.offset = 0
+          view.anchor = undefined
+          view.inspecting = false
+        } else if (command === "h" && !args.length) {
+          endEdit()
+          showingHelp = true
+          revision++
+          heading.content = "Commands · Esc returns to output"
+          table.content = [":s / :F   Edit display fields", ":P pkts   Rank by native sort keys", ":v        Reverse the order",
+            ":m KEY    Change this model (all its views)", ":w PATH   Write matching aggregates to a new file",
+            ":f display EXPR   Filter aggregates", "/         Edit display filter", "Tab       Switch view", "↑↓ j/k    Move one record",
+            "Enter     Inspect top record", "PgUp/PgDn Page", "\\         Pause/resume live display", "q         Quit"].join("\n")
           return
+        } else {
+          if (command !== "s" && command !== "F") throw new Error(`Unknown command: ${command} (use :h for help)`)
+          const current = viewColumns(view, viewport.width)
+          if (!args.length) {
+            editor.value = ":s " + current.map(c => c.width ? `${c.name}:${c.width}` : c.name).join(" ") + " "
+            return
+          }
+          if (!available.size) throw new Error("Reading input; try :s again when the table is ready")
+          view.columns = editColumns(args, current, available)
         }
-        if (!available.size) throw new Error("Reading input; try :s again when the table is ready")
-        view.columns = editColumns(args, current, available)
       } catch (error) {
         endEdit()
         help.content = (error as Error).message
@@ -244,6 +300,8 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
     } else {
       view.filter = editor.value.trim()
       view.offset = 0
+      view.inspecting = false
+      view.anchor = undefined
     }
     endEdit()
     refresh()
@@ -259,6 +317,10 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
     }
     help.content = keys
     const view = views[active]
+    if (showingHelp && key.name !== "q") {
+      if (key.name === "escape") { showingHelp = false; refresh() }
+      return
+    }
     if (source.server && key.sequence === "\\") {
       key.preventDefault()
       paused = !paused
@@ -277,13 +339,34 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       case "s":
         view.sort = view.sort === "pkts" ? "bytes" : "pkts"
         view.offset = 0
+        if (!view.inspecting) view.anchor = undefined
         break
-      case "up": case "pageup":
-        view.offset = Math.max(0, view.offset - (key.name === "up" ? 1 : pageSize()))
+      case "return":
+        if (!view.topKey) return
+        view.inspecting = !view.inspecting
+        view.detailOffset = 0
+        view.anchor = view.topKey
         break
-      case "down": case "pagedown": {
+      case "escape":
+        if (!view.inspecting) return
+        view.inspecting = false
+        break
+      case "k": case "up": case "pageup":
+        if (view.inspecting && key.name === "pageup") {
+          view.detailOffset = Math.max(0, (view.detailOffset || 0) - pageSize())
+          break
+        }
+        view.anchor = undefined
+        view.offset = Math.max(0, view.offset - (key.name === "pageup" ? pageSize() : 1))
+        break
+      case "j": case "down": case "pagedown": {
+        if (view.inspecting && key.name === "pagedown") {
+          view.detailOffset = (view.detailOffset || 0) + pageSize()
+          break
+        }
+        view.anchor = undefined
         const last = Math.max(0, view.matched - 1)
-        view.offset = Math.min(last, view.offset + (key.name === "down" ? 1 : pageSize()))
+        view.offset = Math.min(last, view.offset + (key.name === "pagedown" ? pageSize() : 1))
         break
       }
       default:
@@ -334,6 +417,8 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       if (reply.type === "ready") {
         records = reply.records
         available = new Set(reply.fields)
+        sortFields = new Set(reply.sort_fields)
+        models = reply.models
         startupFields = reply.startup_fields
         if (reply.startup_warning) help.content = reply.startup_warning
         request()
@@ -342,8 +427,21 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
 
       const sent = pending
       pending = undefined
+      if (reply.type === "result" || sent?.control) {
+        if (reply.type === "result" && reply.model && reply.config) {
+          models[reply.model] = reply.config.key
+          for (const view of views.filter(v => v.model === reply.model)) {
+            view.offset = 0
+            view.anchor = view.topKey = undefined
+            view.inspecting = false
+          }
+        }
+        if (!editing && (reply.type === "result" || reply.type === "error")) help.content = reply.message
+        refresh()
+        return
+      }
       if (!sent || sent.revision !== revision) {
-        if (!paused) request()
+        if (!paused || control) request()
         return
       }
       const view = views[active]
@@ -358,6 +456,16 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         return
       }
       view.matched = reply.matched
+      if (view.inspecting && view.anchor && reply.top_key !== view.anchor) {
+        view.inspecting = false
+        view.anchor = undefined
+        help.content = "Selected record is no longer in this view"
+        refresh()
+        return
+      }
+      view.offset = reply.offset
+      view.topKey = reply.top_key
+      view.anchor = view.inspecting || view.offset > 0 ? view.topKey : undefined
       if (view.offset && view.offset >= reply.matched) {
         view.offset = Math.max(0, reply.matched - pageSize())
         refresh()
@@ -366,6 +474,14 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       const range = reply.rows.length ? `${view.offset + 1}–${view.offset + reply.rows.length}` : "0"
       const retention = reply.state ? [`${reply.expired} expired · ${reply.evicted} evicted`] : []
       updateStatus([...connection, `${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`, ...retention])
+      if (view.inspecting && reply.rows[0]) {
+        const values = Object.entries(reply.rows[0])
+        view.detailOffset = Math.min(view.detailOffset || 0, Math.max(0, values.length - pageSize()))
+        heading.content = `Record ${view.offset + 1} · ${view.model} · PgDn fields · Esc returns`
+        table.content = values.slice(view.detailOffset, view.detailOffset + pageSize()).map(([field, value]) =>
+          `${field.padEnd(12)} ${value.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")}`).join("\n")
+        return
+      }
       const formatted = formatTable(reply.rows, sent.columns, viewport.width,
                                     renderer.themeMode === "light", reply.colors)
       heading.content = formatted.heading

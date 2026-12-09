@@ -157,6 +157,45 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(first_page, reader.snapshot(limit=2))
         self.assertEqual(len(first_page["rows"]), 2)  # Owned strings survive close.
 
+    def test_native_sort_keys_and_selection_across_reordering(self):
+        sample = Path(__file__).with_name("argus.2024.01.09.out")
+        with argusPython.Reader().add_file(str(sample)) as reader:
+            reader.aggregate("sid saddr daddr proto sport dport")
+            first = reader.snapshot(limit=1, sort="bytes pkts", identify=True)
+            key = first["top_key"]
+            reverse = reader.snapshot(limit=1, sort="bytes pkts", reverse=True)
+            self.assertLess(int(reverse["rows"][0][-1]), int(first["rows"][0][-1]))
+            pinned = reader.snapshot(limit=1, sort="bytes pkts", reverse=True, identify=True, anchor=key)
+            self.assertEqual(pinned["rows"], first["rows"])
+            self.assertGreater(pinned["offset"], 0)
+            self.assertEqual(pinned["top_key"], key)
+            with self.assertRaises(ValueError):
+                reader.snapshot(sort="unknown", filter="tcp")
+            self.assertEqual(first, reader.snapshot(limit=1, sort="bytes pkts", identify=True))
+
+    def test_model_replay_and_native_export(self):
+        sample = Path(__file__).with_name("argus.2024.01.09.out")
+        fields = ("saddr", "pkts", "bytes")
+        with tempfile.TemporaryDirectory() as directory, argusPython.Reader().add_file(str(sample)) as reader:
+            reader.aggregate("daddr", "sid saddr daddr")
+            other = reader.snapshot(1)
+            reader.replace_model(0, "saddr")
+            self.assertEqual(reader.snapshot(1), other)
+            with self.assertRaises(ValueError):
+                reader.replace_model(0, "illegal")
+            output = Path(directory) / "filtered.argus"
+            count = reader.export(output, filter="pkts gt 100")
+            with self.assertRaises(FileExistsError):
+                reader.export(output)
+            reference = subprocess.check_output([
+                os.path.join(REPO_ROOT, "bin", "racluster"), "-X", "-n", "-M", "nocorrect", "-r", str(sample),
+                "-m", "saddr", "-L", "-1", "-c", ",", "-s", *fields], text=True).splitlines()
+            printed = subprocess.check_output([
+                os.path.join(REPO_ROOT, "bin", "ra"), "-X", "-n", "-r", str(output),
+                "-L", "-1", "-c", ",", "-s", *fields], text=True).splitlines()
+            self.assertEqual(len(printed), count)
+            self.assertCountEqual(printed, [row for row in reference if int(row.split(",")[1]) > 100])
+
     def test_snapshot_print_columns_are_a_projection_of_the_cached_page(self):
         key = "sid saddr daddr proto sport dport"
         fields = "stime dir ndir proto spkts dbytes label cor ind dsrs".split()

@@ -129,7 +129,8 @@ struct ArgusPythonReader {
    /* Cached ordering; invalidated before live records change or expire. */
    struct ArgusAggregatorStruct *view_aggregation;
    char *view_filter;
-   int view_by_bytes;
+   char *view_sort;
+   int view_reverse;
    struct ArgusRecordStruct **view_rows;
    unsigned int view_count;
    unsigned int fields;
@@ -642,8 +643,10 @@ ArgusPythonReaderFinish(struct ArgusPythonReader *reader)
    Py_CLEAR(reader->callback);
    free(reader->view_rows);
    free(reader->view_filter);
+   free(reader->view_sort);
    reader->view_rows = NULL;
    reader->view_filter = NULL;
+   reader->view_sort = NULL;
    reader->view_aggregation = NULL;
    reader->live_capacity = 0;
    reader->expired = reader->evicted = 0;
@@ -1301,6 +1304,23 @@ ArgusPythonAggregationKey(PyObject *value)
    return key;
 }
 
+static struct ArgusAggregatorStruct *
+ArgusPythonNewModel(struct ArgusPythonReader *reader, PyObject *definition)
+{
+   const char *key = ArgusPythonAggregationKey(definition);
+   if (!key)
+      return NULL;
+   struct ArgusAggregatorStruct *agg = ArgusNewAggregator(reader->parser, (char *)key, ARGUS_RECORD_AGGREGATOR);
+   if (!agg) {
+      PyErr_NoMemory();
+      return NULL;
+   }
+   free(agg->correct);
+   agg->correct = NULL;
+   agg->cont = 1;
+   return agg;
+}
+
 static int
 ArgusPythonPrepareModels(struct ArgusPythonReader *reader, PyObject *keys)
 {
@@ -1314,18 +1334,9 @@ ArgusPythonPrepareModels(struct ArgusPythonReader *reader, PyObject *keys)
       return -1;
    tail = &reader->parser->ArgusAggregator;
    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); i++) {
-      const char *key = ArgusPythonAggregationKey(PyTuple_GET_ITEM(keys, i));
-      if (key == NULL)
+      *tail = ArgusPythonNewModel(reader, PyTuple_GET_ITEM(keys, i));
+      if (*tail == NULL)
          goto failed;
-      *tail = ArgusNewAggregator(reader->parser, (char *)key, ARGUS_RECORD_AGGREGATOR);
-      if (*tail == NULL) {
-         PyErr_NoMemory();
-         goto failed;
-      }
-      /* Match ratop's default directed cache. Feed every registered key. */
-      free((*tail)->correct);
-      (*tail)->correct = NULL;
-      (*tail)->cont = 1;
       tail = &(*tail)->nxt;
    }
    reader->parser->RaCumulativeMerge = 1;
@@ -1388,6 +1399,69 @@ ArgusPythonCanSnapshot(struct ArgusPythonReader *reader)
 {
    return reader->mode == ARGUS_PYTHON_READER_CACHED ||
           (reader->reporting_thread && reader->reporting_thread == PyThread_get_thread_ident());
+}
+
+static struct ArgusAggregatorStruct **
+ArgusPythonModelSlot(struct ArgusPythonReader *reader, int index)
+{
+   struct ArgusAggregatorStruct **slot = &reader->parser->ArgusAggregator;
+   while (index > 0 && *slot) {
+      slot = &(*slot)->nxt;
+      index--;
+   }
+   if (index || !*slot) {
+      PyErr_SetString(PyExc_IndexError, "unknown aggregation index");
+      return NULL;
+   }
+   return slot;
+}
+
+int
+argus_reader_replace_model(PyObject *capsule, int index, PyObject *key)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader)
+      return -1;
+   if (!ArgusPythonCanSnapshot(reader)) {
+      PyErr_SetString(PyExc_RuntimeError, "model change requires a cache at a report boundary");
+      return -1;
+   }
+   struct ArgusAggregatorStruct **slot = ArgusPythonModelSlot(reader, index);
+   if (!slot)
+      return -1;
+   if (!reader->live_capacity) {
+      for (struct ArgusPythonReaderSource *s = reader->sources; s; s = s->next) {
+         if (s->type != ARGUS_PYTHON_SOURCE_FILE) {
+            PyErr_SetString(PyExc_ValueError, "model replay requires stored files");
+            return -1;
+         }
+      }
+   }
+   struct ArgusAggregatorStruct *replacement = ArgusPythonNewModel(reader, key);
+   if (!replacement)
+      return -1;
+   if (!reader->live_capacity) {
+      /* Replay into only the replacement. On error all published caches survive. */
+      struct ArgusAggregatorStruct *head = reader->parser->ArgusAggregator;
+      unsigned long records = reader->records;
+      reader->parser->ArgusAggregator = replacement;
+      reader->mode = ARGUS_PYTHON_READER_AGGREGATING;
+      int result = ArgusPythonReaderReadSources(reader);
+      reader->mode = ARGUS_PYTHON_READER_CACHED;
+      reader->parser->ArgusAggregator = head;
+      reader->records = records;
+      if (result < 0 || PyErr_Occurred()) {
+         ArgusDeleteAggregator(reader->parser, replacement);
+         return -1;
+      }
+   }
+   struct ArgusAggregatorStruct *old = *slot;
+   replacement->nxt = old->nxt;
+   old->nxt = NULL;
+   *slot = replacement;
+   reader->view_aggregation = NULL;
+   ArgusDeleteAggregator(reader->parser, old);
+   return 0;
 }
 
 PyObject *
@@ -1453,38 +1527,67 @@ argus_reader_follow(PyObject *capsule, PyObject *callback, int interval_ms)
    return status;
 }
 
-static int
-ArgusPythonPacketOrder(const void *a, const void *b)
+PyObject *
+argus_reader_sort_fields(void)
 {
-   struct ArgusRecordStruct *const *left = a, *const *right = b;
-   return ArgusSortPktsCount(*right, *left);
-}
-
-static int
-ArgusPythonByteOrder(const void *a, const void *b)
-{
-   struct ArgusRecordStruct *const *left = a, *const *right = b;
-   return ArgusSortByteCount(*right, *left);
+   PyObject *names = PyList_New(0);
+   if (names == NULL)
+      return NULL;
+   for (int i = 0; i < MAX_SORT_ALG_TYPES; i++) {
+      if (!ArgusSortKeyWords[i] || !ArgusSortAlgorithmTable[i])
+         continue;
+      PyObject *name = PyUnicode_FromString(ArgusSortKeyWords[i]);
+      if (!name || PyList_Append(names, name) < 0) {
+         Py_XDECREF(name);
+         Py_DECREF(names);
+         return NULL;
+      }
+      Py_DECREF(name);
+   }
+   return names;
 }
 
 static int
 ArgusPythonProject(struct ArgusPythonReader *reader, struct ArgusAggregatorStruct *agg,
-                   const char *filter, int by_bytes)
+                   const char *filter, const char *sort, int reverse)
 {
    struct nff_program code = {0};
    struct ArgusRecordStruct **rows = NULL;
    struct ArgusQueueStruct *queue = agg->queue;
    struct ArgusQueueHeader *node = queue->start;
    unsigned int count = 0;
-   char *expression;
+   struct ArgusSorterStruct sorter = {0};
+   char *expression, *ordering;
 
-   if (reader->view_aggregation == agg && reader->view_by_bytes == by_bytes &&
-       !strcmp(reader->view_filter, filter))
-      return 0;
+   if (reader->view_aggregation == agg && reader->view_reverse == reverse &&
+       !strcmp(reader->view_filter, filter) && !strcmp(reader->view_sort, sort))
+       return 0;
    expression = strdup(filter);
-   if (expression == NULL) {
+   ordering = strdup(sort);
+   if (!expression || !ordering) {
       PyErr_NoMemory();
-      return -1;
+      goto failed;
+   }
+   const char *p = sort;
+   int nsort = 0;
+   while (*(p += strspn(p, " ,\t"))) {
+      size_t len = strcspn(p, " ,\t");
+      int i;
+      for (i = 0; i < MAX_SORT_ALG_TYPES; i++) {
+         if (ArgusSortKeyWords[i] && ArgusSortAlgorithmTable[i] &&
+             strlen(ArgusSortKeyWords[i]) == len && !strncmp(ArgusSortKeyWords[i], p, len))
+            break;
+      }
+      if (i == MAX_SORT_ALG_TYPES || nsort == ARGUS_MAX_SORT_ALG) {
+         PyErr_SetString(PyExc_ValueError, "invalid Argus sort field list");
+         goto failed;
+      }
+      sorter.ArgusSortAlgorithms[nsort++] = ArgusSortAlgorithmTable[i];
+      p += len;
+   }
+   if (nsort == 0) {
+      PyErr_SetString(PyExc_ValueError, "empty Argus sort field list");
+      goto failed;
    }
    if (*expression && ArgusFilterCompile(&code, expression, reader->parser->Oflag) < 0) {
       PyErr_SetString(PyExc_ValueError, "invalid Argus display filter");
@@ -1501,21 +1604,30 @@ ArgusPythonProject(struct ArgusPythonReader *reader, struct ArgusAggregatorStruc
          if (!code.bf_insns || ArgusFilterRecord(code.bf_insns, record))
             rows[count++] = record;
       }
-      qsort(rows, count, sizeof(*rows), by_bytes ? ArgusPythonByteOrder : ArgusPythonPacketOrder);
+      struct ArgusSorterStruct *saved = ArgusSorter;
+      int direction = ArgusReverseSortDir;
+      ArgusSorter = &sorter;
+      ArgusReverseSortDir = reverse;
+      qsort(rows, count, sizeof(*rows), ArgusSortRoutine);
+      ArgusSorter = saved;
+      ArgusReverseSortDir = direction;
    }
    free(code.bf_insns);
    free(reader->view_filter);
    free(reader->view_rows);
    reader->view_filter = expression;
+   free(reader->view_sort);
+   reader->view_sort = ordering;
    reader->view_rows = rows;
    reader->view_aggregation = agg;
-   reader->view_by_bytes = by_bytes;
+   reader->view_reverse = reverse;
    reader->view_count = count;
    return 0;
 
 failed:
    free(code.bf_insns);
    free(expression);
+   free(ordering);
    return -1;
 }
 
@@ -1571,6 +1683,66 @@ ArgusPythonResolvePrintFields(PyObject *names, struct ArgusPrintFieldStruct **fi
       }
    }
    return count;
+}
+
+/* Write a complete native capture to a caller-owned, empty staging file. */
+PyObject *
+argus_reader_export(PyObject *capsule, int index, char *filter, char *sort, int reverse, int fd)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader)
+      return NULL;
+   if (!ArgusPythonCanSnapshot(reader)) {
+      PyErr_SetString(PyExc_RuntimeError, "export requires a cache at a report boundary");
+      return NULL;
+   }
+   struct ArgusAggregatorStruct **slot = ArgusPythonModelSlot(reader, index);
+   if (!slot || ArgusPythonProject(reader, *slot, filter ? filter : "", sort ? sort : "pkts", reverse) < 0)
+      return NULL;
+   struct ArgusInput *input = calloc(1, sizeof(*input));
+   char *buffer = malloc(ARGUS_MAXRECORDSIZE + 4);
+   struct ArgusWfileStruct out = {0};
+   PyObject *result = NULL;
+   if (!input || !buffer) {
+      PyErr_NoMemory();
+      goto done;
+   }
+   int copy = dup(fd);
+   if (copy < 0 || !(out.fd = fdopen(copy, "wb"))) {
+      PyErr_SetFromErrno(PyExc_OSError);
+      if (copy >= 0) close(copy);
+      goto done;
+   }
+   /* The same writer as :w emits the initial MAR, including for an empty result. */
+   out.firstWrite = 1;
+   input->ArgusInitCon.hdr.type = ARGUS_MAR | ARGUS_VERSION;
+   ArgusWriteNewLogfile(reader->parser, input, &out, &input->ArgusInitCon);
+   for (unsigned int i = 0; i < reader->view_count; i++) {
+      struct ArgusRecord *record = ArgusGenerateRecord(reader->view_rows[i], 0, buffer, ARGUS_VERSION);
+      if (!record) {
+         PyErr_SetString(PyExc_ValueError, "cannot serialize native aggregate");
+         goto done;
+      }
+#ifdef _LITTLE_ENDIAN
+      ArgusHtoN(record);
+#endif
+      if (ArgusWriteNewLogfile(reader->parser, input, &out, record) < 0 || ferror(out.fd)) {
+         PyErr_SetFromErrno(PyExc_OSError);
+         goto done;
+      }
+   }
+   if (ferror(out.fd))
+      PyErr_SetFromErrno(PyExc_OSError);
+   else
+      result = PyLong_FromUnsignedLong(reader->view_count);
+done:
+   if (out.fd && fclose(out.fd) && result) {
+      Py_CLEAR(result);
+      PyErr_SetFromErrno(PyExc_OSError);
+   }
+   free(buffer);
+   free(input);
+   return result;
 }
 
 static PyObject *
@@ -1633,7 +1805,7 @@ argus_reader_set_color_config(PyObject *capsule, char *path)
 
 PyObject *
 argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, int limit, char *sort,
-                      PyObject *names)
+                      PyObject *names, int reverse, PyObject *anchor, int identify)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    struct ArgusAggregatorStruct *agg;
@@ -1649,20 +1821,27 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
       PyErr_SetString(PyExc_ValueError, "negative index/offset or page size outside 1..1024");
       return NULL;
    }
-   agg = reader->parser->ArgusAggregator;
-   while (index-- && agg)
-      agg = agg->nxt;
-   if (agg == NULL) {
-      PyErr_SetString(PyExc_IndexError, "unknown aggregation index");
+   struct ArgusAggregatorStruct **slot = ArgusPythonModelSlot(reader, index);
+   if (!slot)
       return NULL;
-   }
-   if (!sort || (strcmp(sort, "bytes") && strcmp(sort, "pkts"))) {
-      PyErr_SetString(PyExc_ValueError, "snapshot sort must be pkts or bytes");
+   agg = *slot;
+   if (!sort || (anchor != Py_None && !PyBytes_Check(anchor))) {
+      PyErr_SetString(PyExc_ValueError, "invalid sort or anchor");
       return NULL;
    }
    Py_ssize_t nfields = ArgusPythonResolvePrintFields(names, fields);
-   if (nfields < 0 || ArgusPythonProject(reader, agg, filter ? filter : "", !strcmp(sort, "bytes")) < 0)
+   if (nfields < 0 || ArgusPythonProject(reader, agg, filter ? filter : "", sort, reverse) < 0)
       return NULL;
+   if (anchor != Py_None) {
+      for (unsigned int i = 0; i < reader->view_count; i++) {
+         struct ArgusHashTableHdr *entry = reader->view_rows[i]->htblhdr;
+         if (entry && entry->hstruct.len == PyBytes_GET_SIZE(anchor) &&
+             !memcmp(entry->hstruct.buf, PyBytes_AS_STRING(anchor), entry->hstruct.len)) {
+            offset = i;
+            break;
+         }
+      }
+   }
    unsigned int count = 0;
    if ((unsigned int)offset < reader->view_count)
       count = Py_MIN((unsigned int)limit, reader->view_count - (unsigned int)offset);
@@ -1673,6 +1852,19 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
                                   "matched", reader->view_count, "rows", rows);
    if (page == NULL)
       return NULL;
+   if (identify) {
+      struct ArgusHashTableHdr *entry = count ? reader->view_rows[offset]->htblhdr : NULL;
+      PyObject *key = entry ? PyBytes_FromStringAndSize((char *)entry->hstruct.buf, entry->hstruct.len) : Py_NewRef(Py_None);
+      PyObject *pos = PyLong_FromLong(offset);
+      if (!key || !pos || PyDict_SetItemString(page, "top_key", key) < 0 || PyDict_SetItemString(page, "offset", pos) < 0) {
+         Py_XDECREF(key);
+         Py_XDECREF(pos);
+         Py_DECREF(page);
+         return NULL;
+      }
+      Py_DECREF(key);
+      Py_DECREF(pos);
+   }
    PyObject *colors = NULL;
    if (reader->parser->ArgusColorLabeler != NULL) {
       colors = PyList_New(count);

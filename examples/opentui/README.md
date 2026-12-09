@@ -35,6 +35,13 @@ Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 
 `field:width` sets the display width; plain field names are sized to fit. Use exact names from the native Argus print table. Custom printf formats and index expressions are not supported. A bad command leaves the previous layout intact. Commands reformat the cached aggregate records; they do not reread the input or change the aggregation key.
 
+## Inspect, change models, and export
+
+* `:P bytes pkts` uses native sort keys in order; `:v` reverses the order. `:f display udp` is equivalent to entering `udp` at the `/` prompt. `:h` opens help.
+* `j`/`k` or the arrows move the top record. **Enter** inspects it; **PgUp/PgDn** page its fields, **Esc** returns. In a scrolled live view or inspection, the native aggregation key keeps the same record in sight if its rank changes. If an inspected record disappears, the table resumes.
+* `:m` edits the current model key; for example, `:m sid saddr`. This changes **all tabs using that model**. Stored files are replayed into a replacement cache; live changes start empty at the next report boundary. The other model keeps its history. Supported key components are `sid`, `saddr`, `daddr`, `proto`, `sport`, and `dport`.
+* `:w FILE` writes **all** aggregates matching the active display filter, in display order, as a new native Argus capture. Column selection and page size do not limit the export. An existing file is preserved.
+
 ## Build and run
 
 From the repository root, build the Python binding as described in [`pythonlib/README`](../../pythonlib/README). For a fresh checkout with SWIG, NumPy, and Python development headers available:
@@ -81,6 +88,6 @@ OpenTUI uses `ratop`’s 256-color palette and supports normal, dim, underline, 
 
 `Reader.snapshot(index, filter=..., sort=..., offset=..., limit=..., fields=...)` filters and sorts the selected **aggregate records**, then returns an owned page (up to 1,024 rows). `Reader.print_fields` lists the available native printers. Pass field names in the desired order, or omit `fields` for `Reader.snapshot_fields`. Packet and byte counts cross the worker boundary as strings to preserve exact values. NDJSON carries only requests and results between Python and OpenTUI.
 
-Both modes use directed, cumulative native aggregation. Server sessions reuse the same model definitions; the native client timeout supplies consistent snapshot boundaries. Database input and interactive changes to model keys are not yet available.
+Both modes use directed, cumulative native aggregation. Server sessions reuse the same model definitions; the native client timeout supplies consistent snapshot boundaries.
 
 See the [`ratop` workflow coverage matrix](ratop-coverage.md) for command compatibility, remaining gaps, and the live and historical source verification cases.

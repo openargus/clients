@@ -44,7 +44,7 @@ def read_startup_fields(path):
     return fields
 
 
-def page_reply(reader, line, status=None):
+def page_reply(reader, models, line, status=None):
     try:
         request = json.loads(line)
         if not isinstance(request, dict):
@@ -52,23 +52,37 @@ def page_reply(reader, line, status=None):
         op = request.pop("op", "page")
         if op == "status" and status is not None:
             return {"type": "status", **status}
+        model = request.pop("model", None)
+        index = request.pop("index", 0) if model is None else tuple(models).index(model)
+        if not isinstance(index, int) or not 0 <= index < len(models):
+            raise ValueError("unknown model index")
+        model = tuple(models)[index]
+        if op == "model":
+            key = request["key"]
+            reader.replace_model(index, key)
+            models[model] = {"key": key, "generation": models[model]["generation"] + 1,
+                             "from_record": status["records"] if status else 0, "changed_at": time.time()}
+            return {"type": "result", "model": model, "config": models[model], "op": op,
+                    "message": f"{model}: {key} ({'from now' if status else 'files replayed'})"}
+        if op == "export":
+            count = reader.export(request["path"], index, request.get("filter", ""),
+                                  request.get("sort", "pkts"), request.get("reverse", False))
+            return {"type": "result", "op": op, "message": f"Wrote {count} aggregates to {request['path']}"}
         if op != "page":
             raise ValueError(f"unknown operation: {op}")
-        if "model" in request:
-            request["index"] = tuple(MODELS).index(request.pop("model"))
         fields = request.pop("fields", None)
         if fields is None:
             fields = reader.snapshot_fields
         elif isinstance(fields, str):
             fields = fields.split()
-        page = reader.snapshot(fields=fields, **request)
+        page = reader.snapshot(index, fields=fields, **request)
         page["rows"] = [dict(zip(fields, row)) for row in page["rows"]]
-        return {"type": "page", **page, **(status or {})}
-    except (TypeError, ValueError, IndexError, OverflowError) as exc:
+        return {"type": "page", "model": model, "config": models[model], **page, **(status or {})}
+    except (TypeError, ValueError, KeyError, IndexError, OSError, OverflowError) as exc:
         return {"type": "error", "message": str(exc), **(status or {})}
 
 
-def serve_live(reader):
+def serve_live(reader, models):
     # The reader stays on this thread. The pipe thread blocks on slow consumers;
     # at most one owned reply is in flight, regardless of the input/report rate.
     requests = Queue(maxsize=1)
@@ -95,7 +109,7 @@ def serve_live(reader):
         line, future = item
         status = dict(reader.live_status(), state=state, connections=connections,
                       detail=diagnostic, local_filter_fallback=reader.remote_filter_fallback)
-        future.set_result(page_reply(reader, line, status))
+        future.set_result(page_reply(reader, models, line, status))
 
     def report():
         nonlocal state, connections, diagnostic
@@ -137,6 +151,9 @@ def serve(paths, server=None, input_filter=""):
         raise RuntimeError("rebuild the Argus libraries and Python extension with make")
 
     with Reader(filter=input_filter) as reader:
+        started = time.time()
+        models = {name: {"key": key, "generation": 1, "from_record": 0, "changed_at": started}
+                  for name, key in MODELS.items()}
         if server:
             reader.add_server(server).start_live(*MODELS.values(), idle_seconds=IDLE_SECONDS, capacity=CAPACITY)
             records = 0
@@ -152,7 +169,8 @@ def serve(paths, server=None, input_filter=""):
         if config:
             reader.set_color_config(os.path.expanduser(config))
         ready = {"type": "ready", "records": records, "fields": reader.print_fields,
-                 "models": MODELS, "input_filter": input_filter, "sources": [server] if server else paths,
+                 "sort_fields": reader.sort_fields, "models": MODELS, "model_config": models,
+                 "input_filter": input_filter, "sources": [server] if server else paths,
                  "source_type": "server" if server else "files", "correction": False,
                  "idle_seconds": IDLE_SECONDS if server else 0, "capacity": CAPACITY if server else None}
         try:
@@ -161,9 +179,9 @@ def serve(paths, server=None, input_filter=""):
             ready["startup_warning"] = f"~/.rarc: {exc}"
         send(ready)
         if server:
-            return serve_live(reader)
+            return serve_live(reader, models)
         for line in sys.stdin:
-            send(page_reply(reader, line))
+            send(page_reply(reader, models, line))
 
 
 if __name__ == "__main__":
