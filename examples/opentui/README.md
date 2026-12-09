@@ -76,3 +76,5 @@ OpenTUI uses `ratop`’s 256-color palette and supports normal, dim, underline, 
 `Reader.snapshot(index, filter=..., sort=..., offset=..., limit=..., fields=...)` filters and sorts the selected **aggregate records**, then returns an owned page (up to 1,024 rows). `Reader.print_fields` lists the available native printers. Pass field names in the desired order, or omit `fields` for `Reader.snapshot_fields`. Packet and byte counts cross the worker boundary as strings to preserve exact values. NDJSON carries only requests and results between Python and OpenTUI.
 
 This version offers directed, cumulative file aggregation. Live sources, idle/status reporting, database input, and interactive aggregation-key changes are not exposed by the UI.
+
+See the [`ratop` workflow coverage matrix](ratop-coverage.md) for command compatibility, remaining gaps, and the live and historical source verification cases.
