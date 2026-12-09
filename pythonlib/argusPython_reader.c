@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -141,6 +142,7 @@ struct ArgusPythonReader {
    unsigned long records;
    unsigned int live_capacity;
    int idle_seconds;
+   int playback_stopped;
    unsigned long expired, evicted;
    unsigned long reporting_thread;
    enum ArgusPythonReaderMode mode;
@@ -1116,6 +1118,8 @@ ArgusPythonReaderReadSources(struct ArgusPythonReader *reader)
          status = ArgusPythonReaderRunServer(reader, source->value);
       else
          status = ArgusPythonReaderRunFile(reader, source);
+      if (reader->playback_stopped)
+         break;
       if (reader->parser != NULL && !PyErr_Occurred())
          reader->parser->RaParseDone = 0;
    }
@@ -1508,6 +1512,10 @@ argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *fi
       PyErr_SetString(PyExc_RuntimeError, "model change requires a cache at a report boundary");
       return -1;
    }
+   if (reader->mode == ARGUS_PYTHON_READER_AGGREGATING && !reader->live_capacity) {
+      PyErr_SetString(PyExc_ValueError, "finish playback before replacing a model (:U 0)");
+      return -1;
+   }
    struct ArgusAggregatorStruct **slot = ArgusPythonModelSlot(reader, index);
    if (!slot)
       return -1;
@@ -1565,12 +1573,17 @@ argus_reader_time_window(PyObject *capsule)
 }
 
 PyObject *
-argus_reader_replay(PyObject *capsule, char *range)
+argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rate)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader) return NULL;
    if (reader->mode != ARGUS_PYTHON_READER_CACHED || reader->live_capacity) {
       PyErr_SetString(PyExc_ValueError, "time selection requires a completed stored cache");
+      return NULL;
+   }
+   int paced = report != Py_None;
+   if (paced && (!PyCallable_Check(report) || !isfinite(rate) || rate < 0.001 || rate > 1000000)) {
+      PyErr_SetString(PyExc_ValueError, "playback needs a report callback and rate from 0.001 to 1000000");
       return NULL;
    }
    for (struct ArgusPythonReaderSource *s = reader->sources; s; s = s->next) {
@@ -1599,13 +1612,27 @@ argus_reader_replay(PyObject *capsule, char *range)
    reader->records = 0;
    timerclear(&p->ArgusStartTimeVal);
    timerclear(&p->ArgusTimeOffset);
-   int ok = ArgusPythonApplyTime(p, range) == 0 && ArgusPythonReaderReadSources(reader) == 0 && !PyErr_Occurred();
+   if (paced) {
+      timerclear(&p->ArgusLastTime);
+      timerclear(&p->ArgusCurrentTime);
+      timerclear(&p->RaClientTimeoutAbs);
+      p->RaClientTimeout = (struct timeval){0, 250000};
+      p->ProcessRealTime = rate;
+      reader->callback = Py_NewRef(report);
+   }
+   int ok = (!range || ArgusPythonApplyTime(p, range) == 0) && ArgusPythonReaderReadSources(reader) == 0 && !PyErr_Occurred();
+   if (paced) {
+      Py_CLEAR(reader->callback);
+      p->ProcessRealTime = 0;
+      p->RaParseDone = 0;
+      reader->playback_stopped = 0;
+   }
    reader->mode = ARGUS_PYTHON_READER_CACHED;
    reader->view_aggregation = NULL;
    if (!ok) {
       ArgusDeleteAggregator(p, models);
       p->ArgusAggregator = old;
-      free(p->timearg);
+      if (range) free(p->timearg);
       p->timearg = previous_range;
       p->tflag = previous_range != NULL;
       p->RaWildCardDate = wildcard;
@@ -1617,7 +1644,7 @@ argus_reader_replay(PyObject *capsule, char *range)
       reader->records = records;
       return NULL;
    }
-   free(previous_range);
+   if (range) free(previous_range);
    ArgusDeleteAggregator(p, old);
    return PyLong_FromUnsignedLong(reader->records);
 }
@@ -1644,14 +1671,30 @@ void
 ArgusPythonReaderTimeout(void)
 {
    struct ArgusPythonReader *reader = ArgusPythonActiveReader;
-   if (!reader || !reader->live_capacity || !reader->callback || reader->parser->RaParseDone)
+   if (!reader || reader->mode != ARGUS_PYTHON_READER_AGGREGATING || !reader->callback || reader->parser->RaParseDone)
       return;
    PyGILState_STATE gil = PyGILState_Ensure();
-   struct timeval now;
-   gettimeofday(&now, NULL);
-   ArgusPythonTrimModels(reader, &now);
    reader->reporting_thread = PyThread_get_thread_ident();
-   PyObject *result = PyObject_CallNoArgs(reader->callback);
+   PyObject *result;
+   if (reader->live_capacity) {
+      struct timeval now;
+      gettimeofday(&now, NULL);
+      ArgusPythonTrimModels(reader, &now);
+      result = PyObject_CallNoArgs(reader->callback);
+   } else {
+      struct timeval event = reader->parser->ArgusCurrentTime;
+      result = PyObject_CallFunction(reader->callback, "kL", reader->records, event.tv_sec * 1000000LL + event.tv_usec);
+      if (result && result != Py_None && result != Py_False) {
+         double speed = PyFloat_AsDouble(result);
+         if (!isfinite(speed) || speed < 0 || speed > 1000000 || (speed && speed < 0.001)) {
+            PyErr_SetString(PyExc_ValueError, "invalid playback rate");
+            Py_CLEAR(result);
+         } else
+            reader->parser->ProcessRealTime = speed;
+      }
+      if (!result || result == Py_False)
+         reader->playback_stopped = 1;
+   }
    reader->reporting_thread = 0;
    if (!result || result == Py_False)
       reader->parser->RaParseDone = 1;

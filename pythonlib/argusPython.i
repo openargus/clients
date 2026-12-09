@@ -82,7 +82,7 @@ PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range);
-PyObject *argus_reader_replay(PyObject *reader, char *range);
+PyObject *argus_reader_replay(PyObject *reader, char *range, PyObject *report, double rate);
 PyObject *argus_reader_time_window(PyObject *reader);
 int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
@@ -249,7 +249,12 @@ class Reader:
 
     def replay(self, time_range=""):
         """Rebuild all models from stored input with a new native event-time selection."""
-        return _argus_reader_replay(self._require_open(), time_range)
+        return _argus_reader_replay(self._require_open(), time_range, None, 0.)
+
+    def play(self, rate, report):
+        """Replay the resolved window at native event-time speed. report(count, event_us)
+        may snapshot, return a new speed (zero finishes unpaced), or False to stop."""
+        return _argus_reader_replay(self._require_open(), None, report, rate)
 
     @property
     def time_window(self):

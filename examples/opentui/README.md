@@ -44,6 +44,7 @@ Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 * `:w FILE` writes **all** aggregates matching the active display filter, in display order, as a new native Argus capture. Column selection and page size do not limit the export. An existing file is preserved.
 * `:f model udp` filters observations entering this model. `:label team=ops` attaches a native Argus label as those records are modeled. These have the same replay/live boundary as `:m`, preserve the other model, and affect all tabs sharing the changed model. Omit the expression or label to clear it. `:s +label` displays the label, which is also included in binary exports.
 * `:t 2024/01/09.10:00+1h` replays **all models** over that native Argus event-time range. `:t` by itself restores the entire input. Use `-t RANGE` at startup to select a window on the first read. These commands work with plain, compressed and materialized database sources; a live server cannot rewind. A failed replay keeps the previous models.
+* `:U 10` plays the current window at ten event-time seconds per wall-clock second. During playback, change speed with `:U RATE`, or finish the remaining records immediately with `:U 0`. Views, search, inspection and export work on the current partial result. Finish playback before changing models or time ranges. Input stays in source order; backwards timestamps do not introduce a delay. `\` pauses the **display** during playback or live capture. `:u SECONDS` changes the display refresh interval independently of native reporting.
 
 ## Build and run
 

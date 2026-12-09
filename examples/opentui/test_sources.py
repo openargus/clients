@@ -15,6 +15,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parents[1] / "security-review/regression-tests/fixtures/valid_v5_record.argus"
+SAMPLE = HERE.parents[1] / "pythonlib/test/argus.2024.01.09.out"
 
 
 def pages(sources, env):
@@ -32,6 +33,37 @@ def pages(sources, env):
 
 
 class StoredSourceTest(unittest.TestCase):
+    def complete_models(self, source, env):
+        # Request all pages, including on both sides of an interactive time change.
+        with subprocess.Popen([sys.executable, str(HERE / "worker.py"), "--", str(source)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env) as worker:
+            def request(payload):
+                worker.stdin.write(json.dumps(payload) + "\n")
+                worker.stdin.flush()
+                reply = json.loads(worker.stdout.readline())
+                self.assertNotEqual(reply["type"], "error", reply)
+                return reply
+
+            result = []
+            try:
+                self.assertEqual(json.loads(worker.stdout.readline())["records"], 10968)
+                for window in (None, "2024/01/09.10:00+1h"):
+                    if window:
+                        request({"op": "time", "range": window})
+                    for model in ("flows", "host-pairs"):
+                        rows = []
+                        while True:
+                            page = request({"model": model, "offset": len(rows), "limit": 1024})
+                            rows.extend(tuple(r.values()) for r in page["rows"])
+                            if len(rows) >= page["matched"]:
+                                break
+                            self.assertTrue(page["rows"])
+                        result.append(sorted(rows))
+            finally:
+                worker.stdin.close()
+            self.assertEqual(worker.wait(timeout=5), 0)
+            return result
+
     def test_compressed_and_mixed_collections(self):
         with tempfile.TemporaryDirectory() as directory:
             env = dict(os.environ, HOME=directory, RA_COLOR_CONFIG="")
@@ -88,6 +120,27 @@ class StoredSourceTest(unittest.TestCase):
                 ready, actual = pages(["mysql://observer@localhost/argus/flows"], env)
                 self.assertEqual(ready["records"], 0)
                 self.assertEqual(actual, [(0, 0, [])] * 3)
+
+                # Load the full native v5 sample as individual SQL record BLOBs.
+                data = SAMPLE.read_bytes()
+                offset, values = 0, []
+                while offset < len(data):
+                    size = int.from_bytes(data[offset+2:offset+4], "big") * 4
+                    self.assertTrue(0 < size <= len(data) - offset)
+                    if data[offset] >> 4 == 1:  # FAR; the capture's MAR is not a flow row
+                        values.append(f"(0,X'{data[offset:offset+size].hex()}')")
+                    offset += size
+                with tempfile.TemporaryFile(mode="w+") as sql:
+                    for pos in range(0, len(values), 256):
+                        sql.write("INSERT INTO argus.flows VALUES" + ",".join(values[pos:pos+256]) + ";\n")
+                    sql.seek(0)
+                    subprocess.run(cli, stdin=sql, check=True)
+                expected = self.complete_models(SAMPLE, env)
+                self.assertEqual([len(rows) for rows in expected[:2]], [10968, 986])
+                stored = root / "day.gz"
+                stored.write_bytes(gzip.compress(data))
+                self.assertEqual(self.complete_models(stored, env), expected)
+                self.assertEqual(self.complete_models("mysql://observer@localhost/argus/flows", env), expected)
             finally:
                 server.terminate()
                 server.wait(timeout=20)

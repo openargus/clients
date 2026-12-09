@@ -10,6 +10,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 import argusPython
@@ -242,6 +243,33 @@ class ReaderTest(unittest.TestCase):
             missing = reader.snapshot(**opts, anchor=last["top_key"], search="udp")
             self.assertFalse(missing["found"])
             self.assertEqual(missing["top_key"], last["top_key"])
+
+    def test_paced_replay_can_report_and_change_speed_during_a_large_time_gap(self):
+        sample = Path(__file__).with_name("argus.2024.01.09.out")
+        data = subprocess.check_output([os.path.join(REPO_ROOT, "bin", "ra"), "-X", "-r", str(sample),
+                                       "-N", "2", "-w", "-", "--", "ip"])
+        first = int.from_bytes(data[2:4], "big") * 4
+        second = first + int.from_bytes(data[first + 2:first + 4], "big") * 4
+        with tempfile.NamedTemporaryFile() as capture:
+            # These two flows are hours apart. Write them in event-time order.
+            capture.write(data[:first] + data[second:] + data[first:second])
+            capture.flush()
+            with argusPython.Reader().add_file(capture.name) as reader:
+                reader.aggregate("saddr", "daddr")
+                expected = [reader.snapshot(i) for i in range(2)]
+                boundary = []
+                def report(count, event_us):
+                    if count == 1 and time.monotonic() - start >= 0.2:
+                        boundary.append(event_us)
+                        self.assertEqual(reader.snapshot(1)["cached"], 1)
+                        with self.assertRaises(ValueError):
+                            reader.replace_model(0, "proto")
+                        return 0.0  # complete at full read speed
+                start = time.monotonic()
+                self.assertEqual(reader.play(1, report), 2)
+                self.assertLess(time.monotonic() - start, 2)
+                self.assertTrue(boundary)
+                self.assertEqual(expected, [reader.snapshot(i) for i in range(2)])
 
     def test_snapshot_print_columns_are_a_projection_of_the_cached_page(self):
         key = "sid saddr daddr proto sport dport"

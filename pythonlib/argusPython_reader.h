@@ -33,7 +33,7 @@ PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range);
-PyObject *argus_reader_replay(PyObject *reader, char *range);
+PyObject *argus_reader_replay(PyObject *reader, char *range, PyObject *report, double rate);
 PyObject *argus_reader_time_window(PyObject *reader);
 int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);

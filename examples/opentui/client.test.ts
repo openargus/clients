@@ -154,6 +154,35 @@ test("ratop sort and filter commands, help, and native record inspection", async
   }
 })
 
+test("stored playback serves both models mid-read and can finish at full speed", async () => {
+  const sample = resolve(import.meta.dir, "../../pythonlib/test/argus.2024.01.09.out")
+  const { paths, source } = parseSource(["-t", "2024/01/09", "-r", sample])
+  const ui = await createTestRenderer({ width: 110, height: 20 })
+  const session = runClient(ui.renderer, paths, source)
+  ui.renderer.start()
+  const until = (f: (frame: string) => boolean) => ui.waitForFrame(f, { maxPasses: 1000 })
+  const command = async (cmd: string) => {
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText(cmd)
+    ui.mockInput.pressEnter()
+  }
+  try {
+    const first = await until(f => f.includes("time: 2024/01/09"))
+    const count = first.match(/\d+ flows read/)![0]
+    await command("u 0.1")
+    await command("U 1")
+    await until(f => f.includes("Playback 1×") && !f.includes(count))
+    ui.mockInput.pressTab()
+    await until(f => f.includes("[Host pairs]") && f.includes("Playback 1×"))
+    await command("U 0")
+    await until(f => !f.includes("Playback 1×") && f.includes(count))
+    ui.mockInput.pressKey("q")
+    await session
+  } finally {
+    await ui.dispose()
+  }
+}, 10000)
+
 test("home racolor rules paint the full row and override individual fields", async () => {
   writeFileSync(resolve(home, ".racolor.conf"), [
     'filter="udp" color="saddr:RED+BLINK" cont',

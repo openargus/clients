@@ -16,11 +16,12 @@ type Control =
   | { op: "model"; model: string; key?: string; label?: string; filter?: string }
   | { op: "export"; model: string; path: string; filter: string; sort: string; reverse?: boolean }
   | { op: "time"; range: string }
-interface LiveStats { records?: number; state?: string; detail?: string; connections?: number; expired?: number; evicted?: number }
+  | { op: "play"; rate: number }
+interface LiveStats { records?: number; state?: string; detail?: string; connections?: number; expired?: number; evicted?: number; replay_state?: string; rate?: number; event_time_us?: number }
 type Reply =
   | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; model_config: Record<string, ModelConfig>; time_window: TimeWindow | null; startup_fields?: string[]; startup_warning?: string }
   | { type: "result"; op: string; model?: string; config?: ModelConfig; model_config?: Record<string, ModelConfig>; records?: number; message: string; time_window?: TimeWindow | null }
-  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; top_key?: string; found?: boolean; colors?: string[] } & LiveStats)
+  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; config: ModelConfig; top_key?: string; found?: boolean; colors?: string[] } & LiveStats)
   | ({ type: "error"; message: string } & LiveStats)
 
 interface View {
@@ -186,6 +187,13 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   let closed = false
 
   let paused = false
+  let playing = false
+  let refreshMs = 1000
+  let timer: ReturnType<typeof setInterval> | undefined
+  function setRefreshTimer() {
+    clearInterval(timer)
+    if (source.server || playing) timer = setInterval(() => { if (!paused) request() }, refreshMs)
+  }
   let facts: string[] = [source.server ? "Connecting…" : "Reading input…"]
   const { viewport, table, heading, editor, help, showViews, showStatus } = createScreen(renderer, paths, source.server)
   function updateStatus(next: string[]) {
@@ -269,7 +277,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       const [command, ...args] = editor.value.trim().replace(/^:/, "").trim().split(/\s+/)
       if (!command) return endEdit()
       try {
-        if (["m", "label", "t", "w"].includes(command) || (command === "f" && args[0] === "model")) {
+        if (["m", "label", "t", "w", "U"].includes(command) || (command === "f" && args[0] === "model")) {
           if (!available.size) throw new Error("Wait for the reader to be ready")
           if (control || pending?.control) throw new Error("A worker command is still running")
           if (command === "m") {
@@ -282,11 +290,22 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
           } else if (command === "t") {
             if (source.server) throw new Error("Historical time selection requires a stored source")
             control = { op: "time", range: args.join(" ") }
+          } else if (command === "U") {
+            if (source.server) throw new Error("Event-time playback requires stored input")
+            const rate = Number(args[0])
+            if (args.length !== 1 || !Number.isFinite(rate)) throw new Error("Usage: :U RATE (0 finishes playback)")
+            control = { op: "play", rate }
           } else {
             const path = editor.value.trim().replace(/^:\s*w\s*/, "")
             if (!path) throw new Error("Usage: :w NEW_FILE")
             control = { op: "export", model: view.model, path, filter: view.filter, sort: view.sort, reverse: view.reverse }
           }
+        } else if (command === "u") {
+          const seconds = Number(args[0])
+          if (args.length !== 1 || !Number.isFinite(seconds) || seconds < 0.05 || seconds > 3600)
+            throw new Error("Usage: :u SECONDS (0.05 to 3600)")
+          refreshMs = Math.round(1000 * seconds)
+          setRefreshTimer()
         } else if (command === "search") {
           find(view, args.join(" ") || view.search || "", false)
         } else if (command === "P") {
@@ -312,6 +331,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
           table.content = [":s / :F   Edit display fields", ":P pkts   Rank by native sort keys", ":v        Reverse the order",
             ":m KEY    Change this model (all its views)", ":f model EXPR / :label TEXT   Set model input filter / label",
             ":t RANGE  Replay stored input; :t clears", ":w PATH   Write matching aggregates to a new file",
+            ":U RATE   Play stored input (0 finishes)", ":u SEC    Set display interval",
             ":search TEXT   Find text; n/N next/previous; ? searches back",
             ":f display EXPR   Filter aggregates", "/         Edit display filter", "Tab       Switch view", "↑↓ j/k    Move one record",
             "Enter     Inspect top record", "PgUp/PgDn Page", "\\         Pause/resume live display", "q         Quit"].join("\n")
@@ -358,7 +378,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       if (key.name === "escape") { showingHelp = false; refresh() }
       return
     }
-    if (source.server && key.sequence === "\\") {
+    if ((source.server || playing || paused) && key.sequence === "\\") {
       key.preventDefault()
       paused = !paused
       manualRefresh = false
@@ -430,7 +450,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   renderer.on("theme_mode", refresh)
 
   return new Promise((resolve, reject) => {
-    const timer = source.server ? setInterval(() => { if (!paused) request() }, 1000) : undefined
+    setRefreshTimer()
     function fail(error: Error) {
       if (closed) return
       reject(error)
@@ -442,7 +462,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       lines.close()
       child.stdin.end()
       // An idle worker closes on EOF. Interrupt a read or a page write on quit.
-      if (source.server || records === undefined || pending !== undefined) {
+      if (source.server || playing || records === undefined || pending !== undefined) {
         if (hasDatabase && child.pid) {
           // Terminate the query process as well if quit interrupts materialization.
           try { process.kill(-child.pid, "SIGTERM") } catch (err) {
@@ -484,7 +504,11 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
           if (reply.model_config) models = reply.model_config
           if (reply.time_window !== undefined) timeWindow = reply.time_window
           if (reply.records !== undefined) records = reply.records
-          for (const view of views.filter(v => reply.op === "time" || v.model === reply.model)) {
+          if (reply.op === "play") {
+            playing = true
+            setRefreshTimer()
+          }
+          for (const view of views.filter(v => reply.model_config || v.model === reply.model)) {
             view.offset = 0
             view.find = undefined
             view.anchor = view.topKey = undefined
@@ -512,6 +536,18 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         return
       }
       view.matched = reply.matched
+      if (reply.replay_state && playing !== (reply.replay_state === "Playing")) {
+        playing = reply.replay_state === "Playing"
+        setRefreshTimer()
+      }
+      if (reply.config.generation !== models[view.model].generation) {
+        models[view.model] = reply.config
+        view.offset = 0
+        view.anchor = view.topKey = undefined
+        view.inspecting = false
+        refresh()
+        return
+      }
       if (reply.found === false && !editing) help.content = `Text not found: ${view.search}`
       if (view.inspecting && view.anchor && reply.top_key !== view.anchor) {
         view.inspecting = false
@@ -531,7 +567,8 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
       const range = reply.rows.length ? `${view.offset + 1}–${view.offset + reply.rows.length}` : "0"
       const retention = reply.state ? [`${reply.expired} expired · ${reply.evicted} evicted`] : []
       const config = models[view.model]
-      updateStatus([...connection, `${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`, ...retention,
+      const playback = playing ? [`Playback ${reply.rate}×`] : reply.replay_state === "Failed" ? [`Replay failed: ${reply.detail}`] : []
+      updateStatus([...connection, ...playback, `${range}/${reply.matched} shown`, readCount, `${reply.cached} cached`, ...retention,
         ...(timeWindow ? [`time: ${timeWindow.expression}`] : []), ...(config.filter ? [`model filter: ${config.filter}`] : []),
         ...(config.label ? [`label: ${config.label}`] : [])])
       if (view.inspecting && reply.rows[0]) {

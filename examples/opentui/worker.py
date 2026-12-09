@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import Future
 import json
+import math
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -54,12 +55,24 @@ def page_reply(reader, models, line, status=None):
         if op == "status" and status is not None:
             return {"type": "status", **status}
         if op == "time":
+            if status and status.get("replay_state") == "Playing":
+                raise ValueError("finish playback before changing time (:U 0)")
             count = reader.replay(request["range"])
             changed_at = time.time()
             for config in models.values():
                 config.update(generation=config["generation"] + 1, changed_at=changed_at)
             return {"type": "result", "op": op, "model_config": models, "records": count,
                     "time_window": reader.time_window, "message": f"Replayed {count} flows"}
+        if op == "play":
+            if not status or "replay_state" not in status:
+                raise ValueError("event-time playback requires stored input")
+            rate = float(request["rate"])
+            if not math.isfinite(rate) or (rate != 0 and not 0.001 <= rate <= 1000000):
+                raise ValueError("playback rate must be 0 or between 0.001 and 1000000")
+            if rate == 0 and status["replay_state"] != "Playing":
+                raise ValueError("no playback in progress")
+            return {"type": "result", "op": op, "rate": rate,
+                    "message": f"Playback {rate:g}×" if rate else "Finishing playback"}
         model = request.pop("model", None)
         index = request.pop("index", 0) if model is None else tuple(models).index(model)
         if not isinstance(index, int) or not 0 <= index < len(models):
@@ -73,10 +86,11 @@ def page_reply(reader, models, line, status=None):
             if not all(isinstance(s, str) and "\0" not in s for s in (key, expression, label)):
                 raise ValueError("model key, filter and label must be text")
             reader.replace_model(index, key, filter=expression, label=label)
+            live = status and "connections" in status
             models[model] = {"key": key, "filter": expression, "label": label, "generation": config["generation"] + 1,
-                             "from_record": status["records"] if status else 0, "changed_at": time.time()}
+                             "from_record": status["records"] if live else 0, "changed_at": time.time()}
             return {"type": "result", "model": model, "config": models[model], "op": op,
-                    "message": f"{model}: {key} ({'from now' if status else 'files replayed'})"}
+                    "message": f"{model}: {key} ({'from now' if live else 'files replayed'})"}
         if op == "export":
             count = reader.export(request["path"], index, request.get("filter", ""),
                                   request.get("sort", "pkts"), request.get("reverse", False))
@@ -96,7 +110,7 @@ def page_reply(reader, models, line, status=None):
         return {"type": "error", "message": str(exc), **(status or {})}
 
 
-def serve_live(reader, models):
+def start_exchange():
     # The reader stays on this thread. The pipe thread blocks on slow consumers;
     # at most one owned reply is in flight, regardless of the input/report rate.
     requests = Queue(maxsize=1)
@@ -113,13 +127,69 @@ def serve_live(reader, models):
             pass
         finally:
             closed.set()
+            requests.put(None)
 
     Thread(target=exchange, daemon=True).start()
+    return requests, closed
+
+
+def serve_stored(reader, models, records):
+    requests, closed = start_exchange()
+    status = {"replay_state": "Complete", "records": records}
+
+    def respond(item):
+        line, future = item
+        result = page_reply(reader, models, line, status)
+        if result.get("op") == "time":
+            status.clear()
+            status.update(replay_state="Complete", records=result["records"])
+        if result.get("op") == "play":
+            if status["replay_state"] != "Playing":
+                changed_at = time.time()
+                for name, config in models.items():
+                    models[name] = dict(config, generation=config["generation"] + 1, changed_at=changed_at)
+                result["model_config"] = models.copy()
+            status["rate"] = result["rate"]
+        future.set_result(result)
+        return result.get("op")
+
+    def report(count, event_us):
+        status.update(records=count, event_time_us=event_us)
+        try:
+            item = requests.get_nowait()
+            if item:
+                respond(item)
+        except Empty:
+            pass
+        return False if closed.is_set() else status["rate"]
+
+    while not closed.is_set():
+        item = requests.get()
+        if item is None:
+            break
+        previous_count = status["records"]
+        previous_models = models.copy()
+        if respond(item) == "play":
+            status.update(replay_state="Playing", detail="", records=0)
+            try:
+                status["records"] = reader.play(status["rate"], report)
+                status["replay_state"] = "Complete"
+            except (OSError, ValueError) as exc:
+                models.update(previous_models)
+                status.update(replay_state="Failed", records=previous_count, detail=str(exc))
+            status.pop("event_time_us", None)
+            status.pop("rate", None)
+
+
+def serve_live(reader, models):
+    requests, closed = start_exchange()
     connections = 0
     state = "Connecting"
     diagnostic = ""
 
     def respond(item):
+        if item is None:
+            return
         line, future = item
         status = dict(reader.live_status(), state=state, connections=connections,
                       detail=diagnostic, local_filter_fallback=reader.remote_filter_fallback)
@@ -161,7 +231,7 @@ def serve(paths, server=None, input_filter="", time_range=""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pythonlib"))
     from argusPython import Reader
 
-    if not hasattr(Reader, "start_live"):
+    if not hasattr(Reader, "play"):
         raise RuntimeError("rebuild the Argus libraries and Python extension with make")
 
     with Reader(filter=input_filter) as reader:
@@ -194,8 +264,7 @@ def serve(paths, server=None, input_filter="", time_range=""):
         send(ready)
         if server:
             return serve_live(reader, models)
-        for line in sys.stdin:
-            send(page_reply(reader, models, line))
+        return serve_stored(reader, models, records)
 
 
 if __name__ == "__main__":

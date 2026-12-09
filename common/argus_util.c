@@ -3777,14 +3777,15 @@ RaScheduleRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *ns
                   ((parser->ArgusThisTime.tv_sec == parser->ArgusLastTime.tv_sec) &&
                    (parser->ArgusThisTime.tv_usec > parser->ArgusLastTime.tv_usec))) {
                   int thisRate;
-                  int deltausec;
+                  long long deltausec;
 
 /* this record is some period of time after the last record, so
 lets calculate the difference, and then sleep to deal with
 time that needs to lapse */
 
                   RaDiffTime(&parser->ArgusThisTime, &parser->ArgusLastTime, &dRealTime);
-                  thisUsec  = ((dRealTime.tv_sec * 1000000) + dRealTime.tv_usec)/parser->ProcessRealTime;
+                  long long eventGap = dRealTime.tv_sec * 1000000LL + dRealTime.tv_usec;
+                  thisUsec = eventGap / parser->ProcessRealTime;
 
                   RaDiffTime(&parser->ArgusRealTime, &parser->ArgusLastRealTime, &dRealTime);
                   lastUsec  = ((dRealTime.tv_sec * 1000000) + dRealTime.tv_usec);
@@ -3807,7 +3808,14 @@ time that needs to lapse */
                         ((parser->ArgusRealTime.tv_sec == timeoutValue.tv_sec) &&
                          (parser->ArgusRealTime.tv_usec > timeoutValue.tv_usec))) {
 
+                        float previousRate = parser->ProcessRealTime;
                         ArgusClientTimeout ();
+                        if (parser->ProcessRealTime != previousRate) {
+                           if (parser->ProcessRealTime <= 0)
+                              break;
+                           /* Apply the new speed only to event time still outstanding. */
+                           thisUsec = lastUsec + (thisUsec - lastUsec) * previousRate / parser->ProcessRealTime;
+                        }
 
                         if (parser->Tflag) {
                            struct timeval rtime, diff;
