@@ -23,27 +23,35 @@ def send(message):
     print(json.dumps(message, separators=(",", ":")), flush=True)
 
 
-def read_startup_fields(path):
-    """Read only the presentation directive, accumulating fields in file order as ra does."""
+def read_startup_config(path):
+    settings = {"startup_fields": [], "correlate_events": False}
     if not path.is_file():
-        return []
+        return settings
     text = path.read_text(encoding="utf-8", errors="replace")
     # Argus joins continued lines after stripping the next line's indentation.
     text = re.sub(r"\\\n[ \t]*", "", text)
-    fields = []
+    fields_valid = True
     for line in text.splitlines():
         key, separator, value = line.partition("=")
-        if not separator or key.strip() != "RA_FIELD_SPECIFIER":
+        key = key.strip()
+        if not separator or key not in ("RA_FIELD_SPECIFIER", "RA_CORRELATE_EVENTS"):
             continue
         value = value.strip()
         if value.startswith(('"', "'")):
             value, closing_quote, _ = value[1:].partition(value[0])
             if not closing_quote:
-                raise ValueError("unterminated RA_FIELD_SPECIFIER quote")
+                settings["startup_warning"] = f"~/.rarc: unterminated {key} quote"
+                if key == "RA_FIELD_SPECIFIER":
+                    settings["startup_fields"] = []
+                    fields_valid = False
+                continue
         else:
             value = re.split(r"(?:^|\s)(?://|#)", value, maxsplit=1)[0]
-        fields.extend(value.replace(",", " ").split())
-    return fields
+        if key == "RA_CORRELATE_EVENTS":
+            settings["correlate_events"] = value.lower().startswith("yes")
+        elif fields_valid:
+            settings["startup_fields"].extend(value.replace(",", " ").split())
+    return settings
 
 
 def page_reply(reader, models, line, status=None):
@@ -245,19 +253,25 @@ def serve(paths, server=None, input_filter="", time_range=""):
     if not hasattr(Reader, "play"):
         raise RuntimeError("rebuild the Argus libraries and Python extension with make")
 
+    try:
+        settings = read_startup_config(Path.home() / ".rarc")
+    except OSError as exc:
+        settings = {"correlate_events": False, "startup_warning": f"~/.rarc: {exc}"}
+    correlate_events = settings["correlate_events"]
     with Reader(filter=input_filter) as reader:
         started = time.time()
         models = {name: {"key": key, "filter": "", "label": "", "generation": 1, "from_record": 0, "changed_at": started}
                   for name, key in MODELS.items()}
         if server:
-            reader.add_server(server).start_live(*MODELS.values(), idle_seconds=IDLE_SECONDS, capacity=CAPACITY)
+            reader.add_server(server).start_live(*MODELS.values(), idle_seconds=IDLE_SECONDS, capacity=CAPACITY,
+                                                 correlate_events=correlate_events)
             for config in models.values():
                 config.update(idle_seconds=IDLE_SECONDS, capacity=CAPACITY, retention_from_record=0, retention_changed_at=started)
             sources = [{"type": "server", "name": server, "replayable": False}]
             records = 0
         else:
             sources = [add_stored_source(reader, path) for path in paths]
-            records = reader.aggregate(*MODELS.values(), time_range=time_range)
+            records = reader.aggregate(*MODELS.values(), time_range=time_range, correlate_events=correlate_events)
         config = os.environ.get("RA_COLOR_CONFIG")
         if config is None:
             default_config = Path.home() / ".racolor.conf"
@@ -270,10 +284,7 @@ def serve(paths, server=None, input_filter="", time_range=""):
                  "input_filter": input_filter, "sources": [s["name"] for s in sources], "source_info": sources,
                  "source_type": "server" if server else "files", "correction": False,
                  "idle_seconds": IDLE_SECONDS if server else 0, "capacity": CAPACITY if server else None}
-        try:
-            ready["startup_fields"] = read_startup_fields(Path.home() / ".rarc")
-        except (OSError, ValueError) as exc:
-            ready["startup_warning"] = f"~/.rarc: {exc}"
+        ready.update(settings)
         send(ready)
         if server:
             return serve_live(reader, models)

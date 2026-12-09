@@ -253,6 +253,7 @@ test("~/.rarc seeds the first Flows page in field order, with widths and later :
   writeFileSync(resolve(home, ".rarc"), [
     '# RA_FIELD_SPECIFIER="bytes"',
     'RA_FILTER="tcp"',
+    'RA_CORRELATE_EVENTS="yes"',
     '  RA_FIELD_SPECIFIER="dport,proto:8 \\',
     '    saddr" // end of continued list',
     'RA_FIELD_SPECIFIER=spkts // append in file order',
@@ -270,6 +271,10 @@ test("~/.rarc seeds the first Flows page in field order, with widths and later :
     await ui.waitForFrame(frame => /Proto {4}Source\s+spkts label/.test(frame))
     ui.mockInput.pressTab()
     await ui.waitForFrame(frame => frame.includes("[Host pairs]") && frame.includes("Destination"))
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText("info")
+    ui.mockInput.pressEnter()
+    await ui.waitForFrame(frame => frame.includes("Event correlation: on · 0 lsof reports · 0 sockets"))
     ui.mockInput.pressKey("q")
     await session
   } finally {

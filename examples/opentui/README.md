@@ -35,6 +35,20 @@ Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 
 `field:width` sets the display width; plain field names are sized to fit. Use exact names from the native Argus print table. Custom printf formats and index expressions are not supported. A bad command leaves the previous layout intact. Commands reformat the cached aggregate records; they do not reread the input or change the aggregation key.
 
+## See which process owns a flow
+
+Enable `RA_CORRELATE_EVENTS="yes"` in `~/.rarc` before starting the client. The sensor must supply `argus-lsof` events alongside its flows. From `examples/opentui`:
+
+```sh
+bun run start -S localhost:561
+```
+
+In **Flows**, enter `:s proto saddr daddr label:60`, or press **Enter** to inspect the native `label` field. A connected socket might add `"task":{"pid":42,"usr":"analyst","app":"resolver"}`. `:info` shows whether correlation is enabled, how many lsof reports were received, and how many socket entries are cached. To limit acquisition to UDP while retaining the reports, use `-- 'event or udp'`; a source filter of `-- udp` discards the events. A `/udp` display filter leaves acquisition unchanged.
+
+The match requires the same sensor ID, protocol and both IP:port endpoints, in either direction. A report can label a flow already on screen or one that arrives later. **Flow volume** shares these labels; **Host pairs** lacks the ports and protocol needed to attribute a process. Unconnected listeners do not create flows. The native label union preserves existing model labels and can accumulate multiple observed owners. `:w` includes these labels in the binary capture. An absent setting or `RA_CORRELATE_EVENTS="no"` leaves correlation off.
+
+Stored input uses the same rules: for separate event and flow captures, open both, e.g. `bun run start flows.argus events.argus.gz`. Only observations admitted by the source filter and time selection participate. Live socket entries expire by last **event** arrival, independently of flow activity; their initial limits are 60 seconds and 65,536 entries. An already applied label remains with its aggregate until that aggregate is removed.
+
 ## Inspect, change models, and export
 
 * `:P bytes pkts` uses native sort keys in order; `:v` reverses the order. `:f display udp` is equivalent to entering `udp` at the `/` prompt. `:h` opens help.
@@ -56,7 +70,7 @@ PYTHON=python3 ./configure --with-pythonlib=yes
 make
 ```
 
-In an already configured tree, `make` rebuilds the native libraries and Python extension. Set `PYTHON` when starting the client if the interpreter used to build it is not `python3` on your path.
+In an already configured tree, `make` rebuilds the native libraries and Python extension. When upgrading a tree configured before event correlation, run `./config.status ./common/Makefile` once before `make` to include the shared event decoder. Set `PYTHON` when starting the client if the interpreter used to build it is not `python3` on your path.
 
 Install Bun 1.3.14 or newer (`brew install oven-sh/bun/bun` on macOS), then:
 
@@ -80,7 +94,7 @@ The example is opt-in; the Argus build does not invoke Bun. To test both layers 
 
 ## Color rules
 
-OpenTUI automatically reads `~/.racolor.conf` if present. To try another file, set `RA_COLOR_CONFIG=/path/to/racolor.conf` in the environment; set it to an empty string to disable rule coloring. The only setting read from `~/.rarc` is `RA_FIELD_SPECIFIER`.
+OpenTUI automatically reads `~/.racolor.conf` if present. To try another file, set `RA_COLOR_CONFIG=/path/to/racolor.conf` in the environment; set it to an empty string to disable rule coloring. The settings read from `~/.rarc` are `RA_FIELD_SPECIFIER` and `RA_CORRELATE_EVENTS`.
 
 ```text
 filter="udp"             color="all:WHITE" cont

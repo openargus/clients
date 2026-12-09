@@ -37,6 +37,7 @@
 #include <argus_radsrs.h>
 #include <argus_sort.h>
 #include <argus_label.h>
+#include <argus_lsof.h>
 
 #include "argusPython_reader.h"
 
@@ -101,6 +102,11 @@ struct ArgusPythonRetention {
    unsigned int capacity;
 };
 
+struct ArgusPythonEvents {
+   struct ArgusAggregatorStruct *sockets;
+   unsigned long reports;
+};
+
 struct ArgusPythonReaderBatch {
    npy_intp capacity;
    npy_intp count;
@@ -148,6 +154,8 @@ struct ArgusPythonReader {
    unsigned long sequence;
    unsigned long records;
    int live;
+   struct ArgusPythonEvents events;
+   struct ArgusPythonRetention event_retention;
    struct ArgusPythonRetention retention[ARGUS_PYTHON_MAX_MODELS];
    int playback_stopped;
    unsigned long expired, evicted;
@@ -158,6 +166,14 @@ struct ArgusPythonReader {
 };
 
 static struct ArgusPythonReader *ArgusPythonActiveReader;
+
+static void
+ArgusPythonClearEvents(struct ArgusParserStruct *parser, struct ArgusPythonEvents *events)
+{
+   if (events->sockets)
+      ArgusDeleteAggregator(parser, events->sockets);
+   *events = (struct ArgusPythonEvents){0};
+}
 
 extern struct ArgusParserStruct *ArgusParser;
 
@@ -546,10 +562,100 @@ done:
    return result;
 }
 
+/* The event cache is ordered by last socket report, independently of traffic. */
+static void
+ArgusPythonTrimEvents(struct ArgusPythonReader *reader, const struct timeval *now)
+{
+   struct ArgusAggregatorStruct *sockets = reader->events.sockets;
+   if (!sockets) return;
+   struct ArgusQueueStruct *q = sockets->queue;
+   struct timeval cutoff = *now;
+   cutoff.tv_sec -= reader->event_retention.idle_seconds;
+   while (q->start && reader->event_retention.idle_seconds && timercmp(&q->start->lasttime, &cutoff, <=))
+      ArgusDeleteRecordStruct(reader->parser, (struct ArgusRecordStruct *)q->start);
+}
+
+static void
+ArgusPythonLabelMatchingModels(struct ArgusPythonReader *reader, struct ArgusHashStruct *key,
+                              struct ArgusRecordStruct *socket)
+{
+   for (struct ArgusAggregatorStruct *agg = reader->parser->ArgusAggregator; agg; agg = agg->nxt) {
+      /* A host pair (or a key without sid) cannot establish socket ownership. */
+      if (agg->mask == reader->events.sockets->mask) {
+         struct ArgusRecordStruct *flow = ArgusFindRecord(agg->htable, key);
+         if (flow && ArgusCorrelateLsofLabel(flow, socket))
+            reader->view_aggregation = NULL;
+      }
+   }
+}
+
+static void
+ArgusPythonRememberSocket(struct ArgusParserStruct *parser, struct ArgusRecordStruct *socket)
+{
+   struct ArgusPythonReader *reader = ArgusPythonActiveReader;
+   if (!reader->events.sockets)
+      reader->events.sockets = ArgusNewAggregator(parser, "sid saddr daddr proto sport dport", ARGUS_RECORD_AGGREGATOR);
+   struct ArgusAggregatorStruct *sockets = reader->events.sockets;
+   struct ArgusHashStruct *key = ArgusGenerateHashStruct(sockets, socket, NULL);
+   ArgusPythonLabelMatchingModels(reader, key, socket);
+   struct ArgusRecordStruct *cached = ArgusFindRecord(sockets->htable, key);
+   key = ArgusGenerateReverseHashStruct(sockets, socket, NULL);
+   ArgusPythonLabelMatchingModels(reader, key, socket);
+   if (!cached) cached = ArgusFindRecord(sockets->htable, key);
+   if (cached) {
+      ArgusCorrelateLsofLabel(cached, socket);
+      ArgusRemoveFromQueue(sockets->queue, &cached->qhdr, ARGUS_NOLOCK);
+   } else {
+      cached = ArgusCopyRecordStruct(socket);
+      key = ArgusGenerateHashStruct(sockets, socket, NULL);
+      cached->htblhdr = ArgusAddHashEntry(sockets->htable, cached, key);
+   }
+   ArgusAddToQueue(sockets->queue, &cached->qhdr, ARGUS_NOLOCK);
+   if (reader->live && sockets->queue->count > reader->event_retention.capacity)
+      ArgusDeleteRecordStruct(parser, (struct ArgusRecordStruct *)sockets->queue->start);
+}
+
+static void
+ArgusPythonProcessEvent(struct ArgusPythonReader *reader, struct ArgusRecordStruct *event)
+{
+   char text[ARGUS_EVENT_TEXT_SIZE];
+   if (ArgusReadEventText(event, text, sizeof(text)) && ArgusIsLsofEvent(text)) {
+      reader->events.reports++;
+      ArgusParseLsofEvent(reader->parser, text, event, ArgusPythonRememberSocket);
+   }
+}
+
+static void
+ArgusPythonCorrelateFlow(struct ArgusPythonReader *reader, struct ArgusRecordStruct *record)
+{
+   struct ArgusAggregatorStruct *sockets = reader->events.sockets;
+   if (!sockets->queue->count) return;
+   struct ArgusFlow *flow = (void *)record->dsrs[ARGUS_FLOW_INDEX];
+   if (!flow || (flow->hdr.subtype & 0x3f) != ARGUS_FLOW_CLASSIC5TUPLE) return;
+   unsigned int proto;
+   switch (flow->hdr.argus_dsrvl8.qual & 0x1f) {
+      case ARGUS_TYPE_IPV4: proto = flow->ip_flow.ip_p; break;
+      case ARGUS_TYPE_IPV6: proto = flow->ipv6_flow.ip_p; break;
+      default: return;
+   }
+   if (proto != IPPROTO_TCP && proto != IPPROTO_UDP) return;
+   struct ArgusDSRHeader *transport = record->dsrs[ARGUS_TRANSPORT_INDEX];
+   if (!transport || !(transport->subtype & ARGUS_SRCID)) return;
+   struct ArgusHashStruct *key = ArgusGenerateHashStruct(sockets, record, NULL);
+   struct ArgusRecordStruct *socket = ArgusFindRecord(sockets->htable, key);
+   if (!socket) {
+      socket = ArgusFindRecord(sockets->htable, ArgusGenerateReverseHashStruct(sockets, record, NULL));
+      if (!socket) return;
+      key = ArgusGenerateHashStruct(sockets, record, NULL);
+   }
+   ArgusPythonLabelMatchingModels(reader, key, socket);
+}
+
 /* Aggregation moves each touched record to the tail of its native queue. */
 static void
 ArgusPythonTrimModels(struct ArgusPythonReader *reader, const struct timeval *now)
 {
+   if (now) ArgusPythonTrimEvents(reader, now);
    struct ArgusPythonRetention *policy = reader->retention;
    for (struct ArgusAggregatorStruct *agg = reader->parser->ArgusAggregator; agg; agg = agg->nxt, policy++) {
       struct timeval cutoff;
@@ -581,7 +687,13 @@ ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
    if ((reader == NULL) || (reader->parser != parser))
       return 0;
    if (reader->mode == ARGUS_PYTHON_READER_AGGREGATING) {
+      /* ArgusCheckTime updates the wall clock before dispatching this input. */
+      if (reader->live && reader->events.sockets)
+         ArgusPythonTrimEvents(reader, &parser->ArgusRealTime);
       switch (record->hdr.type & 0xf0) {
+         case ARGUS_EVENT:
+            if (parser->ArgusCorrelateEvents) ArgusPythonProcessEvent(reader, record);
+            break;
          case ARGUS_FAR:
          case ARGUS_AFLOW:
          case ARGUS_NETFLOW: {
@@ -598,6 +710,7 @@ ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
             source.input = NULL;
             reader->view_aggregation = NULL;
             ArgusPythonAggregateRecord(parser, parser->ArgusAggregator, &source);
+            if (reader->events.sockets) ArgusPythonCorrelateFlow(reader, &source);
             if (reader->live)
                ArgusPythonTrimModels(reader, NULL);
             reader->records++;
@@ -667,6 +780,7 @@ ArgusPythonReaderFinish(struct ArgusPythonReader *reader)
    reader->expired = reader->evicted = 0;
    ArgusPythonReaderBatchClear(&reader->batch);
    if (parser != NULL) {
+      ArgusPythonClearEvents(parser, &reader->events);
       free(parser->timearg);
       parser->timearg = NULL;
       free(parser->ArgusFilterCode.bf_insns);
@@ -1479,7 +1593,7 @@ ArgusPythonApplyTime(struct ArgusParserStruct *parser, const char *range)
 }
 
 PyObject *
-argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range)
+argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range, int correlate_events)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader)
@@ -1492,6 +1606,7 @@ argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range)
    }
    if (ArgusPythonPrepareModels(reader, keys) < 0)
       return NULL;
+   reader->parser->ArgusCorrelateEvents = correlate_events;
    if (ArgusPythonApplyTime(reader->parser, range) < 0 || ArgusPythonReaderReadSources(reader) < 0 || PyErr_Occurred()) {
       ArgusPythonReaderFinish(reader);
       return NULL;
@@ -1501,7 +1616,7 @@ argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range)
 }
 
 int
-argus_reader_start_live(PyObject *capsule, PyObject *keys, int idle, int capacity)
+argus_reader_start_live(PyObject *capsule, PyObject *keys, int idle, int capacity, int correlate_events)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader)
@@ -1517,6 +1632,8 @@ argus_reader_start_live(PyObject *capsule, PyObject *keys, int idle, int capacit
    if (ArgusPythonPrepareModels(reader, keys) < 0)
       return -1;
    reader->live = 1;
+   reader->parser->ArgusCorrelateEvents = correlate_events;
+   reader->event_retention = (struct ArgusPythonRetention){idle, (unsigned)capacity};
    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); i++)
       reader->retention[i] = (struct ArgusPythonRetention){idle, (unsigned)capacity};
    reader->mode = ARGUS_PYTHON_READER_CACHED;
@@ -1578,10 +1695,14 @@ argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *fi
    if (!reader->live) {
       /* Replay into only the replacement. On error all published caches survive. */
       struct ArgusAggregatorStruct *head = reader->parser->ArgusAggregator;
+      struct ArgusPythonEvents previous_events = reader->events;
+      reader->events = (struct ArgusPythonEvents){0};
       unsigned long records = reader->records;
       reader->parser->ArgusAggregator = replacement;
       reader->mode = ARGUS_PYTHON_READER_AGGREGATING;
       int result = ArgusPythonReaderReadSources(reader);
+      ArgusPythonClearEvents(reader->parser, &reader->events);
+      reader->events = previous_events;
       reader->mode = ARGUS_PYTHON_READER_CACHED;
       reader->parser->ArgusAggregator = head;
       reader->records = records;
@@ -1651,6 +1772,8 @@ argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rat
    char wildcard = p->RaWildCardDate;
    unsigned long records = reader->records;
    p->ArgusAggregator = models;
+   struct ArgusPythonEvents previous_events = reader->events;
+   reader->events = (struct ArgusPythonEvents){0};
    reader->mode = ARGUS_PYTHON_READER_AGGREGATING;
    reader->records = 0;
    timerclear(&p->ArgusStartTimeVal);
@@ -1673,6 +1796,8 @@ argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rat
    reader->mode = ARGUS_PYTHON_READER_CACHED;
    reader->view_aggregation = NULL;
    if (!ok) {
+      ArgusPythonClearEvents(p, &reader->events);
+      reader->events = previous_events;
       ArgusDeleteAggregator(p, models);
       p->ArgusAggregator = old;
       if (range) free(p->timearg);
@@ -1688,6 +1813,7 @@ argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rat
       return NULL;
    }
    if (range) free(previous_range);
+   ArgusPythonClearEvents(p, &previous_events);
    ArgusDeleteAggregator(p, old);
    return PyLong_FromUnsignedLong(reader->records);
 }
@@ -2153,8 +2279,9 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
    PyObject *rows = PyList_New(count);
    if (rows == NULL)
       return NULL;
-   PyObject *page = Py_BuildValue("{s:I,s:I,s:N}", "cached", agg->queue->count,
-                                  "matched", reader->view_count, "rows", rows);
+   PyObject *page = Py_BuildValue("{s:I,s:I,s:N,s:k,s:I}", "cached", agg->queue->count,
+                                  "matched", reader->view_count, "rows", rows, "lsof_reports", reader->events.reports,
+                                  "socket_entries", reader->events.sockets ? reader->events.sockets->queue->count : 0U);
    if (page == NULL)
       return NULL;
    if (search != Py_None && PyDict_SetItemString(page, "found", found ? Py_True : Py_False) < 0) {

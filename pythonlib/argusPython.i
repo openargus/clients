@@ -82,10 +82,10 @@ PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 
-PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range);
+PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range, int correlate_events);
 PyObject *argus_reader_replay(PyObject *reader, char *range, PyObject *report, double rate);
 PyObject *argus_reader_time_window(PyObject *reader);
-int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity);
+int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity, int correlate_events);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
 int argus_reader_replace_model(PyObject *reader, int index, PyObject *key, char *filter, char *label);
 PyObject *argus_reader_live_status(PyObject *reader);
@@ -245,9 +245,9 @@ class Reader:
 
     batches = run_batches
 
-    def aggregate(self, *keys, time_range=""):
+    def aggregate(self, *keys, time_range="", correlate_events=False):
         """Read files once into independently keyed native caches; retain until close()."""
-        return _argus_reader_aggregate(self._require_open(), keys, time_range)
+        return _argus_reader_aggregate(self._require_open(), keys, time_range, bool(correlate_events))
 
     def replay(self, time_range=""):
         """Rebuild all models from stored input with a new native event-time selection."""
@@ -264,9 +264,9 @@ class Reader:
 
     snapshot_fields = ("sid", "saddr", "sport", "daddr", "dport", "proto", "pkts", "bytes")
 
-    def start_live(self, *keys, idle_seconds=60, capacity=65536):
+    def start_live(self, *keys, idle_seconds=60, capacity=65536, correlate_events=False):
         """Allocate directed models for one server; retention is by last arrival per key."""
-        _argus_reader_start_live(self._require_open(), keys, idle_seconds, capacity)
+        _argus_reader_start_live(self._require_open(), keys, idle_seconds, capacity, bool(correlate_events))
         return self
 
     def follow(self, report, interval_ms=500):

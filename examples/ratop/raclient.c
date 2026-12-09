@@ -42,14 +42,12 @@
 
 #include <argus_output.h>
 #include <argus_grep.h>
+#include <argus_lsof.h>
 #include <racurses.h>
 #include <rabins.h>
 
 #include <wordexp.h>
 
-#if defined(HAVE_ZLIB_H)
-#include <zlib.h>
-#endif
 
 int RaCursesDeleteProcess (struct ArgusParserStruct *, struct RaCursesProcessStruct *);
 
@@ -2210,34 +2208,16 @@ void
 RaProcessEventRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
    if (parser->ArgusCorrelateEvents) {
-      struct ArgusDataStruct *data = NULL;
-      char buf[0x10000], *ptr = buf;
-      unsigned long len = 0x10000;
-      char *dptr = NULL;
+      char buf[ARGUS_EVENT_TEXT_SIZE];
       int i;
 
-      if ((data = (void *)argus->dsrs[ARGUS_SRCUSERDATA_INDEX]) == NULL)
+      if (!ArgusReadEventText(argus, buf, sizeof(buf)))
          return;
-
-      if (data->hdr.subtype & ARGUS_DATA_COMPRESS) {
-#if defined(HAVE_ZLIB_H)
-         bzero (ptr, sizeof(buf));
-         uncompress((Bytef *)ptr, (uLongf *)&len, (Bytef *)&data->array, data->count);
-         dptr = ptr;
-#else
-#if defined(ARGUSDEBUG)
-         ArgusDebug (2, "RaProcessEventRecord: unable to decompress payload\n");
-#endif
-         return;
-#endif
-      } else {
-         dptr = data->array;
-      }
 
       for (i = 0; i < MAX_PARSE_ALG_TYPES; i++) {
-         if (strstr(dptr, RaParseEventAlgorithmTable[i].field))
+         if ((i == ARGUSPARSELSOF && ArgusIsLsofEvent(buf)) || strstr(buf, RaParseEventAlgorithmTable[i].field))
             if (RaParseEventAlgorithmTable[i].parse != NULL)
-               RaParseEventAlgorithmTable[i].parse(parser, dptr, argus, 0);
+               RaParseEventAlgorithmTable[i].parse(parser, buf, argus, 0);
       }
 
       ArgusCorrelateQueue (RaCursesProcess->queue);
@@ -2377,223 +2357,7 @@ and merge the labels.
 void
 RaParseLsOfEventRecord (struct ArgusParserStruct *parser, char *dptr, struct ArgusRecordStruct *argus, int status)
 {
-   struct ArgusTimeObject *time = (void *)argus->dsrs[ARGUS_TIME_INDEX];
-   struct timeval tvpbuf, *tvp = &tvpbuf;
-   char tbuf[129], sbuf[129], *sptr = sbuf;
-   char *str;
-   int title = 0;
-
-   tbuf[0] = '\0';
-   bzero (sptr, sizeof(sbuf));
-   tvp->tv_sec  = time->src.start.tv_sec;
-   tvp->tv_usec = time->src.start.tv_usec;
- 
-   ArgusPrintTime(parser, tbuf, sizeof(tbuf), tvp);
-   ArgusPrintSID(parser, sptr, argus, 48);
-
-   while (isspace((int)sbuf[strlen(sbuf) - 1]))
-      sbuf[strlen(sbuf) - 1] = '\0';
-
-   while (isspace((int)*sptr)) sptr++;
-
-// COMMAND     PID           USER   FD   TYPE     DEVICE SIZE/OFF   NODE NAME
-
-   while ((str = strsep(&dptr, "\n")) != NULL) {
-      if (title) {
-         char *tok, *app = NULL, *pid = NULL, *user = NULL;
-         char *node = NULL, *name = NULL, *state = NULL;
-         int field = 0;
-         while ((tok = strsep(&str, " ")) != NULL) {
-            if (*tok != '\0') {
-               switch (field++) {
-                  case 0: app  = tok; break;
-                  case 1: pid  = tok; break;
-                  case 2: user = tok; break;
-                  case 7: node = tok; break;
-                  case 8: name = tok; break;
-                  case 9: state = tok; break;
-               }
-            }
-         }
-         if (name != NULL) {
-            short proto = 0;
-
-            if (!(strcmp("TCP", node))) proto = IPPROTO_TCP;
-            else if (!(strcmp("UDP", node))) proto = IPPROTO_UDP;
-
-            if ((proto == IPPROTO_TCP) || (proto == IPPROTO_UDP)) {
-               struct ArgusFlow flowbuf, *flow = &flowbuf;
-               char *saddr = NULL, *daddr = NULL;
-               char *sport = NULL, *dport = NULL;
-               field = 0;
-
-               if (strstr(name, "->") != NULL) {
-                  struct ArgusCIDRAddr *cidr = NULL, scidr, dcidr;
-                  int sPort, dPort;
-
-                  if (strchr(name, '[')) {
-                     while ((tok = strsep(&name, "[]->")) != NULL) {
-                        if (*tok != '\0') {
-                           switch (field++) {
-                              case 0: saddr  = tok; break;
-                              case 1: sport  = tok+1; break;
-                              case 2: daddr = tok; break;
-                              case 3: dport = tok+1; break;
-                           }
-                        }
-                     }
-                  } else {
-                     while ((tok = strsep(&name, ":->")) != NULL) {
-                        if (*tok != '\0') {
-                           switch (field++) {
-                              case 0: saddr  = tok; break;
-                              case 1: sport  = tok; break;
-                              case 2: daddr = tok; break;
-                              case 3: dport = tok; break;
-                           }
-                        }
-                     }
-                  }
-
-                  if (daddr && ((cidr = RaParseCIDRAddr (parser, saddr)) != NULL))
-                     bcopy ((char *)cidr, (char *)&scidr, sizeof (*cidr));
-
-                  if (daddr && ((cidr = RaParseCIDRAddr (parser, daddr)) != NULL))
-                     bcopy ((char *)cidr, (char *)&dcidr, sizeof (*cidr));
- 
-                  sPort = strtol(sport, NULL, 10);
-                  dPort = strtol(dport, NULL, 10);
-
-                  if ((sPort != 0) && (dPort != 0)) {
-
-                     switch (scidr.type) {
-                        case AF_INET: {
-                           bzero((char *)flow, sizeof(*flow));
-                           flow->hdr.type              = ARGUS_FLOW_DSR;
-                           flow->hdr.subtype           = ARGUS_FLOW_CLASSIC5TUPLE;
-                           flow->hdr.argus_dsrvl8.qual = ARGUS_TYPE_IPV4;
-                           flow->hdr.argus_dsrvl8.len    = 5;
-
-                           bcopy(&scidr.addr, &flow->ip_flow.ip_src, scidr.len);
-                           bcopy(&dcidr.addr, &flow->ip_flow.ip_dst, dcidr.len);
-                           flow->ip_flow.ip_p  = proto;
-                           flow->ip_flow.sport = sPort;
-                           flow->ip_flow.dport = dPort;
-                           flow->ip_flow.smask = 32;
-                           flow->ip_flow.dmask = 32;
-                           break;
-                        }
-
-                        case AF_INET6: {
-                           bzero((char *)flow, sizeof(*flow));
-                           flow->hdr.type              = ARGUS_FLOW_DSR;
-                           flow->hdr.subtype           = ARGUS_FLOW_CLASSIC5TUPLE;
-                           flow->hdr.argus_dsrvl8.qual = ARGUS_TYPE_IPV6;
-                           flow->hdr.argus_dsrvl8.len    = 12;
-
-                           bcopy(&scidr.addr, &flow->ipv6_flow.ip_src, scidr.len);
-                           bcopy(&dcidr.addr, &flow->ipv6_flow.ip_dst, dcidr.len);
-                           flow->ipv6_flow.ip_p  = proto;
-                           flow->ipv6_flow.sport = sPort;
-                           flow->ipv6_flow.dport = dPort;
-                           flow->ipv6_flow.smask = 128;
-                           flow->ipv6_flow.dmask = 128;
-                           break;
-                        }
-                     }
-
-                     {
-                        struct ArgusRecordStruct *ns = NULL;
-                        struct ArgusTransportStruct *atrans, *btrans;
-                        struct ArgusLabelStruct *label;
-                        struct ArgusTimeObject *btime;
-                        struct ArgusFlow *bflow;
-                        extern char ArgusCanonLabelBuffer[];
-                        char *lptr = ArgusCanonLabelBuffer;
-
-#if defined(ARGUSDEBUG)
-                     ArgusDebug (3, "RaProcessEventRecord: %s:srcid=%s:%s: %s %s.%s -> %s.%s %s\n", tbuf, sptr, app, node, 
-                                         saddr, sport, daddr, dport, state);
-#endif
-
-
-// Create a flow record to use to find if a matching flow exists
-
-                        if ((ns = ArgusGenerateRecordStruct(NULL, NULL, NULL)) != NULL) {
-                           extern struct ArgusCanonRecord ArgusGenerateCanonBuffer;
-                           struct ArgusCanonRecord  *canon = &ArgusGenerateCanonBuffer;
-
-                           ns->status = argus->status;
-
-                           if ((atrans = (struct ArgusTransportStruct *)argus->dsrs[ARGUS_TRANSPORT_INDEX]) != NULL)
-                              if ((btrans = (struct ArgusTransportStruct *)ns->dsrs[ARGUS_TRANSPORT_INDEX]) != NULL)
-                                 bcopy ((char *)atrans, (char *)btrans, sizeof(*atrans));
-                           ns->dsrindex |= (0x1 << ARGUS_TRANSPORT_INDEX);
-
-                           if ((btime = (struct ArgusTimeObject *)ns->dsrs[ARGUS_TIME_INDEX]) != NULL)
-                              bcopy ((char *)time, (char *)btime, sizeof(*btime));
-                           ns->dsrindex |= (0x1 << ARGUS_TIME_INDEX);
-
-                           if ((bflow = (struct ArgusFlow *)ns->dsrs[ARGUS_FLOW_INDEX]) == NULL) {
-                              ns->dsrs[ARGUS_FLOW_INDEX] = (struct ArgusDSRHeader*) &canon->flow;
-                              bflow = (struct ArgusFlow *)ns->dsrs[ARGUS_FLOW_INDEX];
-                           }
-                           bcopy ((char *)flow, (char *)bflow, sizeof(*flow));
-                           ns->dsrindex |= (0x1 << ARGUS_FLOW_INDEX);
-
-                           if (state && (proto == IPPROTO_TCP)) {
-                              struct ArgusNetworkStruct *bnet;
-                              struct ArgusTCPObject *tcp;
-
-                              if ((bnet = (struct ArgusNetworkStruct *)ns->dsrs[ARGUS_NETWORK_INDEX]) == NULL) {
-                                 ns->dsrs[ARGUS_NETWORK_INDEX] = (struct ArgusDSRHeader*) &canon->net;
-                                 bnet = (struct ArgusNetworkStruct *)ns->dsrs[ARGUS_NETWORK_INDEX];
-                              }
-
-                              bnet->hdr.type    = ARGUS_NETWORK_DSR;
-                              bnet->hdr.subtype = ARGUS_TCP_STATUS;
-                              bnet->hdr.argus_dsrvl8.len  = 3;
-                              tcp = (struct ArgusTCPObject *)&bnet->net_union.tcp;
-
-                              if (!(strcmp(state, "(ESTABLISHED)")))     tcp->status = ARGUS_CON_ESTABLISHED;
-                              else if (!(strcmp(state, "(CLOSED)")))     tcp->status = ARGUS_NORMAL_CLOSE;
-                              else if (!(strcmp(state, "(CLOSE_WAIT)"))) tcp->status = ARGUS_CLOSE_WAITING;
-                              else if (!(strcmp(state, "(TIME_WAIT)")))  tcp->status = ARGUS_CLOSE_WAITING;
-
-                              ns->dsrindex |= (0x01 << ARGUS_NETWORK_INDEX);
-                           }
-
-                           if ((label = (struct ArgusLabelStruct *)ns->dsrs[ARGUS_LABEL_INDEX]) == NULL) {
-                              ns->dsrs[ARGUS_LABEL_INDEX] = (struct ArgusDSRHeader*) &canon->label;
-                              label = (struct ArgusLabelStruct *)ns->dsrs[ARGUS_LABEL_INDEX];
-                           }
-
-                           bzero(lptr, MAXBUFFERLEN);
-                           sprintf (lptr, "\"task\":{\"pid\":%s,\"usr\":\"%s\",\"app\":\"%s\"}", pid, user, app);
-
-                           label->hdr.type    = ARGUS_LABEL_DSR;
-                           label->hdr.subtype = ARGUS_PROC_LABEL;
-                           label->hdr.argus_dsrvl8.len  = 1 + ((strlen(lptr) + 3)/4);
-
-                           label->l_un.label = lptr;
-                           ns->dsrindex |= (0x01 << ARGUS_LABEL_INDEX);
-
-                           RaProcessThisLsOfEventRecord (parser, ns);
-                        }
-                     }
-                  }
-               }
-            }
-         }
-
-      } else
-      if (strstr (str, "COMMAND"))
-         title++;
-   }
-
-#if defined(ARGUSDEBUG)
-   ArgusDebug (3, "RaParseLsOfEventRecord (%p, %p)\n", parser, argus);
-#endif
+   ArgusParseLsofEvent(parser, dptr, argus, RaProcessThisLsOfEventRecord);
 }
 
 
@@ -2894,85 +2658,8 @@ ArgusCorrelateRecord (struct ArgusRecordStruct *ns)
       }
 
       if (found && (pns != NULL)) {
-         struct ArgusLabelStruct *l1 = (void *) ns->dsrs[ARGUS_LABEL_INDEX];
-         struct ArgusLabelStruct *l2 = (void *) pns->dsrs[ARGUS_LABEL_INDEX];
-
-         if (l1 && l2) {
-            if ((l1->l_un.label != NULL) && (l2->l_un.label != NULL)) {
-               if (strcmp(l1->l_un.label, l2->l_un.label)) {
-                  char *buf, *label = NULL;
-
-                  if ((buf = (char *) ArgusCalloc (1, MAXSTRLEN)) == NULL)
-                     ArgusLog (LOG_ERR, "ArgusCorrelateRecord: ArgusCalloc error %s\n", strerror(errno));
-
-                  if ((label = ArgusMergeLabel(l1->l_un.label, l2->l_un.label, buf, MAXSTRLEN, ARGUS_UNION)) != NULL) {
-                     int slen = strlen(label);
-                     int len = (slen + 3)/4;
-                     char *newlabel;
-
-                     if ((newlabel = calloc(1, (len * 4) + 1)) == NULL)
-                        ArgusLog (LOG_ERR, "RaProcessRecord: calloc error %s", strerror(errno));
-
-                     bcopy (label, newlabel, slen + 1);
-
-                     if (l1->l_un.label != NULL)
-                        free(l1->l_un.label);
-
-                     l1->l_un.label = newlabel;
-                     l1->hdr.argus_dsrvl8.len = 1 + len;
-#if defined(ARGUSDEBUG)
-                     ArgusDebug (3, "ArgusCorrelateRecord (0x%x) merged label: %s", pns, label); 
-#endif
-                  } else {
-#if defined(ARGUSDEBUG)
-                     ArgusDebug (3, "ArgusCorrelateRecord (0x%x) ArgusMergeLabel returned NULL", pns); 
-#endif
-                  }
-                  ns->status |= ARGUS_RECORD_MODIFIED;
-                  ArgusFree(buf);
-               }
-
-            } else {
-               char *label = NULL;
-               if ((label = l2->l_un.label) != NULL) {
-                  int slen = strlen(label);
-                  int len = (slen + 3)/4;
-
-                  if ((l1->l_un.label = calloc(1, (len * 4) + 1)) == NULL)
-                     ArgusLog (LOG_ERR, "RaProcessRecord: calloc error %s", strerror(errno));
-
-                  l1->hdr.argus_dsrvl8.len = 1 + len;
-                  bcopy (label, l1->l_un.label, slen + 1);
-	       }
-            }
-
-         } else {
-            if (l2 && (l1 == NULL)) {
-               char *label = NULL;
-
-               l1 = (struct ArgusLabelStruct *) calloc(1, sizeof(struct ArgusLabelStruct));
-               ns->dsrs[ARGUS_LABEL_INDEX] = (void *) l1;
-
-               bcopy(l2, l1, sizeof(*l2));
-
-               if ((label = l2->l_un.label) != NULL) {
-                  int slen = strlen(label);
-                  int len = (slen + 3)/4;
-
-                  if ((l1->l_un.label = calloc(1, (len * 4) + 1)) == NULL)
-                     ArgusLog (LOG_ERR, "RaProcessRecord: calloc error %s", strerror(errno));
-      
-                  l1->hdr.argus_dsrvl8.len = 1 + len;
-                  bcopy (label, l1->l_un.label, slen + 1);
-               }
-               ns->dsrindex |= (0x1 << ARGUS_LABEL_INDEX);
-#if defined(ARGUSDEBUG)
-               ArgusDebug (3, "ArgusCorrelateRecord (0x%x) added label '%s'", pns, l1->l_un.label); 
-#endif
-            }
-         }
-         ns->status |= ARGUS_RECORD_MODIFIED;
-         pns->status |= ARGUS_RECORD_MODIFIED;
+         if (ArgusCorrelateLsofLabel(ns, pns))
+            pns->status |= ARGUS_RECORD_MODIFIED;
       }
 
       ArgusDeleteRecordStruct(ArgusParser, cns);

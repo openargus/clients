@@ -2,16 +2,20 @@
 """Regression tests for argusPython.Reader streaming and columnar batch APIs."""
 
 import gzip
+import json
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import zlib
 
 import argusPython
 
@@ -25,6 +29,22 @@ FIXTURE = os.path.join(
     "valid_v5_record.argus",
 )
 RADSRS_BIN = os.path.join(REPO_ROOT, "bin", "radsrs")
+
+SOCKET_KEY = "sid saddr daddr proto sport dport"
+SOCKET_ROW = "resolver 42 analyst 4u IPv4 1 0t0 UDP 1.1.1.1:39381->30.0.0.2:3503"
+
+
+def lsof_event(flow, rows, *, compressed=False, different_sid=False, marker="prog:/usr/local/bin/argus-lsof"):
+    # Reuse the fixture's v5 transport and timestamp, not its metric or flow DSR.
+    transport = bytearray(flow[4:32])
+    if different_sid:
+        transport[4] ^= 1
+    text = (marker + "\nCOMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n" + "\n".join(rows)).encode()
+    payload = zlib.compress(text) if compressed else text
+    words = (len(payload) + 11) // 4
+    data = struct.pack("!BBHHH", 0x50, 0x98 if compressed else 0x90, words, len(text), len(payload))
+    body = transport + flow[52:64] + data + payload.ljust(words * 4 - 8, b"\0")
+    return struct.pack("!BBH", 0x45, 0x20, 1 + len(body)//4) + body
 
 
 @contextmanager
@@ -239,6 +259,135 @@ class ReaderTest(unittest.TestCase):
                     self.assertEqual(reader.replay(calendar_day), 0)
                     resolved = reader.time_window
                     self.assertEqual(resolved["end_us"] - resolved["start_us"], 86400000000)
+
+    def test_lsof_correlation_both_orders_replay_and_export(self):
+        mar, flow = self.fixture_bytes[:128], self.fixture_bytes[128:]
+        for event_first in (False, True):
+            with self.subTest(event_first=event_first), tempfile.TemporaryDirectory() as directory:
+                # Replay of the flow's day must drop labels learned on a different day.
+                event_source = bytearray(flow)
+                seconds, = struct.unpack_from("!I", flow, 56)
+                struct.pack_into("!I", event_source, 56, seconds + 2 * 86400)
+                event = lsof_event(event_source, [SOCKET_ROW], compressed=event_first)
+                path = Path(directory) / "capture"
+                path.write_bytes(mar + (event + flow if event_first else flow + event))
+                with argusPython.Reader(filter="event or udp").add_file(str(path)) as reader:
+                    self.assertEqual(reader.aggregate(SOCKET_KEY, "sid saddr daddr", correlate_events=True), 1)
+                    page = reader.snapshot(fields="label pkts bytes", identify=True)
+                    task = {"pid": 42, "usr": "analyst", "app": "resolver"}
+                    label, pkts, octets = page["rows"][0]
+                    self.assertEqual(json.loads("{" + label + "}"), {"task": task})
+                    self.assertEqual((pkts, octets, page["lsof_reports"], page["socket_entries"]), ("1", "60", 1, 1))
+                    self.assertEqual(reader.snapshot(1, fields="label")["rows"], [("",)])
+                    reader.replace_model(0, SOCKET_KEY, label="team=ops")
+                    self.assertEqual(reader.play(1000000, lambda *_: 0), 1)
+                    merged = reader.snapshot(fields="label", identify=True)
+                    self.assertEqual(merged["top_time"], page["top_time"])
+                    self.assertEqual(json.loads(merged["rows"][0][0]), {"task": task, "team": "ops"})
+                    output = Path(directory) / "export"
+                    self.assertEqual(reader.export(output), 1)
+                    printed = subprocess.check_output([os.path.join(REPO_ROOT, "bin/ra"), "-X", "-n", "-r", str(output),
+                                                       "-L", "-1", "-s", "label:200"], text=True)
+                    self.assertEqual(json.loads(printed), {"task": task, "team": "ops"})
+                    self.assertEqual(reader.replay(time.strftime("%Y/%m/%d", time.localtime(seconds))), 1)
+                    selected = reader.snapshot(fields="label")
+                    self.assertEqual((selected["socket_entries"], selected["rows"]), (0, [("team=ops",)]))
+                    reader.replay()
+                    path.unlink()
+                    with self.assertRaises(FileNotFoundError):
+                        reader.replay()
+                    self.assertEqual(reader.snapshot(fields="label", identify=True), merged)
+
+    def test_lsof_config_and_nonmatching_sockets(self):
+        mar, flow = self.fixture_bytes[:128], self.fixture_bytes[128:]
+        with tempfile.TemporaryDirectory() as home:
+            events = Path(home) / "events"
+            flows = Path(home) / "flows"
+            flows.write_bytes(mar + flow)
+            # Different observation domain, remote port, protocol and listeners do not match.
+            rows = [SOCKET_ROW.replace("39381", "39382"), SOCKET_ROW.replace("UDP", "TCP"),
+                    SOCKET_ROW.split("UDP")[0] + "TCP *:443 (LISTEN)", "incomplete row"]
+            events.write_bytes(mar + lsof_event(flow, [SOCKET_ROW], different_sid=True) + lsof_event(flow, rows) +
+                               lsof_event(flow, [SOCKET_ROW], marker="other-event"))
+            def worker(setting):
+                (Path(home) / ".rarc").write_text(setting)
+                cmd = [sys.executable, os.path.join(REPO_ROOT, "examples/opentui/worker.py"), str(flows), str(events)]
+                p = subprocess.run(cmd, input='{"fields":["pkts","label"]}\n', text=True, capture_output=True,
+                                   env=dict(os.environ, HOME=home, RA_COLOR_CONFIG=""), check=True, timeout=10)
+                return list(map(json.loads, p.stdout.splitlines()))
+            ready, page = worker('RA_CORRELATE_EVENTS="yes"\n')
+            self.assertTrue(ready["correlate_events"])
+            self.assertEqual(page["rows"], [{"label": "", "pkts": "1"}])
+            self.assertEqual((page["lsof_reports"], page["socket_entries"]), (2, 3))
+            with events.open("ab") as f:
+                owners = [SOCKET_ROW, SOCKET_ROW.replace("resolver 42", "worker 43"), SOCKET_ROW]
+                f.write(lsof_event(flow, owners, marker='<ArgusEventData Type = "Program: /usr/sbin/lsof -i -n -P +c0">'))
+            for setting in ('', 'RA_CORRELATE_EVENTS="yes"\nRA_CORRELATE_EVENTS=no\n'):
+                ready, page = worker(setting)
+                self.assertFalse(ready["correlate_events"])
+                self.assertEqual((page["rows"][0]["label"], page["socket_entries"]), ("", 0))
+            ready, page = worker('RA_CORRELATE_EVENTS="YES"\n')
+            task = json.loads(page["rows"][0]["label"])["task"]
+            self.assertEqual(task, {"pid": [42, 43], "usr": "analyst", "app": ["resolver", "worker"]})
+            self.assertEqual(ready["records"], 1)
+
+    def test_live_lsof_labels_existing_flow_at_report_boundary(self):
+        mar, flow = self.fixture_bytes[:128], self.fixture_bytes[128:]
+        first_page = threading.Event()
+        def bursts(conn):
+            conn.sendall(mar + flow)
+            self.assertTrue(first_page.wait(5))
+            conn.sendall(lsof_event(flow, [SOCKET_ROW, SOCKET_ROW.replace("39381", "39382")], compressed=True))
+
+        with live_source(bursts) as server, argusPython.Reader().add_server(server) as reader:
+            reader.start_live(SOCKET_KEY, idle_seconds=0, capacity=1, correlate_events=True)
+            def report():
+                page = reader.snapshot(fields="label pkts")
+                if page["rows"] and not first_page.is_set():
+                    self.assertEqual(page["rows"], [("", "1")])
+                    first_page.set()
+            reader.follow(report, interval_ms=40)
+            page = reader.snapshot(fields="label pkts")
+            self.assertEqual(reader.live_status()["records"], 1)
+            self.assertEqual((page["lsof_reports"], page["socket_entries"], page["cached"]), (1, 1, 1))
+            self.assertIn('"resolver"', page["rows"][0][0])
+
+    def test_ipv6_task_matches_protocol_and_reverse_endpoints(self):
+        mar, original = self.fixture_bytes[:128], self.fixture_bytes[128:]
+        left, right = "2001:db8:1234::1", "2001:db8:5678::2"
+        def flow6(proto):
+            ip = socket.inet_pton(socket.AF_INET6, left) + socket.inet_pton(socket.AF_INET6, right)
+            descriptor = bytes([2, 1, 2, 12]) + ip + struct.pack("!IHHHH", proto << 24, 3503, 39381, 128, 128)
+            body = original[4:32] + descriptor + original[52:76]  # transport, IPv6 tuple, time, meter
+            return struct.pack("!BBH", 0x15, 0x10, 1 + len(body)//4) + body
+
+        row = f'agent 7 user 4u IPv6 1 0t0 TCP [{right}]:39381->[{left}]:3503 (ESTABLISHED)'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ipv6"
+            path.write_bytes(mar + flow6(socket.IPPROTO_UDP) + lsof_event(original, [row]) + flow6(socket.IPPROTO_TCP))
+            with argusPython.Reader().add_file(str(path)) as reader:
+                self.assertEqual(reader.aggregate(SOCKET_KEY, correlate_events=True), 2)
+                rows = dict(reader.snapshot(fields="proto label")["rows"])
+                self.assertEqual(rows["udp"], "")
+                self.assertIn('"app":"agent"', rows["tcp"])
+
+    def test_idle_socket_report_cannot_label_a_new_live_flow(self):
+        mar, flow = self.fixture_bytes[:128], self.fixture_bytes[128:]
+        expired = threading.Event()
+        def bursts(conn):
+            conn.sendall(mar + lsof_event(flow, [SOCKET_ROW]))
+            self.assertTrue(expired.wait(6))
+            conn.sendall(flow)
+
+        with live_source(bursts) as server, argusPython.Reader().add_server(server) as reader:
+            reader.start_live(SOCKET_KEY, idle_seconds=1, correlate_events=True)
+            def report():
+                page = reader.snapshot(fields="label")
+                if not expired.is_set() and page["lsof_reports"] and not page["socket_entries"]:
+                    self.assertEqual(reader.live_status()["records"], 0)
+                    expired.set()
+            reader.follow(report, interval_ms=50)
+            self.assertEqual(reader.snapshot(fields="label pkts")["rows"], [("", "1")])
 
     def test_search_wraps_within_filtered_projection(self):
         sample = Path(__file__).with_name("argus.2024.01.09.out")

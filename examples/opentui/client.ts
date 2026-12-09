@@ -21,9 +21,9 @@ type Control =
   | { op: "retention"; model: string; idle_seconds: number; capacity?: number }
 interface LiveStats { records?: number; state?: string; detail?: string; connections?: number; expired?: number; evicted?: number; replay_state?: string; rate?: number; event_time_us?: number }
 type Reply =
-  | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; model_config: Record<string, ModelConfig>; time_window: TimeWindow | null; source_info: SourceInfo[]; startup_fields?: string[]; startup_warning?: string }
+  | { type: "ready"; records: number; fields: string[]; sort_fields: string[]; model_config: Record<string, ModelConfig>; time_window: TimeWindow | null; source_info: SourceInfo[]; correlate_events: boolean; startup_fields?: string[]; startup_warning?: string }
   | { type: "result"; op: string; model?: string; config?: ModelConfig; model_config?: Record<string, ModelConfig>; records?: number; message: string; time_window?: TimeWindow | null }
-  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; config: ModelConfig; top_key?: string; top_time?: { start_us: number; end_us: number }; found?: boolean; colors?: string[] } & LiveStats)
+  | ({ type: "page"; cached: number; matched: number; rows: Row[]; offset: number; config: ModelConfig; lsof_reports: number; socket_entries: number; top_key?: string; top_time?: { start_us: number; end_us: number }; found?: boolean; colors?: string[] } & LiveStats)
   | ({ type: "error"; message: string } & LiveStats)
 
 interface View {
@@ -179,6 +179,8 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   let models: Record<string, ModelConfig> = {}
   let timeWindow: TimeWindow | null = null
   let sources: SourceInfo[] = []
+  let correlateEvents = false
+  let lsofReports = 0, socketEntries = 0
   let control: Control | undefined
   let manualRefresh = false
   let panel: { title: string; lines: string[]; offset: number } | undefined
@@ -353,6 +355,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
           panel = { title: `${view.model} · generation ${cfg.generation}`, offset: 0, lines: [
             `Key: ${cfg.key}`, `Source filter: ${source.inputFilter || "all"}`, `Model filter: ${cfg.filter || "all"}`,
             `Label: ${cfg.label || "none"}`, `Display filter: ${view.filter || "all"}`,
+            `Event correlation: ${correlateEvents ? `on · ${lsofReports} lsof reports · ${socketEntries} sockets` : "off"}`,
             `Configured: ${new Date(cfg.changed_at * 1000).toISOString()} · after ${cfg.from_record} inputs`,
             `Window: ${timeWindow?.expression || "all event times"}`,
             ...(timeWindow ? [`Unix µs: ${timeWindow.start_us} – ${timeWindow.end_us}`] : []),
@@ -519,6 +522,7 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         sortFields = new Set(reply.sort_fields)
         models = reply.model_config
         sources = reply.source_info
+        correlateEvents = reply.correlate_events
         timeWindow = reply.time_window
         startupFields = reply.startup_fields
         if (reply.startup_warning) help.content = reply.startup_warning
@@ -566,6 +570,8 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
         return
       }
       view.matched = reply.matched
+      lsofReports = reply.lsof_reports
+      socketEntries = reply.socket_entries
       if (reply.replay_state && playing !== (reply.replay_state === "Playing")) {
         playing = reply.replay_state === "Playing"
         setRefreshTimer()

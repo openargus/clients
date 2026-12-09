@@ -83,6 +83,13 @@ just that model. `replay(time_range)` rebuilds all models with a new event-time
 selection. `play(rate, report)` paces the existing window in source order;
 `report(count, event_us)` can request pages, return a new rate, or stop.
 
+`aggregate(..., correlate_events=True)` and `start_live(..., correlate_events=True)`
+enable native `argus-lsof` task labels on models with the complete sensor and
+socket key (`sid saddr daddr proto sport dport`). The binding defaults to off;
+the OpenTUI worker takes this option from `~/.rarc`. `snapshot()` includes
+`lsof_reports` and `socket_entries`. Live socket retention uses the original
+`start_live()` idle and capacity limits; events do not prolong a flow's life.
+
 For live aggregation, register one server, then call
 `start_live(*keys, idle_seconds=60, capacity=65536)`. It creates the same
 directed native models as file `aggregate()`. `follow(report, interval_ms=500)`
