@@ -3851,8 +3851,6 @@ time that needs to lapse */
 
 char ArgusHandleRecordBuffer[ARGUS_MAXRECORDSIZE];
 
-static int ArgusNtoHChecked(struct ArgusRecord *);
-
 int
 ArgusHandleRecord (struct ArgusParserStruct *parser, struct ArgusInput *input, struct ArgusRecord *ptr, unsigned long length, struct nff_program *filter)
 {
@@ -3860,21 +3858,23 @@ ArgusHandleRecord (struct ArgusParserStruct *parser, struct ArgusInput *input, s
    int retn = 0;
 
    if (ptr != NULL) {
-      int len = ntohs(ptr->hdr.len) * 4;
+      int len;
       int complete = 1;
       struct nff_insn *fcode = filter->bf_insns;
 
+      if (length && length < sizeof(ptr->hdr))
+         return -1;
+      len = ntohs(ptr->hdr.len) * 4;
       if (length && (len > length)) {
-         int hdrlen = (length + 3)/ 4;
          len = length;
          complete = 0;
-         ptr->hdr.len = htons(hdrlen);
+         /* A trailing partial word is not a complete DSR header. */
+         ptr->hdr.len = htons(len / 4);
       }
       if (len < sizeof(input->ArgusOriginalBuffer)) {
          bcopy ((char *)ptr, (char *)input->ArgusOriginal, len);
 #ifdef _LITTLE_ENDIAN
-         if (!ArgusNtoHChecked(ptr))
-            complete = 0;
+         ArgusNtoH(ptr);
 #endif
          switch (ptr->hdr.type & 0xF0) {
             case ARGUS_MAR:
@@ -28689,14 +28689,23 @@ ArgusHtoNPrpSupervision(struct ArgusPrpSupervisionObject *prp)
 }
 
 
+static int ArgusNtoHChecked(struct ArgusRecord *, struct ArgusDSRHeader **);
+
 void
 ArgusNtoH (struct ArgusRecord *argus)
 {
-   (void)ArgusNtoHChecked(argus);
+   struct ArgusDSRHeader *failed;
+
+   if (!ArgusNtoHChecked(argus, &failed)) {
+      /* End the host-order DSR list at the first conversion failure. The
+       * canonical reader can still use the converted prefix; keep the outer
+       * length intact so stream readers advance to the next wire record. */
+      memset(failed, 0, sizeof(*failed));
+   }
 }
 
 static int
-ArgusNtoHChecked(struct ArgusRecord *argus)
+ArgusNtoHChecked(struct ArgusRecord *argus, struct ArgusDSRHeader **failed)
 {
 #if defined(_LITTLE_ENDIAN)
    struct ArgusRecordHeader *hdr = &argus->hdr;
@@ -28776,6 +28785,7 @@ ArgusNtoHChecked(struct ArgusRecord *argus)
                   dsr++;
                   continue;
                }
+               *failed = dsr;
                cnt = ((dsr->subtype & ARGUS_LEN_16BITS) ? ntohs(dsr->argus_dsrvl16.len) :
                                                           dsr->argus_dsrvl8.len) * 4;
                if (cnt == 0)
@@ -28824,7 +28834,11 @@ ArgusNtoHChecked(struct ArgusRecord *argus)
 
                               case ARGUS_TYPE_IPV6: {
                                  unsigned int *iptr = (unsigned int *)&flow->ipv6_flow;
-                                 if (cnt < (int)(4 + sizeof(flow->ipv6_flow)))
+                                 /* The two prefix lengths are optional on the wire. */
+                                 int mincnt = sizeof(flow->hdr) + offsetof(struct ArgusIPv6Flow, smask);
+                                 if (flow->hdr.argus_dsrvl8.qual & ARGUS_MASKLEN)
+                                    mincnt = sizeof(flow->hdr) + sizeof(flow->ipv6_flow);
+                                 if (cnt < mincnt)
                                     return 0;
                                  iptr[8] = ntohl(iptr[8]);
                                  switch (flow->ipv6_flow.ip_p) {
