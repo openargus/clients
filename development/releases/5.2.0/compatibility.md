@@ -3,13 +3,8 @@
 | Phase | Completion criterion | Status |
 | --- | --- | --- |
 | 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
-<<<<<<< Updated upstream
-| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | Three fixes verified on macOS with isolated configuration (B003) |
+| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | macOS verified (B003). Linux matrix, echo and counter checks passed. Locality passed with interface discovery disabled. Stock Linux locality rerun pending. |
 | 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | In progress (B004) |
-=======
-| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | [B003 Linux verification](phase2-linux.md): matrix, echo and counters pass; locality passes with interface discovery disabled. Stock Linux locality rerun outstanding. |
-| 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | Pending |
->>>>>>> Stashed changes
 | 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | Pending |
 
 ## Python client qualification
@@ -99,9 +94,11 @@ The shipped `support/Config/ralocality.conf` already sets `RALABEL_LOCALITY_OVER
 
 ## B004 · Phase 3 locality
 
-On the B003 macOS build, ran each of `radium` and `racluster` with `-X -F "$d/rarc" -r "$d/locality.argus" -w "$out"` using the B001 fixture directory. Read each output with `ra -X -F "$d/rarc" -n -r "$out" -c , -s saddr,daddr,sloc,dloc -- udp`. The radium file round trip preserved all four UDP rows and scores. The racluster output contained three rows, each retaining the original address-to-score association. Live relay and aggregation across sensors with differing scores remain open.
+On the B003 macOS build, ran each of `radium` and `racluster` with `-X -F "$d/rarc" -r "$d/locality.argus" -w "$out"` using the B001 fixture directory. Read each output with `ra -X -F "$d/rarc" -n -r "$out" -c , -s saddr,daddr,sloc,dloc -- udp`. The radium file round trip preserved all four UDP rows and scores. The racluster output contained three rows, each retaining the original address-to-score association. Live relay remains open.
 
-Linux handoff: `bullawc1@arc-argus01:Saber.main/argus` contains sibling `argus` and `clients` directories. Record installed executable paths and checkout revisions when running the independent Linux checks.
+Replayed the same locality.pcap twice with sensor IDs 1 and 2, locality enabled, and interface assignments 192.0.2.10/24 and 192.0.2.77/24 respectively. For the UDP exchange from .10 to .77, racluster with `-m srcid saddr daddr proto sport dport` preserved two rows with scores 0,1 and 1,0 and one packet each way per sensor. Omitting srcid from the key produced one row with scores 0,0 and two packets each way. The result takes the lower observed score independently for each endpoint in this case.
+
+Linux handoff: `bullawc1@arc-argus01:Saber.main/argus` contains sibling `argus` and `clients` directories. The operator reports that clean Linux builds passed C and Python matrix inspection (including raw reconstruction), ICMPv6 echo ID preservation through aggregation, and the short and wide counter controls. Locality passed with interface discovery disabled. The sandbox denied getifaddrs() on the stock build. Repeat that locality check with interface discovery enabled in an environment that permits enumeration. The full Linux-side record is in clients/development/releases/5.2.0/phase2-linux.md on that host.
 
 ## Client qualification register
 
