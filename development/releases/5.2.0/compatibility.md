@@ -102,6 +102,28 @@ Replayed the same locality.pcap twice with sensor IDs 1 and 2, locality enabled,
 
 Linux handoff: `bullawc1@arc-argus01:Saber.main/argus` contains sibling `argus` and `clients` directories. The operator reports that clean Linux builds passed C and Python matrix inspection (including raw reconstruction), ICMPv6 echo ID preservation through aggregation, and the short and wide counter controls. The initial locality check used a build with interface discovery disabled because the sandbox denied `getifaddrs()`. In the [2026-12-22 stock Linux locality rerun](phase2-linux.md#stock-linux-locality-rerun--2026-12-22), `getifaddrs()` succeeded outside the sandbox. With default direction correction and `RALABEL_LOCALITY_OVERWRITE=no`, stock `ralabel -X` preserved the stored scores by address across all 14 endpoint occurrences, including literal zeros and both blank non-IP fields.
 
+## B005 · macOS Python stdin, local filters and raw fidelity
+
+Used the B003 clean client build (f95d8420, Python 3.12.10) and the B001 locality.argus input. Ran the Python CLI with its in-tree extension using `-r locality.argus` and with the same input piped to `-r -`. For each filter, the complete RFC 7464 output matched byte for byte between file and pipe.
+
+| Local filter | Records on each path | Exit |
+| --- | --- | --- |
+| None | 2 management and 7 flow records | 0 |
+| udp | 4 flows | 0 |
+| arp | 2 flows | 0 |
+| tcp | 0 | 0 |
+| this_filter_is_invalid | 0, invalid Argus filter expression on stderr | 1 |
+
+A diagnostic build of C radsrs logged the original wire length, relayValidatedLen, input record identity and ARGUS_RECORD_MODIFIED at ArgusRadsrsGetRawRecord. Only the second ARP flow had the modified flag in the locality fixture. At offset 636 its original and validated lengths were both 128 bytes. The serializer withholds raw bytes for a modified record.
+
+On the B001 legacy archive, the same checks accounted for all 3,485 unavailable records. The mutually exclusive counts were 3,412 with only a length mismatch, 30 with only wire length over 1,024 bytes, 7 with both length conditions, 32 marked modified only and 4 marked modified with a length mismatch. The cause of the archive length mismatches and the intended original-byte API contract for modified records remain open.
+
+Follow-up at `56f9af2c`: the [archive raw-fidelity diagnosis](phase3-legacy-raw.md) traces every length-only mismatch to compact jitter decoding and verifies the original bytes at the callback. With the [decoder fix](phase3-legacy-raw.md#compact-jitter-fix-verification), C and Python recover all 3,412 records on macOS and Linux. The modified-record contract is a separate open question.
+
+With both local fixes (jitter and the shared 1 KiB cap removal), the [modified-record trace](phase3-modified-raw.md) accounts for the remaining 36: all shorten a legacy ARP Network DSR, while the separate locality ARP reply normalizes direction. Both transformations retain the defined fields and the saved input bytes. The report distinguishes the inspector's documented wire view from radium's forwarding decision.
+
+[Original-input acceptance](phase3-modified-raw.md#original-input-acceptance): on macOS and Linux, both inspector commands and the individual and batch Python APIs reconstructed all 10,970 B001 records byte for byte. Fidelity describes the raw bytes independently of canonical modification. Radium file forwarding matched the pre-change results with correction off and on for both ARP fixtures.
+
 ## Client qualification register
 
 For each case record the reader command, input, configuration, binary revision, expected and observed values, and finding or verification reference. Keep earlier observations when rerunning. Locality qualification includes per-endpoint presence, score ordering, legacy policy migration and default correction through ralabel and radium.

@@ -3,6 +3,7 @@
 
 import base64
 import gzip
+import hashlib
 import json
 import os
 import socket
@@ -77,6 +78,179 @@ class ReaderTest(unittest.TestCase):
                 self.assertEqual(
                     [(flow["ip_src"], flow["ip_dst"]) for flow in flows], expected_addresses
                 )
+
+    def test_radsrs_compact_jitter(self):
+        # B001 archive record 66: four 20-byte statistics blocks, then IP attributes.
+        archive = os.path.join(REPO_ROOT, "pythonlib", "test", "argus.2024.01.09.out")
+        with open(archive, "rb") as fixture:
+            mar = fixture.read(128)
+            fixture.seek(47980)
+            flow = fixture.read(756)
+        self.assertEqual(flow[312:316], bytes.fromhex("46 00 0f 15"))
+        with open(os.path.join(REPO_ROOT, "include", "argus_config.h")) as config:
+            have_xdr = any(line.split()[:2] == ["#define", "HAVE_XDR"] for line in config)
+
+        script = os.path.join(REPO_ROOT, "examples", "radsrs", "radsrs.py")
+        with tempfile.NamedTemporaryFile() as sample:
+            sample.write(mar + flow)
+            sample.flush()
+            for command in ([RADSRS_BIN, "-X"], [sys.executable, script]):
+                with self.subTest(command=command):
+                    output = subprocess.check_output([*command, "-r", sample.name])
+                    _, record = [json.loads(doc) for doc in output.split(b"\x1e") if doc.strip()]
+                    self.assertEqual(record["fidelity"], "exact_native_v3_v5")
+                    self.assertEqual(base64.b64decode(record["record"]["raw_base64"], validate=True), flow)
+                    self.assertEqual(len(record["dsrs"]), 15)
+                    self.assertEqual(record["dsrs"][7]["offset_bytes"], 396)
+                    self.assertEqual(record["canonical"]["ipattr"]["header"]["qualifier"], 3)
+                    if have_xdr:
+                        jitter = record["canonical"]["jitter"]
+                        counts = [jitter[side][period]["n"]
+                                  for side in ("src", "dst") for period in ("act", "idle")]
+                        self.assertEqual(counts, [2, 162, 2042, 124])
+
+    def test_large_archive_record_preserves_raw_bytes(self):
+        archive = os.path.join(REPO_ROOT, "pythonlib", "test", "argus.2024.01.09.out")
+        with open(archive, "rb") as fixture:
+            mar = fixture.read(128)
+            fixture.seek(18224)
+            flow = fixture.read(3692)
+        self.assertEqual(4 * int.from_bytes(flow[2:4], "big"), len(flow))
+
+        with tempfile.NamedTemporaryFile() as sample:
+            sample.write(mar + flow)
+            sample.flush()
+            records = []
+            with argusPython.Reader() as reader:
+                reader.add_file(sample.name)
+                reader.run(records.append)
+            self.assertEqual(records[1].fidelity, "exact_native_v3_v5")
+            self.assertEqual(records[1].raw, flow)
+
+    def inspect_modified_flow(self, path, offset, length):
+        with open(path, "rb") as fixture:
+            mar = fixture.read(128)
+            fixture.seek(offset)
+            flow = fixture.read(length)
+        self.assertEqual(len(flow), length)
+        with tempfile.NamedTemporaryFile() as sample:
+            sample.write(mar + flow)
+            sample.flush()
+            records = []
+            with argusPython.Reader() as reader:
+                reader.add_file(sample.name)
+                reader.run(records.append)
+            self.assertEqual([r.raw for r in records], [mar, flow])
+            self.assertEqual(records[1].fidelity, "exact_native_v3_v5")
+            doc = json.loads(records[1].json_seq[1:])
+            self.assertEqual(doc["fidelity"], records[1].fidelity)
+            self.assertEqual(base64.b64decode(doc["record"]["raw_base64"], validate=True), flow)
+            self.assertEqual(b"".join(base64.b64decode(d["raw_base64"], validate=True)
+                                      for d in doc["dsrs"]), flow[4:])
+
+            script = os.path.join(REPO_ROOT, "examples", "radsrs", "radsrs.py")
+            for command in ([RADSRS_BIN, "-X"], [sys.executable, script]):
+                with self.subTest(command=command):
+                    output = subprocess.check_output([*command, "-r", sample.name])
+                    self.assertEqual(output, b"".join(r.json_seq for r in records))
+
+            batches = []
+            with argusPython.Reader(batch_size=2) as reader:
+                reader.add_file(sample.name)
+                reader.run_batches(batches.append)
+            batch, = batches
+            self.assertEqual([bytes(batch.raw(i)) for i in range(batch.count)], [mar, flow])
+            self.assertEqual(batch.fidelity_labels[batch.columns["fidelity"][1]], records[1].fidelity)
+            for side in ("src", "dst"):
+                stats = doc["canonical"]["metric"][side]
+                self.assertEqual(batch.columns[side + "_packets"][1], int(stats["pkts"]))
+                self.assertEqual(batch.columns[side + "_bytes"][1], int(stats["bytes"]))
+        return doc
+
+    def test_modified_archive_arp_raw(self):
+        archive = os.path.join(REPO_ROOT, "pythonlib", "test", "argus.2024.01.09.out")
+        doc = self.inspect_modified_flow(archive, 41476, 484)
+        self.assertEqual(len(doc["dsrs"]), 12)
+        net, = [d for d in doc["dsrs"] if d["type_raw"] == 0x30]
+        self.assertEqual((net["offset_bytes"], net["length_words"]), (228, 44))
+        canonical = doc["canonical"]
+        self.assertEqual(canonical["net"]["header"]["length_words"], 32)
+        flow = canonical["flow"]["fields"]
+        self.assertEqual((flow["arp_spa"], flow["arp_tpa"]), ("192.168.1.1", "192.168.1.108"))
+        for side in ("src", "dst"):
+            self.assertEqual(canonical["metric"][side], {"pkts": "1744", "bytes": "73248", "appbytes": "24416"})
+
+    def test_modified_locality_reply_raw(self):
+        doc = self.inspect_modified_flow(os.path.join(FIXTURE_DIR, "locality.argus"), 636, 128)
+        wire_flow, = [d for d in doc["dsrs"] if d["type_raw"] == 2]
+        self.assertEqual(wire_flow["subtype_raw"], 0x46)
+        canonical = doc["canonical"]
+        self.assertEqual(canonical["flow"]["header"]["subtype"], 0x06)
+        flow = canonical["flow"]["fields"]
+        self.assertEqual((flow["arp_spa"], flow["arp_tpa"]), ("192.0.2.10", "198.51.100.4"))
+        self.assertEqual(canonical["metric"]["src"], {"pkts": "0", "bytes": "0", "appbytes": "0"})
+        self.assertEqual(canonical["metric"]["dst"], {"pkts": "1", "bytes": "42", "appbytes": "0"})
+        local = canonical["local"]
+        self.assertEqual((local["header"]["qualifier"], local["sloc"], local["dloc"]), (3, 0, 2))
+
+    def test_b001_archive_raw_fidelity(self):
+        path = os.path.join(REPO_ROOT, "pythonlib", "test", "argus.2024.01.09.out")
+        with open(path, "rb") as fixture:
+            archive = fixture.read()
+        self.assertEqual(hashlib.sha256(archive).hexdigest(),
+                         "f3282451d129c5e137a3a1db2b2e6a8107c72a8a78d30a3fcee594c11b95e8ad")
+        frames = []
+        offset = 0
+        while offset < len(archive):
+            size = 4 * int.from_bytes(archive[offset + 2:offset + 4], "big")
+            self.assertGreaterEqual(size, 4)
+            self.assertLessEqual(offset + size, len(archive))
+            frames.append(archive[offset:offset + size])
+            offset += size
+        self.assertEqual(len(frames), 10970)
+
+        # Compare each CLI's complete sequence to Reader one entry at a time.
+        script = os.path.join(REPO_ROOT, "examples", "radsrs", "radsrs.py")
+        with tempfile.TemporaryFile() as c_output, tempfile.TemporaryFile() as py_output:
+            for command, output in (([RADSRS_BIN, "-X"], c_output), ([sys.executable, script], py_output)):
+                subprocess.run([*command, "-r", path], stdout=output, check=True)
+                output.seek(0)
+            expected = iter(enumerate(frames))
+
+            def check_record(record):
+                sequence, frame = next(expected)
+                self.assertEqual(record.sequence, sequence)
+                self.assertEqual(record.fidelity, "exact_native_v3_v5")
+                self.assertEqual(record.raw, frame)
+                doc = json.loads(record.json_seq[1:])
+                self.assertEqual(doc["sequence"], sequence)
+                self.assertEqual(doc["fidelity"], record.fidelity)
+                self.assertEqual(base64.b64decode(doc["record"]["raw_base64"], validate=True), frame)
+                self.assertEqual(c_output.read(len(record.json_seq)), record.json_seq)
+                self.assertEqual(py_output.read(len(record.json_seq)), record.json_seq)
+
+            with argusPython.Reader() as reader:
+                reader.add_file(path)
+                self.assertEqual(reader.run(check_record), len(frames))
+            self.assertEqual(c_output.read(1), b"")
+            self.assertEqual(py_output.read(1), b"")
+
+        reconstructed = bytearray()
+        expected = iter(enumerate(frames))
+
+        def check_batch(batch):
+            for i in range(batch.count):
+                sequence, frame = next(expected)
+                self.assertEqual(batch.columns["sequence"][i], sequence)
+                self.assertEqual(batch.fidelity_labels[batch.columns["fidelity"][i]], "exact_native_v3_v5")
+                raw = batch.raw(i)
+                self.assertEqual(raw, frame)
+                reconstructed.extend(raw)
+
+        with argusPython.Reader(fields=("sequence", "raw", "fidelity"), batch_size=512) as reader:
+            reader.add_file(path)
+            self.assertEqual(reader.run_batches(check_batch), len(frames))
+        self.assertEqual(reconstructed, archive)
 
     def test_filtered_streaming_selects_matching_records(self):
         udp_records = []

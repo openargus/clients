@@ -127,9 +127,11 @@ for files, stdin, and TCP feeds.
 
 If you need the binary record itself, `record.raw` is a Python `bytes` copy
 when available, otherwise `None`. Check `record.fidelity`: `exact_native_v3_v5`
-means the bytes are the original native v3/v5 record. A derived record may
-also have bytes. In batch mode, look up the numeric `fidelity` value in
-`RecordBatch.fidelity_labels` for the same distinction.
+means the bytes are the validated original native v3/v5 record. Fidelity
+describes only the raw bytes: the canonical view in `record.json_seq` and the
+decoded batch columns can reflect corrections, including a change of direction.
+A derived record may also have bytes. The same distinction applies to
+`batch.raw(i)`; look up the row's numeric `fidelity` in `RecordBatch.fidelity_labels`.
 
 ## Runtime and compatibility
 

@@ -1648,39 +1648,22 @@ RadsrsPrintRawDsrs(const unsigned char *raw, size_t raw_length, int level)
    fputc(']', stdout);
 }
 
-const char *
-ArgusRadsrsRecordFidelity(const struct ArgusRecordStruct *argus,
-                          const unsigned char *raw, size_t raw_length)
+static int
+RadsrsIsNativeInput(const struct ArgusInput *input, unsigned char type)
 {
-   int source_type;
-   unsigned int version;
+   unsigned int version = type & ARGUS_VERSION_MASK;
+   int source = input->type & ARGUS_DATA_TYPE;
 
-   if ((raw == NULL) || (raw_length < sizeof(struct ArgusRecordHeader)))
-      return "unavailable";
-
-   if ((argus != NULL) && (argus->status & ARGUS_RECORD_MODIFIED))
-      return "derived_current_format";
-
-   version = raw[0] & ARGUS_VERSION_MASK;
-   if ((version != ARGUS_VERSION_3) && (version != ARGUS_VERSION_5))
-      return "derived_or_legacy";
-
-   if ((argus == NULL) || (argus->input == NULL) ||
-       (argus != &argus->input->ArgusGenerateRecordStructBuf))
-      return "derived_current_format";
-
-   source_type = argus->input->type & ARGUS_DATA_TYPE;
-   if ((source_type == ARGUS_DATA_SOURCE) || (source_type == ARGUS_DOMAIN_SOURCE))
-      return "exact_native_v3_v5";
-
-   return "derived_current_format";
+   return (version == ARGUS_VERSION_3 || version == ARGUS_VERSION_5) &&
+          (source == ARGUS_DATA_SOURCE || source == ARGUS_DOMAIN_SOURCE);
 }
 
-int
-ArgusRadsrsGetRawRecord(const struct ArgusRecordStruct *argus,
-                        const unsigned char **raw, size_t *raw_length)
+static int
+RadsrsGetSavedInput(const struct ArgusRecordStruct *argus, int inspect_modified_native,
+                    const unsigned char **raw, size_t *raw_length)
 {
    const struct ArgusInput *input;
+   const unsigned char *saved;
    size_t length;
 
    if ((raw == NULL) || (raw_length == NULL))
@@ -1690,21 +1673,58 @@ ArgusRadsrsGetRawRecord(const struct ArgusRecordStruct *argus,
    *raw_length = 0;
    if ((argus == NULL) || ((input = argus->input) == NULL) ||
        (argus != &input->ArgusGenerateRecordStructBuf) ||
-       (argus->status & ARGUS_RECORD_MODIFIED) ||
-       (input->ArgusOriginal == NULL))
+       ((const void *)input->ArgusOriginal != input->ArgusOriginalBuffer))
+      return 0;
+   saved = (const unsigned char *)input->ArgusOriginalBuffer;
+   if ((argus->status & ARGUS_RECORD_MODIFIED) &&
+       !(inspect_modified_native && RadsrsIsNativeInput(input, saved[0])))
       return 0;
 
-   length = (size_t)RadsrsGetBE16((const unsigned char *)input->ArgusOriginal + 2) * 4;
+   length = (size_t)RadsrsGetBE16(saved + 2) * 4;
    if ((length < sizeof(struct ArgusRecordHeader)) ||
-       (length > 1024) ||
        (length >= sizeof(input->ArgusOriginalBuffer)) ||
        (argus->relayValidatedLen < sizeof(struct ArgusRecordHeader)) ||
        (length != (size_t)argus->relayValidatedLen))
       return 0;
 
-   *raw = (const unsigned char *)input->ArgusOriginal;
+   *raw = saved;
    *raw_length = length;
    return 1;
+}
+
+int
+ArgusRadsrsGetRawRecord(const struct ArgusRecordStruct *argus,
+                        const unsigned char **raw, size_t *raw_length)
+{
+   return RadsrsGetSavedInput(argus, 0, raw, raw_length);
+}
+
+int
+ArgusRadsrsGetInputRecord(const struct ArgusRecordStruct *argus,
+                          const unsigned char **raw, size_t *raw_length)
+{
+   return RadsrsGetSavedInput(argus, 1, raw, raw_length);
+}
+
+const char *
+ArgusRadsrsRecordFidelity(const struct ArgusRecordStruct *argus,
+                          const unsigned char *raw, size_t raw_length)
+{
+   const unsigned char *saved;
+   size_t length;
+   unsigned int version;
+
+   if ((raw == NULL) || (raw_length < sizeof(struct ArgusRecordHeader)))
+      return "unavailable";
+
+   if (ArgusRadsrsGetInputRecord(argus, &saved, &length) &&
+       raw == saved && raw_length == length && RadsrsIsNativeInput(argus->input, raw[0]))
+      return "exact_native_v3_v5";
+
+   version = raw[0] & ARGUS_VERSION_MASK;
+   if ((version != ARGUS_VERSION_3) && (version != ARGUS_VERSION_5))
+      return "derived_or_legacy";
+   return "derived_current_format";
 }
 
 static void
@@ -1717,7 +1737,7 @@ RadsrsPrintRecord(const struct ArgusRecordStruct *argus, unsigned long sequence)
    unsigned char cause = argus->hdr.cause;
    unsigned int length_words = argus->hdr.len;
 
-   have_raw = ArgusRadsrsGetRawRecord(argus, &raw, &raw_length);
+   have_raw = ArgusRadsrsGetInputRecord(argus, &raw, &raw_length);
    if (have_raw) {
       type = raw[0];
       cause = raw[1];

@@ -371,7 +371,7 @@ ArgusPythonReaderAppendBatch(struct ArgusPythonReader *reader,
    int flow_is_ipv4 = 0;
    const char *fidelity;
 
-   have_raw = ArgusRadsrsGetRawRecord(record, &raw, &raw_length);
+   have_raw = ArgusRadsrsGetInputRecord(record, &raw, &raw_length);
    if (batch->count == batch->capacity ||
        ((batch->raw_data != NULL) && (batch->count > 0) && have_raw &&
         (raw_length > (reader->max_bytes - batch->raw_length)))) {
@@ -470,7 +470,7 @@ ArgusPythonReaderDeliverRecord(struct ArgusPythonReader *reader,
    PyObject *callback_result = NULL;
    int result = -1;
 
-   have_raw = ArgusRadsrsGetRawRecord(record, &raw, &raw_length);
+   have_raw = ArgusRadsrsGetInputRecord(record, &raw, &raw_length);
    if (ArgusRadsrsSerializeRecord(record, reader->sequence, &jsonseq,
                                   &jsonseq_length) < 0) {
       PyErr_SetFromErrno(PyExc_OSError);

@@ -3326,7 +3326,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                      case ARGUS_JITTER_DSR: {
 #if defined(HAVE_XDR)
                         struct ArgusJitterStruct *jitter = &canon->jitter;
-                        struct ArgusStatsObject *tjit = (struct ArgusStatsObject *) (dsr + 1);
+                        char *tjit = (char *)(dsr + 1);
                         struct ArgusStatObject *stat;
                         char *dsrend = (char *)dsr + cnt;
                         XDR xdrbuf, *xdrs = &xdrbuf;
@@ -3339,6 +3339,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         }
 
                         switch (subtype & (ARGUS_HISTO_EXP | ARGUS_HISTO_LINEAR)) {
+                           case 0: {
+                              /* Plain jitter can carry just the five XDR words per
+                               * group, or pad each group to the native stats size. */
+                              const int compact_stride = 5 * 4;
+                              int compact_len = sizeof(*dsr);
+                              unsigned int bit;
+
+                              for (bit = ARGUS_SRC_ACTIVE_JITTER; bit <= ARGUS_DST_IDLE_JITTER; bit <<= 1) {
+                                 if (qual & bit)
+                                    compact_len += compact_stride;
+                              }
+                              objlen = (cnt == compact_len) ? compact_stride : (int)sizeof(struct ArgusStatsObject);
+                              break;
+                           }
                            case ARGUS_HISTO_EXP:
                               objlen = 24;
                               break;
@@ -3353,13 +3367,13 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         jitter->hdr = *dsr;
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_SRC_ACTIVE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->src.act;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3376,7 +3390,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3384,20 +3398,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                         } else
                            bzero((char *)&jitter->src.act, sizeof(jitter->src.act));
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_SRC_IDLE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->src.idle;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3413,7 +3427,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3421,20 +3435,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                         } else
                            bzero((char *)&jitter->src.idle, sizeof(jitter->src.idle));
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_DST_ACTIVE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->dst.act;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3450,7 +3464,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3458,20 +3472,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                         } else
                            bzero((char *)&jitter->dst.act, sizeof(jitter->dst.act));
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_DST_IDLE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->dst.idle;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3487,7 +3501,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3495,7 +3509,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                          } else
