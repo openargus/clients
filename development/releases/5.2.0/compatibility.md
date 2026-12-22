@@ -3,8 +3,13 @@
 | Phase | Completion criterion | Status |
 | --- | --- | --- |
 | 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
+<<<<<<< Updated upstream
 | 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | Three fixes verified on macOS with isolated configuration (B003) |
 | 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | In progress (B004) |
+=======
+| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | [B003 Linux verification](phase2-linux.md): matrix, echo and counters pass; locality passes with interface discovery disabled. Stock Linux locality rerun outstanding. |
+| 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | Pending |
+>>>>>>> Stashed changes
 | 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | Pending |
 
 ## Python client qualification
