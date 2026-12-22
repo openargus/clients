@@ -3,7 +3,7 @@
 | Phase | Completion criterion | Status |
 | --- | --- | --- |
 | 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
-| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | macOS verified (B003). Linux matrix, echo and counter checks passed. Locality passed with interface discovery disabled. Stock Linux locality rerun pending. |
+| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | macOS verified (B003). Linux matrix, echo and counter checks passed. Stock Linux locality passed with interface discovery enabled (2026-12-22). |
 | 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | In progress (B004) |
 | 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | Pending |
 
@@ -98,7 +98,7 @@ On the B003 macOS build, ran each of `radium` and `racluster` with `-X -F "$d/ra
 
 Replayed the same locality.pcap twice with sensor IDs 1 and 2, locality enabled, and interface assignments 192.0.2.10/24 and 192.0.2.77/24 respectively. For the UDP exchange from .10 to .77, racluster with `-m srcid saddr daddr proto sport dport` preserved two rows with scores 0,1 and 1,0 and one packet each way per sensor. Omitting srcid from the key produced one row with scores 0,0 and two packets each way. The result takes the lower observed score independently for each endpoint in this case.
 
-Linux handoff: `bullawc1@arc-argus01:Saber.main/argus` contains sibling `argus` and `clients` directories. The operator reports that clean Linux builds passed C and Python matrix inspection (including raw reconstruction), ICMPv6 echo ID preservation through aggregation, and the short and wide counter controls. Locality passed with interface discovery disabled. The sandbox denied getifaddrs() on the stock build. Repeat that locality check with interface discovery enabled in an environment that permits enumeration. The full Linux-side record is in clients/development/releases/5.2.0/phase2-linux.md on that host.
+Linux handoff: `bullawc1@arc-argus01:Saber.main/argus` contains sibling `argus` and `clients` directories. The operator reports that clean Linux builds passed C and Python matrix inspection (including raw reconstruction), ICMPv6 echo ID preservation through aggregation, and the short and wide counter controls. The initial locality check used a build with interface discovery disabled because the sandbox denied `getifaddrs()`. In the [2026-12-22 stock Linux locality rerun](phase2-linux.md#stock-linux-locality-rerun--2026-12-22), `getifaddrs()` succeeded outside the sandbox. With default direction correction and `RALABEL_LOCALITY_OVERWRITE=no`, stock `ralabel -X` preserved the stored scores by address across all 14 endpoint occurrences, including literal zeros and both blank non-IP fields.
 
 ## Client qualification register
 
