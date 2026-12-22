@@ -301,8 +301,8 @@ count; `max_bytes` applies to the raw byte buffer rather than total memory.
 The reader flushes a partial batch at the end of the run. A retained batch
 keeps its backing arrays alive.
 
-See the [Python library guide](pythonlib/README) for the live-feed example,
-column types, and fields that require per-record inspection.
+See the [Python library guide](pythonlib/README.md) to process a bundled capture
+or a live feed, look up column types, and inspect fields without NumPy columns.
 
 ### Perl Library
 
