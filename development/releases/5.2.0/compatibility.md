@@ -3,8 +3,8 @@
 | Phase | Completion criterion | Status |
 | --- | --- | --- |
 | 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
-| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | In progress (B002) |
-| 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | Pending |
+| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | Three fixes verified on macOS with isolated configuration (B003) |
+| 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | In progress (B004) |
 | 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | Pending |
 
 ## Python client qualification
@@ -75,6 +75,29 @@ Used the sensor handoff's four-packet echo and alternating 5,000-packet UDP reci
 | Echo identifiers | Direct reads gave 4660 and 22136. The aggregated file kept two flows and their counts but read back as 13330 and 30806. Identifier preservation remains open. |
 | Endpoint locality | Repeated the sensor handoff's default ralabel rewrite. The IPv4 assigned-to-neighbor row read 1,0 in place of 0,1. The IPv6 neighbor-to-assigned row read 0,1 in place of 1,0. Endpoint preservation remains open. |
 
+## B003 · Independent verification of f95d8420
+
+Built a clean archive of clients `f95d8420` on macOS arm64 with the B002 configure options and Python 3.12. Reused the B001/B002 sensor inputs and commands.
+
+| Check | Observed result |
+| --- | --- |
+| ICMPv6 echo aggregation | Direct and aggregated reads both returned IDs 4660 and 22136 with 2/1 and 1/0 packets and 124/62 and 62/0 bytes respectively. The committed echo regression passed. |
+| IPv6 inspector addresses | C and Python emitted identical JSON sequences. Both canonical address pairs matched the sensor fixture, and the four raw records reconstructed the input exactly. The committed Python matrix regression passed. |
+| Metric controls | IPv4 and IPv6 wide counters matched B002 before and after aggregation. |
+| Site-configured ralabel rewrite | With the user resource file active, all four UDP rows differ from the B001 locality fixture. For 192.0.2.10 to 192.0.2.77 the input and correction-disabled rewrite both read 0,1, but the default rewrite read 1,0. For 2001:db8:1::99 to 2001:db8:1::10 the corresponding values were 1,0 and 0,1. The committed locality regressions passed. |
+
+A follow-up with the same input and labeler policy verified that both `ralabel -X` and `ralabel -X -F /dev/null` preserve the original endpoint scores on all four UDP rows. Plain `ralabel` and `ralabel -F /dev/null` both produced the site-configured result. The active ~/.rarc specifies RA_LOCAL=/tmp/ralocality.conf, RA_LOCAL_CORRECT=yes and RA_LOCAL_DIRECTION=force:src. Use -X for the isolated release check.
+
+To reproduce the site-configured comparison, follow the [sensor handoff rewrite commands](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/client-handoff.md#endpoint-locality-client-release-action) with the clean client binaries. Compare the original input, the rewrite using the fixture's rarc, and the rewrite using /dev/null, reading all three with the fixture's rarc.
+
+The shipped `support/Config/ralocality.conf` already sets `RALABEL_LOCALITY_OVERWRITE=no`. With `ralabel -X` and the B001 sensor locality input, the source address, destination address and both numeric scores matched the input on all four UDP rows, including qualified zeroes. As a control, changing only the overwrite option to yes in a temporary policy changed all three IPv4 rows to 5,5 and the IPv6 row to 1,1.
+
+## B004 · Phase 3 locality
+
+On the B003 macOS build, ran each of `radium` and `racluster` with `-X -F "$d/rarc" -r "$d/locality.argus" -w "$out"` using the B001 fixture directory. Read each output with `ra -X -F "$d/rarc" -n -r "$out" -c , -s saddr,daddr,sloc,dloc -- udp`. The radium file round trip preserved all four UDP rows and scores. The racluster output contained three rows, each retaining the original address-to-score association. Live relay and aggregation across sensors with differing scores remain open.
+
+Linux handoff: `bullawc1@arc-argus01:Saber.main/argus` contains sibling `argus` and `clients` directories. Record installed executable paths and checkout revisions when running the independent Linux checks.
+
 ## Client qualification register
 
 For each case record the reader command, input, configuration, binary revision, expected and observed values, and finding or verification reference. Keep earlier observations when rerunning. Locality qualification includes per-endpoint presence, score ordering, legacy policy migration and default correction through ralabel and radium.
@@ -96,7 +119,7 @@ For each case record the reader command, input, configuration, binary revision, 
 | C13 | Captured ICMPv6 echo identifier | [V028](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v028) interleaves two IDs on the same endpoint pair. | Read type, code and the network-order ID from the last word: `80 00 12 34` and `80 00 56 78` give `icmpid` 4660 and 22136. Keep these flows separate and group sequence changes for the same ID. Older zero IDs cannot distinguish missing IDs from a real zero. On [NetFlow v9 imports](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v030), the same bytes may contain a destination port. | Pending |
 | C14 | IPv6 address matrix (`4919370`) | [Locality fixture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/fixtures/locality.py), `matrix6-Bidirectional.argus`. | Decode the nine-word matrix Flow DSR. `2001:db8:1::99` to `2001:db8:1::10` has counts `2,1`, scores `1,0`; the remote pair stays separate. Older `::,::` records lack recoverable addresses. | B001 partial |
 | C15 | Expanded monitor ID (`a7acf86`) | [Sensor configuration](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_sensor_configuration.sh) expands the hostname. | Expect the first four bytes of the name after removing a trailing `.local`, zero-padded for shorter names. The initial MAR keeps its 16-byte ID union. | Pending |
-| C16 | Sensor endpoint locality (`aacbb89`) | [Locality fixture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/fixtures/locality.py): `192.0.2.10/24` to `192.0.2.77` emits `6a 00 03 03 00 00 00 01 00 00 00 00`. | See [client release action](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/client-handoff.md#endpoint-locality-client-release-action). Check `0` as a qualified score, `2,2` as a present DSR and disabled as absent. | B001 partial |
+| C16 | Sensor endpoint locality (`aacbb89`) | [Locality fixture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/fixtures/locality.py): `192.0.2.10/24` to `192.0.2.77` emits `6a 00 03 03 00 00 00 01 00 00 00 00`. | See [client release action](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/client-handoff.md#endpoint-locality-client-release-action). Check `0` as a qualified score, `2,2` as a present DSR and disabled as absent. | B001, B003, B004 partial |
 | C17 | Compact IPv4 ARP flow length (`aacbb89`) | Same fixture: six-byte MAC, seven-word flow DSR including two pad bytes. | Read the complete hardware address and subsequent DSRs. Check request and reply orientation. | Pending |
 | C18 | Flow hash and final accounting | [Batch replay](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh) with default and explicit table sizes | Compare exported hashes for the same key and table size. Include the final STOP MAR once when totaling interval counts. | Pending |
 | C19 | Explicit flow-key base (`412415a`) | [Batch replay](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh), UDP ports 12000 and 12001 with reverse traffic | Use `CLASSIC_5_TUPLE` plus `VLAN`, `LAYER_2` or either MPLS modifier. Expect two flows with one packet each way. `VLAN+LAYER_3_MATRIX` groups both ports on one VLAN and splits different VLANs. Modifier-only configurations stop before capture. | Pending |

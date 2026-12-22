@@ -1,8 +1,10 @@
 # Argus Python Library
 
-`argusPython` reads native Argus records in-process for applications that need
-both wire fidelity and NumPy-friendly columns. It is the Python binding for
-the shared `radsrs` serializer, not a CSV or JSON importer.
+`argusPython.Reader` provides an end-to-end binary path from an uncompressed
+Argus file, standard input, or a live Argus TCP feed to NumPy. The same C
+parser used by the Argus clients decodes the records inside the Python process.
+Use `run_batches()` for array processing or `run()` for per-record inspection.
+The batch path needs no `ra` subprocess, CSV export, or JSON serialization.
 
 ## Build
 
@@ -30,52 +32,89 @@ make -C pythonlib install-user
 `make -C pythonlib install` installs into that interpreter's
 global site-packages and may require elevated permissions.
 
-## Reader API
+## NumPy analytics: `run_batches()`
+
+This example prints source and destination byte totals for each batch from a
+live feed. Selecting only the three columns used by the calculation also
+avoids copying raw record bytes into the batch.
 
 ```python
-import argusPython
+from argusPython import Reader
 
-with argusPython.Reader(filter="udp", batch_size=65536) as reader:
-    reader.add_file("capture.argus")
+def summarize(batch):
+    columns = batch.columns
+    measured = columns["metrics_valid"]
+    src = columns["src_bytes"].sum(where=measured)
+    dst = columns["dst_bytes"].sum(where=measured)
+    print(f"source={src} destination={dst} bytes")
 
-    def handle(record):
-        assert record.json_seq.startswith(b"\x1e")
-        save(record.raw)
-
-    reader.run(handle)
+with Reader(fields=("metrics_valid", "src_bytes", "dst_bytes"), batch_size=4096) as reader:
+    reader.add_server("argus-tcp://localhost:561")
+    reader.run_batches(summarize)
 ```
 
-`Reader.run()` delivers owned `Record` instances in source order. `raw` is a
-copy of the native input bytes, and `json_seq` is byte-for-byte identical to
-the RFC 7464 JSON text sequence emitted by `bin/radsrs` for the same record.
+Use `reader.add_stdin()` for piped binary input or `reader.add_file(path)` for
+a capture. To try the example from the clients source root, replace the
+`add_server` line with
+`reader.add_file("security-review/regression-tests/fixtures/icmpv6-echo.argus")`.
+The two metered IPv6 records together give `source=186 destination=62 bytes`.
 
-For high-volume ingestion, use columnar batches:
+### Which fields are available?
+
+`Reader.default_fields` lists the selectable fields in the `argus.python/1`
+batch schema. Each numeric column is a one-dimensional NumPy array:
+
+| Fields | NumPy type | Meaning |
+| --- | --- | --- |
+| `sequence`, `record_type`, `version` | `uint64`, `uint8`, `uint8` | Delivery order (starting at 0), record header type byte, and format version |
+| `start_time_ns`, `end_time_ns` | `int64` | Timestamps in nanosecond units, derived from the client's microsecond values |
+| `src_addr`, `dst_addr`, `protocol`, `src_port`, `dst_port` | `uint32` addresses, `uint8` protocol, `uint16` ports | Classic IPv4 five-tuple |
+| `src_packets`, `dst_packets`, `src_bytes`, `dst_bytes` | `int64` | Directional counters from the metric DSR |
+| `flow_valid`, `metrics_valid` | `bool` | IPv4 tuple available; metric counters available, respectively |
+| `fidelity` | `uint8` | Index into `RecordBatch.fidelity_labels` |
+
+Use the validity mask for the fields you need. On the IPv6 example above,
+`flow_valid` is false but `metrics_valid` is true for both flows. Filtering on
+`flow_valid` would discard the very counters being summed. Unavailable tuple
+and counter columns contain zero for that row; a measured zero is valid.
+IPv6 addresses, ICMPv6 echo IDs, and locality scores have no dedicated columns
+in this schema. Use per-record inspection for those fields.
+
+The optional `raw` field (included by default) adds `raw_data`, `raw_offsets`,
+and `raw_valid`. `batch.raw(i)` returns a `memoryview` into the batch's copy of
+record `i`'s bytes, or `None` when unavailable. `batch_size` limits rows per
+batch; `max_bytes` limits the optional raw byte buffer (defaults: 65,536 rows
+and 8 MiB). The numeric arrays hold decoded values, not views into the socket
+or file buffer.
+
+## Record inspection: `run()`
+
+For the same RFC 7464 JSON text sequence as `bin/radsrs`, use the per-record
+callback. For example, to inspect the UDP records in a capture:
 
 ```python
-with argusPython.Reader(batch_size=65536, max_bytes=8 * 1024 * 1024) as reader:
+import sys
+from argusPython import Reader
+
+with Reader(filter="udp") as reader:
     reader.add_file("capture.argus")
-
-    def handle(batch):
-        packets = batch.columns["src_packets"]
-        first_wire_record = batch.raw(0)
-
-    reader.run_batches(handle)
+    reader.run(lambda record: sys.stdout.buffer.write(record.json_seq))
 ```
 
-The default batch includes sequence, record metadata, IPv4 five-tuple fields,
-metric counters, fidelity code, and a bounded `raw_data` byte arena with
-`raw_offsets`. Pass `fields=(...)` to select a smaller schema. `flow_valid`
-and `metrics_valid` distinguish unavailable canonical values from zeroes.
+`run()` delivers owned `Record` objects in source order. `record.raw` is a
+`bytes` copy when available; `record.fidelity == "exact_native_v3_v5"`
+identifies an exact native wire record. `record.json_seq` includes the decoded
+view from the shared `radsrs` serializer.
 
 `add_server("argus-tcp://host:port")` requests the configured remote filter,
 always applies the same filter locally, and retries without remote filtering
 if the server rejects negotiation. Check `remote_filter_fallback` after
-`run()` when that distinction matters.
+either run method when that distinction matters.
 
 ## Limits
 
-The underlying Argus parser is process-global, so only one `Reader.run()` can
-be active at a time and it cannot be mixed with legacy parser APIs while it is
+The underlying Argus parser is process-global, so only one `run()` or
+`run_batches()` can be active at a time and it cannot be mixed with legacy parser APIs while it is
 running. Input records are not sorted. The in-process reader is
 intended for trusted, uncompressed native Argus input; isolate malformed or
 untrusted input in a subprocess because legacy core fatal-error paths can
@@ -84,3 +123,6 @@ so use a subprocess for filtered reads in a multithreaded host.
 
 `argus_critic()` and `argus_match()` remain available for compatibility but
 emit deprecation warnings. New native ingestion should use `Reader`.
+
+See the [Python reader architecture](../ARCHITECTURE.md#python-library) for
+the native dispatch and batch memory layout.

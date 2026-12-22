@@ -274,27 +274,35 @@ Argus clients provide a comprehensive suite of tools for flow data processing, a
 
 ### Python Library
 
-```
-pythonlib/
-├── argusPython.c      # SWIG Python bindings
-├── argusPython.h      # Header for Python API
-├── argusPython.i      # SWIG interface file
-├── numpy.i            # NumPy array support
-├── setup.py           # Python package setup
-└── test/              # Python test suite
-```
+[`argusPython.Reader`](pythonlib/argusPython.i) uses the shared C client parser
+for native files, stdin, and Argus TCP connections. There is one decode path:
+`RaProcessRecord` in [argusPython.c](pythonlib/argusPython.c) passes each
+accepted `ArgusRecordStruct` to `ArgusPythonReaderProcessRecord` in the
+[native reader](pythonlib/argusPython_reader.c). The run method selects what
+crosses into Python:
 
-Usage Example:
-```python
-import argus
+- **`run_batches(callback)` — typed columns.** `ArgusPythonReaderAppendBatch`
+  reads the canonical flow and metric DSRs and writes the selected values
+  directly into preallocated NumPy arrays through the NumPy C API. It sets
+  `flow_valid` for a classic IPv4 tuple and `metrics_valid` independently for
+  a metric DSR. If `raw` is selected, it also copies available wire bytes into
+  one `uint8` array, with a validity mask and an offset for each row plus a
+  final end offset. The batch path performs no JSON serialization.
+- **`run(callback)` — record inspection.** `ArgusPythonReaderDeliverRecord`
+  copies the available raw bytes and calls the [shared `radsrs` serializer](common/argus_radsrs.c).
+  The callback receives a `Record` with the bytes, their fidelity label, the
+  sequence number, and the JSON sequence entry. This is the path used by
+  [the Python `radsrs` client](examples/radsrs/radsrs.py).
 
-# Open flow file
-reader = argus.ArgusReader('data.argus')
+On a batch flush, Python receives array views covering the populated rows and
+raw bytes. The next batch gets fresh backing arrays, so previously delivered
+views remain usable after the callback returns. `batch_size` bounds the row
+count; `max_bytes` applies to the raw byte buffer rather than total memory.
+The reader flushes a partial batch at the end of the run. A retained batch
+keeps its backing arrays alive.
 
-# Iterate through records
-for record in reader:
-    print(f"{record.src} -> {record.dst}")
-```
+See the [Python library guide](pythonlib/README) for the live-feed example,
+column types, and fields that require per-record inspection.
 
 ### Perl Library
 
