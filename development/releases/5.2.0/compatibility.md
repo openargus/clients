@@ -3,7 +3,7 @@
 | Phase | Completion criterion | Status |
 | --- | --- | --- |
 | 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
-| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | macOS verified (B003). Linux matrix, echo and counter checks passed. Stock Linux locality passed with interface discovery enabled (2026-12-22). |
+| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | Closed on macOS and Linux (B003). Linux matrix, echo and counter checks passed. Stock Linux locality passed with interface discovery enabled (2026-12-22). |
 | 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | In progress (B004) |
 | 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | Pending |
 
@@ -94,7 +94,9 @@ The shipped `support/Config/ralocality.conf` already sets `RALABEL_LOCALITY_OVER
 
 ## B004 · Phase 3 locality
 
-On the B003 macOS build, ran each of `radium` and `racluster` with `-X -F "$d/rarc" -r "$d/locality.argus" -w "$out"` using the B001 fixture directory. Read each output with `ra -X -F "$d/rarc" -n -r "$out" -c , -s saddr,daddr,sloc,dloc -- udp`. The radium file round trip preserved all four UDP rows and scores. The racluster output contained three rows, each retaining the original address-to-score association. Live relay remains open.
+On the B003 macOS build, ran each of `radium` and `racluster` with `-X -F "$d/rarc" -r "$d/locality.argus" -w "$out"` using the B001 fixture directory. Read each output with `ra -X -F "$d/rarc" -n -r "$out" -c , -s saddr,daddr,sloc,dloc -- udp`. The radium file round trip preserved all four UDP rows and scores. The racluster output contained three rows, each retaining the original address-to-score association.
+
+**Live TCP relay passed (Linux, 2026-12-22).** On `arc-argus01`, stock `radium` served the same locality fixture to `ra -S` and `radsrs.py -S` concurrently. The `ra` CSV matched all four direct UDP rows byte for byte; Python delivered all seven fixture flows in order with unchanged endpoints and locality. See the [commands and wire comparison](phase3-linux-relay.md). This closes the B004 live relay case, not all of C16 or Phase 3.
 
 Replayed the same locality.pcap twice with sensor IDs 1 and 2, locality enabled, and interface assignments 192.0.2.10/24 and 192.0.2.77/24 respectively. For the UDP exchange from .10 to .77, racluster with `-m srcid saddr daddr proto sport dport` preserved two rows with scores 0,1 and 1,0 and one packet each way per sensor. Omitting srcid from the key produced one row with scores 0,0 and two packets each way. The result takes the lower observed score independently for each endpoint in this case.
 

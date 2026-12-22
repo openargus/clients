@@ -2,14 +2,16 @@
 
 Independent rerun of the [B002 discrepancies](compatibility.md#b002--clean-macos-arm64-client-build-and-phase-2-triage). Ubuntu 24.04.5 LTS, x86_64, kernel `7.0.0-34-generic`, GCC 13.3.0, Python 3.12.3, NumPy 2.5.2. Both sibling checkouts were clean. All executables and the Python extension were built from Git archives, not taken from either working tree.
 
+## Initial sandbox run
+
 | Check | Observed result |
 | --- | --- |
 | Canonical IPv6 matrix addresses | C and Python `radsrs` produced byte-identical JSON sequences on a new sensor replay. The two flows were `2001:db8:1::99 → 2001:db8:1::10` and `2001:db8:1::10 → 2001:db8:2::99`. Concatenating all four decoded raw records reproduced all 492 input bytes. The committed-fixture matrix unit test also passed. |
 | ICMPv6 echo after aggregation | Direct and rewritten files each contained exactly two flows from `fe80::5678` to `fe80::1234`. ID `4660`: 2/1 packets, 124/62 bytes; ID `22136`: 1/0 packets, 62/0 bytes. Flow DSR bytes at offset 40 were `80001234` and `80005678` in both files. The client echo regression also passed. |
-| Endpoint locality after default `ralabel` correction | **Pass on offline build only.** With fill-only policy, IPv4 `192.0.2.10 → 192.0.2.77` retained `0,1` (including ARP); IPv6 `2001:db8:1::99 → 2001:db8:1::10` retained `1,0`. The remote IPv4 address `198.51.100.4` scored `2` on either side; non-IP scores stayed blank. The fixture's correction-disabled round trip also passed. |
+| Endpoint locality after default `ralabel` correction | Offline build passed here; the [unrestricted stock rerun](#stock-linux-locality-rerun--2026-12-22) also passed. With fill-only policy, IPv4 `192.0.2.10 → 192.0.2.77` retained `0,1` (including ARP); IPv6 `2001:db8:1::99 → 2001:db8:1::10` retained `1,0`. The remote IPv4 address `198.51.100.4` scored `2` on either side; non-IP scores stayed blank. The fixture's correction-disabled round trip also passed. |
 | Counter-width control (not a fourth fix) | The second echo's 16-bit Metric DSR was `100106020001003e` (1 packet, 62 bytes). On 5,000 alternating UDP frames, the IPv6 32-bit Metric DSR was `10010305000009c4000395f8000009c40004ce78`: 2,500/2,500 packets, 235,000/315,000 bytes. IPv4 control: 2,500/2,500 packets, 185,000/265,000 bytes. Direct and aggregated reads and Metric bytes agreed for all three inputs. |
 
-**Locality limitation.** Stock `ralabel` exited 1 before producing the rewrite; the separate `test_locality.py` also stopped in a configured-locality read. A direct libc `getifaddrs()` probe returned `-1, EPERM` in this sandbox. A second clean build of the same clients revision, configured without `ifaddrs.h`, ran the handoff with the original label policy and default correction. Only `ralabel` came from this build; `ra` read back the stored scores with correction disabled and no read-time locality rules. This verifies endpoint preservation, not host-interface discovery. Repeat with stock `ralabel` on unrestricted Linux before closing that qualification.
+**Initial locality limitation.** Stock `ralabel` exited 1 before producing the rewrite; the separate `test_locality.py` also stopped in a configured-locality read. A direct libc `getifaddrs()` probe returned `-1, EPERM` in this sandbox. A second clean build of the same clients revision, configured without `ifaddrs.h`, ran the handoff with the original label policy and default correction. Only `ralabel` came from this build; `ra` read back the stored scores with correction disabled and no read-time locality rules. This initial run verified endpoint preservation, not host-interface discovery.
 
 ## Reproduction
 
