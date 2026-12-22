@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Regression tests for argusPython.Reader streaming and columnar batch APIs."""
 
+import base64
 import gzip
+import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -13,13 +16,8 @@ import argusPython
 
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-FIXTURE = os.path.join(
-    REPO_ROOT,
-    "security-review",
-    "regression-tests",
-    "fixtures",
-    "valid_v5_record.argus",
-)
+FIXTURE_DIR = os.path.join(REPO_ROOT, "security-review", "regression-tests", "fixtures")
+FIXTURE = os.path.join(FIXTURE_DIR, "valid_v5_record.argus")
 RADSRS_BIN = os.path.join(REPO_ROOT, "bin", "radsrs")
 
 
@@ -48,6 +46,37 @@ class ReaderTest(unittest.TestCase):
         )
         self.assertEqual(b"".join(r.raw for r in records), self.fixture_bytes)
         self.assertEqual(b"".join(r.json_seq for r in records), self.expected_jsonseq)
+
+    def test_radsrs_ipv6_matrix_addresses_and_raw_records(self):
+        # Bidirectional matrix from the Argus 5.2 sensor's locality.py fixture.
+        matrix = os.path.join(FIXTURE_DIR, "matrix6-Bidirectional.argus")
+        expected_addresses = [
+            ("2001:db8:1::99", "2001:db8:1::10"),
+            ("2001:db8:1::10", "2001:db8:2::99"),
+        ]
+        with open(matrix, "rb") as fixture:
+            expected_raw = []
+            while header := fixture.read(4):
+                length = 4 * int.from_bytes(header[2:4], "big")
+                expected_raw.append(header + fixture.read(length - 4))
+
+        script = os.path.join(REPO_ROOT, "examples", "radsrs", "radsrs.py")
+        for command in ([RADSRS_BIN, "-X"], [sys.executable, script]):
+            with self.subTest(command=command):
+                output = subprocess.check_output([*command, "-r", matrix])
+                records = [json.loads(doc) for doc in output.split(b"\x1e") if doc.strip()]
+                raw = [
+                    base64.b64decode(r["record"]["raw_base64"], validate=True)
+                    for r in records
+                ]
+                self.assertEqual(raw, expected_raw)
+                flows = [
+                    r["canonical"]["flow"]["fields"] for r in records
+                    if r["record"]["type"] == "flow"
+                ]
+                self.assertEqual(
+                    [(flow["ip_src"], flow["ip_dst"]) for flow in flows], expected_addresses
+                )
 
     def test_filtered_streaming_selects_matching_records(self):
         udp_records = []

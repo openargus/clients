@@ -1,0 +1,104 @@
+# Argus Clients 5.2.0 release alignment
+
+| Phase | Completion criterion | Status |
+| --- | --- | --- |
+| 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
+| 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | In progress (B002) |
+| 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | Pending |
+| 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | Pending |
+
+## Python client qualification
+
+Track each Python program delivered with the release by its user-facing command, library APIs, supported inputs and distribution path. The first entry is [radsrs.py](../../../examples/radsrs/radsrs.py). It uses `argusPython.Reader` for file, stdin and native TCP input, applies a local filter and writes each record's `json_seq` to stdout.
+
+| Phase | Evidence required for radsrs.py |
+| --- | --- |
+| 1 · Baseline | Run the Python and C inspectors on the same older archive and current sensor fixture. Record the interpreter, extension build, commands and record counts. Check decoded fields against fixture expectations and native raw bytes against the input. |
+| 2 · Discrepancies | For relevant findings, compare sensor bytes, Python Reader output and both commands' output to identify where the discrepancy first appears. Retain a reproducer for each confirmed difference. |
+| 3 · Capabilities | Exercise the [Reader tests](../../../pythonlib/test/test_reader.py) and the actual Python CLI with files, piped stdin, native TCP and local filters. Check record selection, RFC 7464 framing, DSR order, canonical values, error reporting and exit status. Compare shared behavior with C using equivalent inputs and options. |
+| 4 · Distribution | On macOS and Linux, unpack the release archive, build and install pythonlib with the documented interpreter, then run the distributed script outside the source checkout. Verify the documented invocation and capture the interpreter and module path alongside the result. |
+
+B001 exercised the older archive with ra. B002 covers both inspectors. Installed-distribution checks remain pending.
+
+## B001 · December 22, 2026
+
+Darwin 27.2.0 arm64. Sensor checkout d1f50c1d46c424a1e6fac97270925e7a9bf421c6 and clients checkout f5bfd3af6f2b0f761a7c21542198daeb73ac1e88. Existing executables were used. Clean-build provenance and final sensor artifact testing remain open.
+
+| Executable | SHA-256 |
+| --- | --- |
+| bin/argus | 13d4782d5038c907c5767925e050116e9d7abaf5640d254bbadba87f9384b5c4 |
+| ra 5.2.0.rc | 59ecbb5529bb4d59660703495c05dd3fdb66e7c3da54e3f18c452763b48a442b |
+| ra 5.0.2 | a4f61ac5d1da5afb27d1a352606efce465144c1a1ce2bea836394771ab8db5b0 |
+
+| Pairing | Expected | Observed |
+| --- | --- | --- |
+| RC reader on archive shipped at clients tag v5.0.4 | Match the released reader on addresses and directional packet counts | Both emitted 10,733 data lines with identical CSV |
+| Released 5.0.2 reader on sensor RC | IPv6 matrix has distinct pairs with counts 2/1 and 1/0 | Both rows matched the fixture |
+| RC reader on same sensor RC stream | Same addresses and counts | Identical CSV to 5.0.2. The generator also passed its wire and fill-only locality assertions with correction disabled. |
+
+From the sensor root with adjacent clients checkout, set OLD_RA to the 5.0.2 reader. The legacy input SHA-256 is f3282451d129c5e137a3a1db2b2e6a8107c72a8a78d30a3fcee594c11b95e8ad. Selection covers IP records and the four printed fields.
+
+```sh
+set -eu
+d=$(mktemp -d)
+git -C ../clients show 62f56ac870ae01c978218bfaa590ebc2b162a4ec:pythonlib/test/argus.2024.01.09.out > "$d/legacy.argus"
+RA_BIN="$PWD/../clients/bin/ra" RALABEL_BIN="$PWD/../clients/bin/ralabel" python3 security-review/regression-tests/fixtures/locality.py "$d"
+for input in legacy.argus matrix6-Bidirectional.argus; do
+    for version in old rc; do
+        reader=../clients/bin/ra
+        if [ "$version" = old ]; then reader=$OLD_RA; fi
+        "$reader" -X -F /dev/null -n -r "$d/$input" -c , -s saddr,daddr,spkts,dpkts -- ip or ipv6 > "$d/$input.$version.csv"
+    done
+    cmp "$d/$input.old.csv" "$d/$input.rc.csv"
+    shasum -a 256 "$d/$input.rc.csv"
+done
+```
+
+Expected CSV SHA-256 including header and row order is ef336f1612a14c5147944ca36db752cda0367d189c4100d540792207dbd8b12c for the archive and ce24b7607fd19d9d3cc351720bb6964af9a1b6c5b66224ee6b44b160ec66d804 for the matrix.
+
+## B002 · Clean macOS arm64 client build and Phase 2 triage
+
+Built a fresh archive of clients `f5bfd3af` with `./configure --with-readline=/opt/homebrew --with-libmaxminddb --with-pythonlib` and `make -j6`. Sensor and legacy inputs are from B001. Python 3.12.10 loaded the in-tree extension (SHA-256 `1c2879056a6d6d27e2a6ee96a8f799d7811b3fb612e77c9dd18b86f9c3955561`).
+
+For each B001 input, compared `bin/radsrs -X -r "$input"` with `PYTHONPATH=pythonlib python3 examples/radsrs/radsrs.py -r "$input"`. The JSON sequences matched byte for byte.
+
+| Input | Independent check and outcome |
+| --- | --- |
+| Legacy archive | 10,970 records. All 7,485 available raw records matched the corresponding input bytes. Both inspectors reported unavailable fidelity for the other 3,485. The reason remains open. |
+| IPv6 matrix | All four raw records reconstructed the complete input. Packet counts were 2/1 and 1/0. Both inspectors rendered the first canonical source as `b80d:120:0:100::9900:0` where the fixture expects `2001:db8:1::99`. Canonical address formatting is open. |
+
+Used the sensor handoff's four-packet echo and alternating 5,000-packet UDP recipes. Read the inputs with `ra -F /dev/null -n -r "$input" -c , -s saddr,daddr,icmpid,spkts,dpkts,sbytes,dbytes`. Repeated after `racluster -X -r "$input" -w "$output"`.
+
+| Phase 2 target | Clean-build observation |
+| --- | --- |
+| IPv6 metrics | Direct and aggregated reads agreed with the expected short echo counters (1 packet, 62 bytes) and wide UDP counters (2,500 packets each way, 235,000/315,000 bytes). IPv4 control passed with 185,000/265,000 bytes. |
+| Echo identifiers | Direct reads gave 4660 and 22136. The aggregated file kept two flows and their counts but read back as 13330 and 30806. Identifier preservation remains open. |
+| Endpoint locality | Repeated the sensor handoff's default ralabel rewrite. The IPv4 assigned-to-neighbor row read 1,0 in place of 0,1. The IPv6 neighbor-to-assigned row read 0,1 in place of 1,0. Endpoint preservation remains open. |
+
+## Client qualification register
+
+For each case record the reader command, input, configuration, binary revision, expected and observed values, and finding or verification reference. Keep earlier observations when rerunning. Locality qualification includes per-endpoint presence, score ordering, legacy policy migration and default correction through ralabel and radium.
+
+| ID | Sensor change | Input or generator | Client acceptance | Client evidence |
+| --- | --- | --- | --- | --- |
+| C01 | sFlow transport source ID | [Exporter registry](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_sflow_exporter_registry.sh) interleaves the same tuple from sub-agents `1` and `0x80000001` at one IPv4 address. | Interpret `inf` as an unsigned numeric sub-agent ID. Group by agent and sub-agent without merging the two sources. | Pending |
+| C02 | Observation time | [Replay timing](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_timing.sh) and the paced sFlow registry case | Compare timestamps with capture times across playback speeds. Samples in one sFlow datagram share its observation time. | Pending |
+| C03 | Creation time | Replay packets on one active tuple spanning multiple `-S 1` reports. Repeat with `ARGUS_GENERATE_CREATION_TIME=no`. | Context DSR `0x52` retains the original creation time as Time DSR windows advance. Handle an absent Context DSR. | Pending |
+| C04 | PRP MAC DSR v2 | [MAC accounting](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_prp_mac_v2.sh) includes ordinary and PRP traffic. | Decode both the five-word base and 17-word extension. Preserve directional LAN counts, pairs and signed skew independently of physical packet totals. | Pending |
+| C05 | PRP supervision | [Supervision records](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_prp_supervision.sh) | Decode Network DSR subtype `0x46`. Keep Node A, Node B, RedBox and VDAN claims separate and retain conflict flags. | Pending |
+| C06 | Flow-cache reporting | [One-flow limit](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_flow_cache_limit.sh); replay through the final STOP MAR. | Status and STOP MARs remain 128 bytes. Readers must not require a preceding `ARGUS_DATASUP` flow-cache supplement. | Pending |
+| C07 | Interface discovery | On macOS or Linux, use `-i ind:all` and observe loopback and an unnumbered interface; [inventory and notification fixture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/tests/interface-status.c). | Expect flows from eligible loopback and unnumbered devices when traffic is observed. Keep independent sources distinct by their four-byte transport interface IDs. | Pending |
+| C08 | v5 Transport length (`b9eaa13`) | Replay `babel.pcap` with GCC `-O2`, `-e 99` and `-e 99/ctl0` as in [V032](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v032). | With a 32-bit monitor ID, interface and sequence, read four words. The next Flow DSR begins at file offset 148. The [batch test](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh) also covers a seven-word IPv6 monitor ID record. Older short lengths can misalign subsequent fields. | Pending |
+| C09 | Linux cooked IPv6 (`5ad409e`) | Use the [V033 cooked echo capture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v033) and inspect the two flow records through STOP. | For ID `0x1234` expect 2/1 packets and 96/48 bytes. For `0x5678` expect 1/0 and 48/0. The 16-byte cooked header counts only toward capture totals: 4 packets, 256 bytes. | Pending |
+| C10 | Raw IPv6 capture (`08de383`) | [Batch replay](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh) uses link type 229 and three UDP packets from a single exchange. | For `2001:db8:1::99` port 12000 to `2001:db8:1::10` port 9000, expect 2 packets / 100 bytes forward, 1 packet / 54 bytes reverse and locality `1,0`. See [V011](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v011). | Pending |
+| C11 | Classic ICMPv6 endpoints (`29db759`, [007](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/findings.md#argus-520-007)) | [V019](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v019) and [batch replay](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh) send two router solicitations to `ff02::2`. | In the 11-word v5 Flow DSR expect protocol 58, type 133, code 0. Group `fe80::1234` and `fe80::5678` separately, each with 1 packet / 62 bytes. Locality is `0,2` and `1,2` respectively when enabled. Earlier merged `::,::` records cannot recover the senders. | Pending |
+| C12 | ICMPv6 echo direction (`29db759`) | Same replay, two requests from `fe80::5678` to `fe80::1234` and one reply. Repeat with the reply first. | Bidirectional type 128: expect 2/1 packets, 124/62 bytes and locality `1,0` with the request first. With `ARGUS_REVERSE`, display the reply sender first, 1/2 packets, 62/124 bytes and `0,1`. In unidirectional mode keep types 128 and 129 separate. | Pending |
+| C13 | Captured ICMPv6 echo identifier | [V028](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v028) interleaves two IDs on the same endpoint pair. | Read type, code and the network-order ID from the last word: `80 00 12 34` and `80 00 56 78` give `icmpid` 4660 and 22136. Keep these flows separate and group sequence changes for the same ID. Older zero IDs cannot distinguish missing IDs from a real zero. On [NetFlow v9 imports](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/verification.md#v030), the same bytes may contain a destination port. | Pending |
+| C14 | IPv6 address matrix (`4919370`) | [Locality fixture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/fixtures/locality.py), `matrix6-Bidirectional.argus`. | Decode the nine-word matrix Flow DSR. `2001:db8:1::99` to `2001:db8:1::10` has counts `2,1`, scores `1,0`; the remote pair stays separate. Older `::,::` records lack recoverable addresses. | B001 partial |
+| C15 | Expanded monitor ID (`a7acf86`) | [Sensor configuration](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_sensor_configuration.sh) expands the hostname. | Expect the first four bytes of the name after removing a trailing `.local`, zero-padded for shorter names. The initial MAR keeps its 16-byte ID union. | Pending |
+| C16 | Sensor endpoint locality (`aacbb89`) | [Locality fixture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/fixtures/locality.py): `192.0.2.10/24` to `192.0.2.77` emits `6a 00 03 03 00 00 00 01 00 00 00 00`. | See [client release action](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/development/releases/5.2.0/client-handoff.md#endpoint-locality-client-release-action). Check `0` as a qualified score, `2,2` as a present DSR and disabled as absent. | B001 partial |
+| C17 | Compact IPv4 ARP flow length (`aacbb89`) | Same fixture: six-byte MAC, seven-word flow DSR including two pad bytes. | Read the complete hardware address and subsequent DSRs. Check request and reply orientation. | Pending |
+| C18 | Flow hash and final accounting | [Batch replay](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh) with default and explicit table sizes | Compare exported hashes for the same key and table size. Include the final STOP MAR once when totaling interval counts. | Pending |
+| C19 | Explicit flow-key base (`412415a`) | [Batch replay](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh), UDP ports 12000 and 12001 with reverse traffic | Use `CLASSIC_5_TUPLE` plus `VLAN`, `LAYER_2` or either MPLS modifier. Expect two flows with one packet each way. `VLAN+LAYER_3_MATRIX` groups both ports on one VLAN and splits different VLANs. Modifier-only configurations stop before capture. | Pending |
+| C20 | Output file limit | [Batch replay](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/test_replay_batches.sh), 8,193-byte file limit and a healthy pipe | A limited file can end in a partial record. Report truncation and never count the fragment. The healthy stream contains 8,209 complete flows and one STOP. | Pending |
+| C21 | Maximum ordinary idle timeout | [Queue fixture](https://github.com/openargus/argus/blob/d1f50c1d46c424a1e6fac97270925e7a9bf421c6/security-review/regression-tests/fixtures/flow_cache_limit.c) | The 65,534-second queue retains a flow after 65,533 seconds. Allow reports to share identity through that interval. No v5 layout change. | Pending |

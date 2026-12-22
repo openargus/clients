@@ -4440,6 +4440,11 @@ RaProcessAddressLocality (struct ArgusParserStruct *parser, struct ArgusLabelerS
          }
       }
 
+      /* This API returns a match rank for filters and direction correction,
+       * distinct from the numeric score written to ARGUS_LOCAL_DSR. */
+      if (labeler->RaLabelLocalityInterfaceIsMe && RaIsInterfaceAddress(labeler, addr, type))
+         retn = ARGUS_MY_ADDRESS;
+
       if (raddr != NULL) {
          if (label && (src || dst)) {
             char buf[128];
@@ -4465,42 +4470,44 @@ RaProcessAddressLocality (struct ArgusParserStruct *parser, struct ArgusLabelerS
 }
 
 int
+RaConfiguredIPv4Locality(struct ArgusParserStruct *parser, struct ArgusLabelerStruct *labeler, unsigned int addr)
+{
+   struct RaAddressStruct node = {0}, *match;
+
+   if (labeler->RaLabelLocalityInterfaceIsMe && RaIsInterfaceAddress(labeler, &addr, ARGUS_TYPE_IPV4))
+      return 0;
+
+   node.addr.type = AF_INET;
+   node.addr.len = 4;
+   node.addr.addr[0] = addr;
+   node.addr.masklen = 32;
+   match = RaFindAddress(parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_LONGEST_MATCH);
+   while (match != NULL && !(match->status & ARGUS_NODE_HAS_LOCALITY))
+      match = match->p;
+   return match ? match->locality : -1;
+}
+
+int
 RaFetchAddressLocality (struct ArgusParserStruct *parser, struct ArgusLabelerStruct *labeler, unsigned int *addr, int mask, int type, int mode)
 {
-   struct RaAddressStruct *raddr;
    int retn = -1;
 
    if ((labeler != NULL) && (labeler->ArgusAddrTree != NULL)) {
       switch (type) {
          case ARGUS_TYPE_IPV4: {
-            if (*addr < 8) {
+            retn = RaConfiguredIPv4Locality(parser, labeler, *addr);
+            if (retn < 0 && *addr < 8)
                retn = 4;
-
-            } else {
-               struct RaAddressStruct node;
-               bzero ((char *)&node, sizeof(node));
-
-               node.addr.type = AF_INET;
-               node.addr.len = 4;
-               node.addr.addr[0] = *addr;
-               node.addr.mask[0] = (mask <= 0) ? 0 : ((mask >= 32) ? 0xFFFFFFFFU : (0xFFFFFFFFU << (32 - mask)));
-               node.addr.masklen = mask;
-
-               if ((raddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_SUPER_MATCH)) == NULL)
-                  if (mode == ARGUS_NODE_MATCH)
-                     raddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_NODE_MATCH);
-
-               if (raddr != NULL) {
-                  retn = raddr->locality;
-               }
-            }
             break;
          }
 
          case ARGUS_TYPE_IPV6: {
-            int type = RaIPv6AddressType(parser, (struct in6_addr *) addr);
+            if (labeler->RaLabelLocalityInterfaceIsMe && RaIsInterfaceAddress(labeler, addr, ARGUS_TYPE_IPV6)) {
+               retn = 0;
+               break;
+            }
 
-	    switch (type) {
+	    switch (RaIPv6AddressType(parser, (struct in6_addr *)addr)) {
                case ARGUS_IPV6_UNICAST_LINKLOCAL:
                case ARGUS_IPV6_UNICAST_LOOPBACK:
                case ARGUS_IPV6_MULTICAST_NODELOCAL:
@@ -5332,6 +5339,8 @@ ArgusReverseRecordWithFlag (struct ArgusRecordStruct *argus, int flags)
                            break; 
 
                         case ARGUS_TYPE_IPV6: {
+                           if (ArgusIsICMPv6Echo(argus, flow))
+                              argus->status ^= ARGUS_FAR_RECORDREVERSE;
                            for (x = 0; x < 4; x++) {
                               tflow->ipv6_flow.ip_src[x] = flow->ipv6_flow.ip_dst[x];
                               tflow->ipv6_flow.ip_dst[x] = flow->ipv6_flow.ip_src[x];

@@ -82,6 +82,7 @@
 #endif
  
 #include <netinet/ip_icmp.h>
+#include <netinet/icmp6.h>
 #include <netinet/igmp.h>
 #include <netinet/tcp.h>
 
@@ -1683,6 +1684,17 @@ char ArgusCanonLabelBuffer[MAXBUFFERLEN];
 unsigned char ArgusCanonSrcEncapsBuffer[MAXBUFFERLEN];
 unsigned char ArgusCanonDstEncapsBuffer[MAXBUFFERLEN];
 
+int
+ArgusIsICMPv6Echo(const struct ArgusRecordStruct *rec, const struct ArgusFlow *flow)
+{
+   /* NetFlow imports can carry L4_DST_PORT in the identifier slot. */
+   return (rec->hdr.type & 0xF0) == ARGUS_FAR &&
+          (flow->hdr.subtype & 0x3F) == ARGUS_FLOW_CLASSIC5TUPLE &&
+          (flow->hdr.argus_dsrvl8.qual & (ARGUS_FRAGMENT | 0x1F)) == ARGUS_TYPE_IPV6 &&
+          flow->ipv6_flow.ip_p == IPPROTO_ICMPV6 &&
+          (flow->icmpv6_flow.type == ICMP6_ECHO_REQUEST || flow->icmpv6_flow.type == ICMP6_ECHO_REPLY);
+}
+
 struct ArgusRecordStruct *
 ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *input, struct ArgusRecord *argus)
 {
@@ -1989,6 +2001,10 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                              canon->flow.icmpv6_flow.type = flow->icmpv6_flow.type;
                                              canon->flow.icmpv6_flow.code = flow->icmpv6_flow.code;
                                              canon->flow.icmpv6_flow.id   = ntohs(flow->icmpv6_flow.id);
+                                             /* Addresses above are in report order. Remember which
+                                              * endpoint the sensor's unmodified echo type describes. */
+                                             if ((flow->hdr.subtype & ARGUS_REVERSE) && ArgusIsICMPv6Echo(retn, flow))
+                                                retn->status |= ARGUS_FAR_RECORDREVERSE;
                                              break;
 
                                           case IPPROTO_ESP:
@@ -5303,6 +5319,30 @@ ArgusSelectRevMaskDefs(struct ArgusRecordStruct *ns)
 }
 
 
+static unsigned char
+ArgusEchoTypeForKey(const struct ArgusRecordStruct *rec, const struct ArgusFlow *flow, int reverse)
+{
+   unsigned char type = flow->icmpv6_flow.type;
+   int report_reversed = (rec->status & ARGUS_FAR_RECORDREVERSE) != 0;
+   if (reverse != report_reversed)
+      return type == ICMP6_ECHO_REQUEST ? ICMP6_ECHO_REPLY : ICMP6_ECHO_REQUEST;
+   return type;
+}
+
+/* Echo type/code and identifier occupy the two port slots, but neither
+ * belongs to an endpoint. Only the type has a request/reply counterpart. */
+static void
+ArgusCopyEchoKeyField(char *key, const struct ArgusRecordStruct *rec, int field, int reverse)
+{
+   const struct ArgusFlow *flow = (const struct ArgusFlow *)rec->dsrs[ARGUS_FLOW_INDEX];
+   if (field == ARGUS_MASK_SPORT) {
+      key[0] = ArgusEchoTypeForKey(rec, flow, reverse);
+      key[1] = flow->icmpv6_flow.code;
+   } else {
+      memcpy(key, &flow->icmpv6_flow.id, sizeof(flow->icmpv6_flow.id));
+   }
+}
+
 struct ArgusHashStruct *
 ArgusGenerateHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusRecordStruct *ns, struct ArgusFlow *flow)
 {
@@ -5436,6 +5476,11 @@ ArgusGenerateHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusRecordSt
                            case ARGUS_MASK_SPORT:
                            case ARGUS_MASK_DPORT: {
                               if (flow != NULL) {
+                                 if (ArgusIsICMPv6Echo(ns, flow)) {
+                                    ArgusCopyEchoKeyField(ptr, ns, i, 0);
+                                    slen = 2;
+                                    break;
+                                 }
                                  switch (flow->hdr.subtype & 0x3F) {
                                     case ARGUS_FLOW_CLASSIC5TUPLE: {
                                        switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
@@ -5626,6 +5671,11 @@ ArgusGenerateReverseHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusR
 
                      case ARGUS_MASK_SPORT:
                      case ARGUS_MASK_DPORT:
+                        if (ArgusIsICMPv6Echo(ns, flow)) {
+                           ArgusCopyEchoKeyField(ptr, ns, i, 1);
+                           slen = 2;
+                           break;
+                        }
                         switch (flow->hdr.subtype & 0x3F) {
                            case ARGUS_FLOW_CLASSIC5TUPLE: {
                               switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
@@ -7479,7 +7529,13 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                                 f1->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
 
                                                 if (f1->ipv6_flow.ip_p  != f2->ipv6_flow.ip_p)  f1->ipv6_flow.ip_p = 0;
-                                                if (f1->ipv6_flow.sport != f2->ipv6_flow.sport) f1->ipv6_flow.sport = 0;
+                                                if (f1->ipv6_flow.sport != f2->ipv6_flow.sport) {
+                                                   int echo_pair = ArgusIsICMPv6Echo(ns1, f1) && ArgusIsICMPv6Echo(ns2, f2) &&
+                                                      f1->icmpv6_flow.code == f2->icmpv6_flow.code &&
+                                                      ArgusEchoTypeForKey(ns1, f1, 0) == ArgusEchoTypeForKey(ns2, f2, 0);
+                                                   if (!echo_pair)
+                                                      f1->ipv6_flow.sport = 0;
+                                                }
                                                 if (f1->ipv6_flow.dport != f2->ipv6_flow.dport) f1->ipv6_flow.dport = 0;
 
                                              } else {

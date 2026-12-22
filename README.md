@@ -82,6 +82,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for an overview of the client library's d
 ## Documentation
 
 - [Release Notes](RELEASE_NOTES.md) — what's new and upgrade notes for Argus Clients 5.2.0
+- [Endpoint locality](docs/locality.md) — sensor scores, client labeling policy, address groups, and migration from the previous example scale
 - [ARCHITECTURE.md](ARCHITECTURE.md) — client library design and code layout
 - [INSTALL](INSTALL) — detailed build and installation instructions
 - [Man Pages](man/) — per-tool command reference

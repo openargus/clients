@@ -60,6 +60,7 @@ extern "C" {
 #define ARGUS_TREE_POPULATED        0x04
 #define ARGUS_NODE                  0x08
 #define ARGUS_VISITED               0x10
+#define ARGUS_NODE_HAS_LOCALITY     0x20
 
 #define ARGUS_NEWICK                0x20
 #define ARGUS_GRAPH                 0x30
@@ -140,6 +141,7 @@ struct ArgusLabelerStruct {
    struct RaPortStruct **ArgusTCPPortLabels;
    struct RaPortStruct **ArgusUDPPortLabels;
    struct ArgusQueueStruct *ArgusFlowQueue;
+   struct ifaddrs *interfaceAddrs;
 };
 
 #define ARGUS_EXACT_MATCH       0x00
@@ -202,6 +204,8 @@ struct RaFlowLabelStruct {
    struct nff_program filter;
 };
 
+int RaIsInterfaceAddress(struct ArgusLabelerStruct *, const unsigned int *, int);
+int RaConfiguredIPv4Locality(struct ArgusParserStruct *, struct ArgusLabelerStruct *, unsigned int);
 
 #if defined(ArgusLabel)
 

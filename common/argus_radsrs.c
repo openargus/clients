@@ -25,7 +25,6 @@
 #include <float.h>
 #include <netinet/in.h>
 #include <errno.h>
-#include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -647,15 +646,11 @@ RadsrsPrintIPv4(unsigned int value)
 }
 
 static void
-RadsrsPrintIPv6(const unsigned int value[4])
+RadsrsPrintIPv6(const unsigned int address[4])
 {
-   uint32_t address[4];
    char text[INET6_ADDRSTRLEN];
-   int i;
 
-   for (i = 0; i < 4; i++)
-      address[i] = htonl(value[i]);
-
+   /* Canonical IPv6 flow addresses retain their network-order bytes. */
    if (inet_ntop(AF_INET6, address, text, sizeof(text)) == NULL)
       fputs("null", stdout);
    else

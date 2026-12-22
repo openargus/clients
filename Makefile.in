@@ -58,7 +58,7 @@ CLEANDIRS = @DIRS@ ./pkg ./perllib
 
 
 DISTFILES = AUTHORS CHANGES COPYING CREDITS INSTALL INSTALL.debian MANIFEST \
-	README.md README.orig README.rst RELEASE_NOTES.md ARCHITECTURE.md \
+	README.md README.orig README.rst RELEASE_NOTES.md ARCHITECTURE.md docs/locality.md \
 	CODE_OF_CONDUCT.md SECURITY.md VERSION Makefile.in \
 	include lib logo m4 man support aclocal.m4 acsite.m4 config configure \
 	configure.ac .threads bin clients examples common debian pkg perllib pythonlib

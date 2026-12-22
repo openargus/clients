@@ -1101,6 +1101,37 @@ ArgusGenerateRecord (struct ArgusRecordStruct *rec, unsigned char state, char *b
    return (retn);
 }
 
+static void
+ArgusCopyWireFlow(const struct ArgusRecordStruct *rec, unsigned int *words, int len)
+{
+   const struct ArgusFlow *src = (const struct ArgusFlow *)rec->dsrs[ARGUS_FLOW_INDEX];
+   struct ArgusFlow *dst = (struct ArgusFlow *)words;
+
+   memcpy(dst, src, len * 4);
+   if ((src->hdr.subtype & 0x3F) != ARGUS_FLOW_CLASSIC5TUPLE ||
+       (src->hdr.argus_dsrvl8.qual & (ARGUS_FRAGMENT | 0x1F)) != ARGUS_TYPE_IPV6 ||
+       len * 4 < sizeof(src->hdr) + sizeof(src->icmpv6_flow) || src->ipv6_flow.ip_p != IPPROTO_ICMPV6)
+      return;
+
+   /* Undo the ntohs in ArgusGenerateRecordStruct. This also restores the
+    * original two bytes for NetFlow imports without changing the importer. */
+   dst->icmpv6_flow.id = htons(src->icmpv6_flow.id);
+   if (ArgusIsICMPv6Echo(rec, src)) {
+      dst->hdr.subtype &= ~ARGUS_REVERSE;
+      if (rec->status & ARGUS_FAR_RECORDREVERSE) {
+         /* The wire tuple is in echo-type order; metrics are in report order. */
+         dst->hdr.subtype |= ARGUS_REVERSE;
+         memcpy(dst->ipv6_flow.ip_src, src->ipv6_flow.ip_dst, sizeof(src->ipv6_flow.ip_dst));
+         memcpy(dst->ipv6_flow.ip_dst, src->ipv6_flow.ip_src, sizeof(src->ipv6_flow.ip_src));
+         if ((src->hdr.argus_dsrvl8.qual & ARGUS_MASKLEN) &&
+             len * 4 >= sizeof(src->hdr) + sizeof(src->ipv6_flow)) {
+            dst->ipv6_flow.smask = src->ipv6_flow.dmask;
+            dst->ipv6_flow.dmask = src->ipv6_flow.smask;
+         }
+      }
+   }
+}
+
 struct ArgusV3Record *
 ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char *buf)
 {
@@ -1192,6 +1223,11 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         ((dsr->subtype & ARGUS_LEN_16BITS)  ? dsr->argus_dsrvl16.len :
                                                               dsr->argus_dsrvl8.len));
                   switch (y) {
+                     case ARGUS_FLOW_INDEX:
+                        ArgusCopyWireFlow(rec, dsrptr, len);
+                        dsrptr += len;
+                        break;
+
                      case ARGUS_TRANSPORT_INDEX: {
                         struct ArgusTransportStruct *trans = (struct ArgusTransportStruct *) dsr;
                         struct ArgusV3TransportStruct *dtrans = (struct ArgusV3TransportStruct *) dsrptr;
@@ -2366,6 +2402,11 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         ((dsr->subtype & ARGUS_LEN_16BITS)  ? dsr->argus_dsrvl16.len :
                                                               dsr->argus_dsrvl8.len));
                   switch (y) {
+                     case ARGUS_FLOW_INDEX:
+                        ArgusCopyWireFlow(rec, dsrptr, len);
+                        dsrptr += len;
+                        break;
+
                      case ARGUS_TRANSPORT_INDEX:
                         len = ArgusGenerateV5SrcId((struct ArgusTransportStruct *)dsr, dsrptr);
                         dsrptr += len;

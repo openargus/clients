@@ -1,0 +1,66 @@
+# Endpoint locality in Argus Clients 5.2
+
+Locality answers “how close is this address, and to whom?” Before 5.2, locality was a client annotation: `ralabel`, or `radium` running a classifier, could add an `ARGUS_LOCAL_DSR` to a flow using a site's `ralocality.conf`. In 5.2 the Argus sensor can also supply locality, measured from the capture input. A client reading that record can preserve the sensor's scores, fill a missing score, or apply its own policy.
+
+## What the sensor reports
+
+With `ARGUS_GENERATE_LOCALITY=yes`, the sensor uses three scores. For a capture input assigned `192.0.2.10/24`:
+
+| Score | Meaning at the capture input | Example endpoint |
+| --- | --- | --- |
+| 0 | Me: an address assigned to the input | `192.0.2.10` |
+| 1 | LAN: another address on an assigned subnet | `192.0.2.77` |
+| 2 | Beyond the LAN, or no assignment matched for this address family | `198.51.100.4` |
+
+This is the default *scale*; sensor locality generation is disabled by default. It applies to IPv4 and IPv6 flows and address matrices, and to the sender and target IPv4 addresses in ARP. Two sensors can legitimately score the same endpoint differently. See `docs/locality.md` in the [Argus sensor repository](https://github.com/openargus/argus) for capture and replay configuration.
+
+## How `ralabel` and `radium` apply site policy
+
+There are two separate decisions for each endpoint:
+
+1. **Does the record need a score?** With `RALABEL_LOCALITY_OVERWRITE=no` (the default), keep a stored score whose presence bit is set, including `0`. Fill only the missing side or sides. With `yes`, the classifier can replace a stored score when it resolves that address.
+2. **What score does this client assign?** With `RALABEL_LOCAL_INTERFACE_IS_ME=yes`, an exact match to any IPv4 or IPv6 address assigned to the **client host** scores `0`, regardless of a configured host or CIDR score. With `no`, this override is disabled. For IPv4 site rules, the most specific matching prefix with a score wins, even when its number is lower. An explicitly configured `0` is valid.
+
+For example, the sensor above scores `192.0.2.77` as `1`. If that address belongs to the host running `ralabel`, `IS_ME=yes` computes `0` from the client's perspective. Fill-only labeling keeps the sensor's `1`; explicit overwrite writes `0`. When a rewrite changes a score, compare it **by endpoint address** and check the classifier's active configuration, including any system configuration. A change in site policy and a change in flow direction are distinct.
+
+## The shipped `ralocality.conf`
+
+The [example policy](../support/Config/ralocality.conf) uses lower scores for closer endpoints. It refines the sensor's single beyond-LAN category into a campus tier and a more distant tier:
+
+| Region | Previous client example | 5.2 client example | 5.2 sensor |
+| --- | ---: | ---: | ---: |
+| Me (assigned address) | 5 | 0 | 0 |
+| LAN (local area) | 4 | 1 | 1 |
+| CAN (campus area) | 3 | 2 | 2 |
+| MAN (metropolitan area) | 2 | 5 | 2 |
+| WAN (wide area) | 1 | 5 | 2 |
+
+Each rule takes an address, CIDR prefix, or address range, followed by an unsigned score (`0–255`) and an optional group name. These IPv4 rules illustrate the `Company` and `Organization` ranges in the example:
+
+```text
+10.0.0.0/8      5   Company
+10.144.0.0/16   2   Organization
+```
+
+For `10.144.15.3`, the `/16` supplies the single score `2`, while the group field shows `Company,Organization`. For `10.145.1.2`, the score is `5` and the group is `Company`. Groups describe membership independently of the score; `sgrp` and `dgrp` show the source and destination groups.
+
+The mapping above applies to the shipped example. Existing site policies can use other scores, and the wire record carries no scale identifier. Reading an archive does not convert its scores. Interpret older records using the policy that produced them; use numeric `sloc` and `dloc` for comparisons because the optional symbolic formatter uses the older names.
+
+## Configure a rewrite and read it back
+
+Point `ralabel.conf` at the policy file. For a `radium` classifier, set `RADIUM_CLASSIFIER_FILE` in `radium.conf` to the path to this same `ralabel.conf`.
+
+```ini
+# ralabel.conf
+RALABEL_LOCALITY=yes
+RALABEL_LOCALITY_FILE="/usr/local/argus/ralocality.conf"
+```
+
+To resolve the same groups when printing, set `RA_LOCAL="/usr/local/argus/ralocality.conf"` in `rarc`. Then run:
+
+```sh
+ralabel -F /dev/null -f ./ralabel.conf -r input.argus -w labeled.argus
+ra -F ./rarc -n -r labeled.argus -c '|' -s saddr daddr sloc dloc loc sgrp dgrp
+```
+
+`sloc` and `dloc` describe the displayed source and destination. `ra` prefers a qualified score in the record and can resolve a missing IP score at read time. `loc` is the smaller of the two scores when both resolve; otherwise it is blank. To see what the input actually contained, use `radsrs -r input.argus` and inspect the wire DSR of type `0x6a`. Its qualifier bits `0x01` and `0x02` mark source and destination presence independently. A qualified `0` means a score of zero; an unset bit means no stored score for that endpoint.
