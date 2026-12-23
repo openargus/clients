@@ -371,32 +371,17 @@ real capture data (e.g. `ra`/`radump`/`radns` against a known-good `.argus` file
 
 ## Configuration Architecture
 
-### Client Configuration
-
-```
-┌─────────────────────────────────────┐
-│ 1. Command-Line Options             │  ← Highest Priority
-├─────────────────────────────────────┤
-│ 2. Environment Variables            │
-│    ARGUSPATH, ARGUSHOME             │
-├─────────────────────────────────────┤
-│ 3. User Config Files                │
-│    ~/.ra.rc, ~/.racluster.rc        │
-├─────────────────────────────────────┤
-│ 4. System Config Files              │
-│    /etc/ra.rc, /etc/racluster.rc    │
-├─────────────────────────────────────┤
-│ 5. Compiled-in Defaults             │  ← Lowest Priority
-└─────────────────────────────────────┘
-```
-
 ### Common Configuration Files
 
-| File           | Purpose              | Location                      |
-|----------------|----------------------|-------------------------------|
-| `ra.rc`        | Default ra options   | ~/.ra.rc, /etc/ra.rc          |
-| `excel.rc`     | CSV format for Excel | /etc/excel.rc                 |
-| `label.rc`     | Flow labeling rules  | ~/.label.rc                   |
+The shared client startup code begins with compiled-in defaults and reads configuration files in this order:
+
+1. Read the system configuration, `/etc/ra.conf`, if it exists.
+2. If `ARGUSHOME` is set, also read `$ARGUSHOME/ra.conf` if it exists.
+3. Read at most one personal configuration file, named `.rarc`. By default, look first for `$HOME/.rarc` (normally `~/.rarc`), then for `$ARGUSHOME/.rarc` if the first file is absent and `ARGUSHOME` is set. Setting `ARGUSPATH` replaces this search: its value is a colon-separated list of directories, searched from left to right for the first `.rarc`. To include the home directory in that search, include `$HOME` in the list.
+
+The client then processes command-line options. For an isolated run, use `ra -X -F ./analysis.conf -r flows.argus`. The `-X` skips automatic configuration and clears settings at that point in argument processing. The following `-F` loads the specified file. Using `-F` alone loads the file after the automatic configuration.
+
+[Shared startup code](common/argus_util.c) · [Personal configuration search order](include/argus_util.h) · [Example client configuration](support/Config/rarc)
 
 ---
 
