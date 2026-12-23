@@ -5,7 +5,7 @@
 | 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
 | 2. Resolve observed discrepancies | Reproduce locality reversal, IPv6 Metric counter widths and ICMPv6 identifier display on clean builds. Attach independent verification to each disposition. | Closed on macOS and Linux (B003). Linux matrix, echo and counter checks passed. Stock Linux locality passed with interface discovery enabled (2026-12-22). |
 | 3. Qualify capabilities | Complete the register below across the applicable read, filter, aggregate, label, rewrite and relay paths. Verify C and Python inspectors. | Closed for this candidate: C01–C21 dispositioned below, including the C07 maintainer acceptance and C16 macOS regression. |
-| 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | [Pinned archive from 9d7a7a62](phase4-distribution.md#pinned-release-candidate) passed macOS build, staged installation, migration display and sustained replay. Linux qualification of the same archive and reviewer decision remain open. |
+| 4. Qualify distribution | Test the installed source archive on macOS and Linux, including sustained processing, compatibility and migration documentation. Record final sensor and client checksums, exceptions and reviewer decision. | The pinned archive from `9d7a7a62` passed build, staged installation and sustained replay on [macOS arm64](phase4-distribution.md#pinned-release-candidate) and [Linux x86_64](phase4-distribution.md#linux-x86_64-archive-replay). macOS also passed the migration display check. Reviewer decision remains open. |
 
 ## Python client qualification
 
@@ -18,7 +18,7 @@ Track each Python program delivered with the release by its user-facing command,
 | 3 · Capabilities | Exercise the [Reader tests](../../../pythonlib/test/test_reader.py) and the actual Python CLI with files, piped stdin, native TCP and local filters. Check record selection, RFC 7464 framing, DSR order, canonical values, error reporting and exit status. Compare shared behavior with C using equivalent inputs and options. |
 | 4 · Distribution | On macOS and Linux, unpack the release archive, build and install pythonlib with the documented interpreter, then run the distributed script outside the source checkout. Verify the documented invocation and capture the interpreter and module path alongside the result. |
 
-B001 exercised the older archive with ra. B002 covers both inspectors. The [macOS distribution check](phase4-distribution.md#install-fix-verification) exercised both inspectors with installed modules. Final archive runtime qualification remains open.
+B001 exercised the older archive with ra. B002 covers both inspectors. The [macOS](phase4-distribution.md#pinned-release-candidate) and [Linux](phase4-distribution.md#linux-x86_64-archive-replay) checks verified both inspectors with installed modules on locality, legacy and sustained file inputs from the pinned release handoff.
 
 ## B001 · December 22, 2026
 
