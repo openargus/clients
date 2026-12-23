@@ -33,3 +33,27 @@ cmp c.seq py.seq
 ```
 
 Repeat the reads on the rewritten files. Check canonical flow type/code and the original Flow DSR, since the ra columns above identify the endpoints and echo ID but do not distinguish request from reply by themselves.
+
+## Independent Linux qualification · 2026-12-23
+
+**C11 and C12 passed on `arc-argus01`**, Ubuntu 24.04.5 LTS x86_64, kernel `7.0.0-34-generic`, GCC 13.3.0. Built clean `git archive HEAD` exports of clients `1638ee5648943ccbafcd274122b03d5a8695fd43` and sensor `7ee3d982bbff44f10501b993234f4e28da476c54` (the Linux sensor release-branch head, not the macOS build). Used only the exported builds, not the installed `/usr/local` commands. Build commands from the respective archive roots:
+
+```sh
+# sensor
+CC=gcc CFLAGS=-O2 ./configure && make -j8
+# clients
+py=/home/bullawc1/Saber.main/venv/bin/python  # CPython 3.12.3
+export PATH="${py%/*}:$PATH"
+PYTHON="$py" ./configure --with-pythonlib
+for target in common clients examples/radsrs pythonlib; do make -C "$target" -j8 || exit 1; done
+```
+
+Generated the five Ethernet captures and configs described under Reproduction and ran those commands with an empty `HOME`, file input/output and the default racluster key (no `-m` override). Used `ra -X -nn -L-1` for numeric, headerless CSV; ran Python radsrs with the build interpreter and extension. The sandbox blocked the sensor's interface-status socket on the first offline replay; set aside its incomplete output and ran all five captures on the host without changing build or replay options.
+
+| Linux input | Observed on direct read, ra rewrite and racluster |
+| --- | --- |
+| Solicitations, locality on / off | Both senders retained a type 133/code 0 row with 1 packet and 62 bytes to `ff02::2`. Scores were 0/2 for `fe80::1234` and 1/2 for `fe80::5678`. With locality off, both rows had blank CSV scores and no locality DSR. |
+| Request first / reply first | Type 128, code 0, ID 4660 in both orders. Request first: `fe80::5678` first, 2/1 packets, 124/62 bytes, 1/0 locality. Reply first: `fe80::1234` first, 1/2 packets, 62/124 bytes, 0/1 locality; sensor wire subtype `0x41`. |
+| Unidirectional | Direct, rewrite and `-M nocorrect` retained type 128 (2/0 packets, 124/0 bytes, 1/0 locality) and type 129 (1/0, 62/0, 0/1), both ID 4660. Default racluster combined them into the request-first row. |
+
+Across **16 files** (five sensor outputs, five rewrites, five default aggregates and one `nocorrect` aggregate), C and Python radsrs emitted byte-identical JSON sequences. Decoded endpoint, protocol, type/code, ID, counters and locality matched the fixture expectations, and concatenated `record.raw_base64` payloads reconstructed each input exactly. An independent walk of the five sensor streams found 11-word Flow DSRs and one terminal STOP each. Status plus STOP totaled 2 packets / 124 bytes / 2 flows for each solicitation replay, 3/186/1 for each bidirectional echo and 3/186/2 for unidirectional echo. `sh security-review/regression-tests/test_racluster_icmpv6_echo.sh` passed in the clean client build. Local artifacts (captures, configs, streams, build logs and `verify.py` / `verify.log`): `/tmp/argus-b011.X5VgjQ`.
