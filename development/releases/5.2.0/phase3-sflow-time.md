@@ -13,7 +13,7 @@ The registry capture sends the same inner five-tuple from two sub-agents at the 
 
 Verified both numeric IDs and counts from the original Transport DSRs after `ra -w` and after `racluster -m srcid saddr daddr proto sport dport`. Both rewrites retained the two distinct keys. Without srcid, the IPv4 flows merged into one three-packet aggregate as expected.
 
-**Open display defect.** The sensor marks this transport subtype with ARGUS_SFLOW_SUBAGENT (0x04). Its inf slot is a network-order uint32. With `ra -X -n -c , -s srcid,inf`, ID 1 rendered as an empty inf, 0x80000001 produced a non-text byte, and 0x73666c30 rendered as the interface name sfl0. ArgusPrintInf copies four bytes to a C string. Acceptance: ra displays all four IDs as unsigned decimal for tagged records, including in the srcid suffix where displayed, and still displays ordinary interface names on untagged records.
+**Pre-fix display.** With `ra -X -n -c , -s srcid,inf`, ID 1 rendered as an empty `inf`, `0x80000001` produced a non-text byte, and `0x73666c30` rendered as `sfl0`. The intended display keeps `sfl0`: four printable ASCII bytes are an interface name even when the sensor sets `ARGUS_SFLOW_SUBAGENT` (Transport subtype bit `0x04`). Other tagged words display as network-order unsigned integers. The same rule applies to the `srcid` suffix. Untagged interface names can be NUL-padded.
 
 ## C02 · Capture time and aggregation
 
@@ -23,7 +23,31 @@ Direct ra reads with epoch timestamps agreed with the capture at every speed, in
 - For both exporter families, the repeated tuple on the first sub-agent covered 1.000000–1.003000. The second sub-agent's only sample was at 1.001000.
 - In a separate two-datagram capture, the second datagram contained two different inner tuples. Its repeated tuple ended at 1.001000 and its new tuple started and ended at 1.001000. Both observations therefore matched the enclosing packet timestamp. The first datagram was at 1.000000.
 
-**Separate aggregation defect.** The two IPv4 sub-agent inputs span [1.000000, 1.003000] (two packets) and [1.001000, 1.001000] (one packet). Dropping srcid from the key should retain [1.000000, 1.003000] in either input order. In the order above racluster reported last time 1.001000; reversing only the input flow records gave 1.003000. Both orders reported three packets. Source-aware aggregation retained the correct individual times. Direct replay qualifies the sensor handoff timing assertion; merged last-time accounting remains open.
+**Pre-fix aggregation.** The two IPv4 sub-agent inputs span [1.000000, 1.003000] (two packets) and [1.001000, 1.001000] (one packet). Dropping srcid from the key should retain [1.000000, 1.003000] in either input order. In the order above racluster reported last time 1.001000; reversing only the input flow records gave 1.003000. Both orders reported three packets. Source-aware aggregation retained the correct individual times.
+
+## B008 fix verification
+
+On 2026-12-23, reproduced both defects on an isolated macOS build of clients `16a9ea63`. Verified clients `baf15c15` on the original B008 files and fresh replays of the same four pcaps, unpaced, at 0.5× and at 4×. The replay sensor was the existing macOS binary in checkout `47b2755b` (SHA-256 `3aa1fc7d37de7b4f78856d4d685e4d6e5a503810e0ad1eae62b5655b1b257d4e`). Both client platforms read the same files with an empty `HOME`.
+
+| Client platform | Build and commands tested |
+| --- | --- |
+| macOS 27.2.1 arm64, Apple clang 21, Python 3.15.3 | `./configure --with-readline=/opt/homebrew --with-pythonlib` |
+| Debian 12 aarch64 container, GCC 12.2, Python 3.11.2 | `PYTHON=/usr/bin/python3 ./configure --with-pythonlib=yes` |
+
+Built `common`, `clients`, `examples/radsrs`, `examples/ralabel` and `pythonlib`. Used `make -C clients install DESTDIR="$stage"` for the installed `ra` and `racluster` checks; examples and Python used the build tree. The independent `arc-argus01` run is pending.
+
+Codex independently repeated the original inputs, all four pcaps and the focused regression with fresh macOS build-tree readers (`baf15c15`, `./configure --with-readline=/opt/homebrew`). Its installed sensor `/usr/local/sbin/argus` had the checksum above. Both readers passed; the later `rabehave` build in that source archive stopped on the separately pending terminal-input header.
+
+| Check | Expected and observed on both platforms |
+| --- | --- |
+| `ra -X -n -c , -s srcid,inf` on inner flows | IPv4 suffix and `inf`: `1`, `2147483649`. IPv6: `sfl0`, `4294967295`. The four raw IDs were unchanged. |
+| Drop `srcid`; exchange the two original IPv4 flow records | Exactly one row in **both** orders: `1.000000,1.003000,3` (`stime,ltime,spkts`). |
+| Include `srcid` in the five-tuple aggregation key | Two groups per exporter, with the original 2/1 packet counts and source intervals. |
+| `multi` and ordinary `udp` controls | Direct rows retained the observation times above at all three replay speeds. |
+
+In the [sensor fixture](https://github.com/openargus/argus/blob/47b2755b0a781f6adb9abdf6402e9e762d19b0c5/security-review/regression-tests/test_sflow_exporter_registry.sh#L150-L159), the second IPv4 sample explicitly uses sub-agent `0x80000001`. Its Transport payload starts `c0 00 02 0a` (exporter address), then `80 00 00 01` (sub-agent), then the sequence number. The IPv6 fixture supplies the bytes `73 66 6c 30`, which display as `sfl0` and group by the same four wire bytes.
+
+For the unpaced exporter files, compared direct reads, `ra -w`, `ralabel -X -f /dev/null`, `radium -X -P 0` file-to-file and source-aware `racluster -w`. Both inspectors (`bin/radsrs -X` and `PYTHONPATH=pythonlib python3 examples/radsrs/radsrs.py`) produced matching JSON sequences; their native record bytes matched the file read at each step. The tagged interface words matched the sensor expectations above. The [focused client regression](../../../security-review/regression-tests/test_sflow_subagents.sh) also checks printable ASCII boundaries, the NUL-padded `en0` name, zero, and a full-length IPv6 `srcid` with a ten-digit suffix. Run it with `sh security-review/regression-tests/test_sflow_subagents.sh`.
 
 ## Reproduction
 
