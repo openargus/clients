@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import os
+from pathlib import Path
 import socket
 import struct
 import subprocess
@@ -48,6 +49,49 @@ class ReaderTest(unittest.TestCase):
         )
         self.assertEqual(b"".join(r.raw for r in records), self.fixture_bytes)
         self.assertEqual(b"".join(r.json_seq for r in records), self.expected_jsonseq)
+
+    def test_truncated_final_record(self):
+        # C20 sensor output: initial MAR, 84 UDP flows, one byte of the next header.
+        limited = Path(FIXTURE_DIR, "c20-limited.argus")
+        data = limited.read_bytes()
+        self.assertEqual(len(data), 8193)
+        self.assertEqual(data[-1:], b"\x15")
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory, "prefix")
+            prefix.write_bytes(data[:-1])
+            partial_body = Path(directory, "partial-body")
+            partial_body.write_bytes(data[:-1] + data[128:136])  # header + one body word
+
+            def read(command, *args):
+                def run(path):
+                    return subprocess.run([*command, "-r", path, *args], check=True,
+                                          capture_output=True, timeout=15,
+                                          env=dict(os.environ, HOME=directory))
+
+                control = run(prefix)
+                self.assertEqual(control.stderr, b"", command)
+                for path, trailing in ((limited, 1), (partial_body, 8)):
+                    with self.subTest(command=command, path=path.name):
+                        result = run(path)
+                        self.assertEqual(result.stdout, control.stdout)
+                        self.assertEqual(len(result.stderr.splitlines()), 1)
+                        self.assertIn(b"truncated final record", result.stderr)
+                        self.assertIn(f"{trailing} trailing byte".encode(), result.stderr)
+                return control.stdout
+
+            rows = read([os.path.join(REPO_ROOT, "bin", "ra"), "-X", "-nn", "-L-1", "-c", ",",
+                         "-s", "sport,spkts,sbytes"], "--", "udp")
+            self.assertEqual(rows.decode().splitlines(), [f"{port},1,42" for port in range(12000, 12084)])
+            counts = read([os.path.join(REPO_ROOT, "bin", "racount"), "-X"], "--", "udp")
+            self.assertEqual(counts.decode().splitlines()[-1].split(),
+                             ["sum", "84", "84", "84", "0", "3528", "3528", "0"])
+
+            sequence = read([RADSRS_BIN, "-X"])
+            self.assertEqual(read([sys.executable, os.path.join(REPO_ROOT, "examples/radsrs/radsrs.py")]),
+                             sequence)
+            records = [json.loads(doc)["record"] for doc in sequence.split(b"\x1e") if doc.strip()]
+            self.assertEqual([r["type"] for r in records], ["management"] + ["flow"] * 84)
+            self.assertEqual(b"".join(base64.b64decode(r["raw_base64"]) for r in records), data[:-1])
 
     def test_radsrs_ipv6_matrix_addresses_and_raw_records(self):
         # Bidirectional matrix from the Argus 5.2 sensor's locality.py fixture.

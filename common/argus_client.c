@@ -469,6 +469,12 @@ ArgusReadStreamSocket (struct ArgusParserStruct *parser, struct ArgusInput *inpu
          }
       }
 
+      /* Only a terminal file EOF makes a buffered partial record truncated. */
+      if (done && input->ArgusReadSocketCnt > 0)
+         fprintf(stderr, "%s: truncated final record at EOF (%d trailing byte%s)\n",
+                 input->filename ? input->filename : "Argus input", input->ArgusReadSocketCnt,
+                 input->ArgusReadSocketCnt == 1 ? "" : "s");
+
    } else {
       switch (input->type & ARGUS_DATA_TYPE) {
          default:
@@ -507,7 +513,7 @@ ArgusReadStreamSocket (struct ArgusParserStruct *parser, struct ArgusInput *inpu
             case ARGUS_DATA_SOURCE: {
                struct ArgusRecordHeader *recv3 = (struct ArgusRecordHeader *) input->ArgusReadPtr;
  
-               while ((ntohs(recv3->len) == 0) && (input->ArgusReadSocketCnt >= sizeof(*recv3))) {
+               while ((input->ArgusReadSocketCnt >= sizeof(*recv3)) && (ntohs(recv3->len) == 0)) {
                   recv3++;
                   input->ArgusReadSocketCnt -= sizeof(*recv3);
                   input->ArgusReadPtr += sizeof(*recv3);
