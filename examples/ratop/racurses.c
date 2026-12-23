@@ -193,6 +193,8 @@ void ArgusDrawWindow(struct ArgusWindowStruct *);
 int ArgusFetchWindowData(struct ArgusWindowStruct *);
 
 #if defined(ARGUS_CURSES)
+#include "../racurses_input.h"
+
 void RaUpdateHeaderWindow(WINDOW *);
 void RaUpdateDebugWindow(WINDOW *);
 void RaUpdateStatusWindow(WINDOW *);
@@ -383,24 +385,18 @@ ArgusProcessCursesInputInit(WINDOW *win)
 void *
 ArgusProcessCursesInput(void *arg)
 {
-   struct timeval tvbuf, *tvp = &tvbuf;
-   fd_set in;
    int ch;
 
    ArgusProcessCursesInputInit(RaStatusWindow);
 
-   tvp->tv_sec = 0; tvp->tv_usec = 100000;
-
-   while (!ArgusCloseDown) {
-      FD_ZERO(&in); FD_SET(0, &in);
-      while (!ArgusWindowClosing && (select(1, &in, 0, 0, tvp) > 0)) {
+   while (!ArgusCloseDown && !ArgusWindowClosing && !ArgusParser->RaParseDone) {
+      if (RaCursesInputReady(ArgusParser, 100)) {
          if ((ch = wgetch(RaStatusWindow)) != ERR) {
             RaInputStatus = ArgusProcessCommand (ArgusParser, RaInputStatus, ch);
          } else {
             ArgusProcessError(RaStatusWindow, RaInputStatus, ch);
          }
       }
-      tvp->tv_sec = 0; tvp->tv_usec = 10000;
    }
    pthread_exit (NULL);
 }
@@ -1677,19 +1673,14 @@ ArgusProcessEscape(WINDOW *win, int status, int ch)
    int retn = status;
 
 #if defined(ARGUS_READLINE)
-   struct timeval tvbuf, *tvp = &tvbuf;
    int eindex = 0;
    int escbuf[16];
-   fd_set in;
 
    bzero(escbuf, sizeof(escbuf));
-   tvp->tv_sec = 0; tvp->tv_usec = 100000;
-   FD_ZERO(&in); FD_SET(0, &in);
-   while ((select(1, &in, 0, 0, tvp) > 0) && (eindex < 2)) {
-      if ((ch = wgetch(RaStatusWindow)) != ERR) {
-         escbuf[eindex++] = ch;
-      }
-      FD_ZERO(&in); FD_SET(0, &in);
+   while (eindex < 2 && RaCursesInputReady(ArgusParser, 100)) {
+      if ((ch = wgetch(RaStatusWindow)) == ERR)
+         break;
+      escbuf[eindex++] = ch;
    }
 
    if (eindex == 2) {
@@ -3631,11 +3622,12 @@ ArgusWindowClose(void)
 int
 argus_getch_function(FILE *file)
 {
-   int retn = wgetch(RaStatusWindow);
-   if (retn  != ERR) {
-      return retn;
-   } else
-      return -1;
+   int ch = wgetch(RaStatusWindow);
+   if (ch == ERR) {
+      RaCursesInputReady(ArgusParser, 0);
+      return EOF;
+   }
+   return ch;
 }
 
 
@@ -3643,6 +3635,15 @@ int
 argus_readline_timeout(void)
 {
    int retn = 0;
+
+   /* Readline may keep running its event hook at EOF without asking for a key. */
+   RaCursesInputReady(ArgusParser, 0);
+   if (ArgusParser->RaParseDone) {
+#if defined(HAVE_DECL_RL_DONE) && HAVE_DECL_RL_DONE
+      rl_done = 1;
+#endif
+      return 0;
+   }
 
    if (RaWindowModified == RA_MODIFIED) {
       switch (RaInputStatus) {
@@ -3744,7 +3745,12 @@ argus_getsearch_string(int dir)
 
    ArgusReadlinePoint = 0;
 
-   if ((line = readline(NULL)) != NULL) {
+   line = readline(NULL);
+   if (ArgusParser->RaParseDone) {
+      free(line);
+      return;
+   }
+   if (line != NULL) {
       int linenum = RaWindowCursorY;
       int cursx = RaWindowCursorX, cursy = RaWindowCursorY + RaWindowStartLine;
 
@@ -3837,7 +3843,12 @@ argus_command_string(void)
 
    ArgusReadlinePoint = 0;
 
-   if ((line = readline("")) != NULL) {
+   line = readline("");
+   if (ArgusParser->RaParseDone) {
+      free(line);
+      return;
+   }
+   if (line != NULL) {
       if (strlen(line) > 0) {
          strcpy (RaCommandInputStr, line);
          free(line);

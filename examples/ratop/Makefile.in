@@ -91,6 +91,8 @@ PROGS = $(INSTALLBIN)/ratop
 
 all: $(PROGS)
 
+racurses.o: $(srcdir)/../racurses_input.h
+
 $(INSTALLBIN)/ratop: $(OBJ) $(LIB)
 	$(CC) $(CFLAGS) -o $@ $(OBJ) @V_PCRE@ $(LDFLAGS) $(LIB) $(COMPATLIB) $(CURSESLIB) $(MYSQLLIB)
 

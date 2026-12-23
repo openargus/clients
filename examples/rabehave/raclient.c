@@ -1956,6 +1956,8 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
 
    while (ArgusParser->Pauseflag) {
       struct timespec ts = {0, 15000000};
+      if (parser->RaParseDone)
+         return;
       nanosleep (&ts, NULL);
       ArgusClientTimeout ();
    }
