@@ -62,6 +62,9 @@ extern "C" {
 #define ARGUS_VISITED               0x10
 #define ARGUS_NODE_HAS_LOCALITY     0x20
 
+/* Score for an endpoint with locality enabled but no matching assignment. */
+#define ARGUS_LOCALITY_DEFAULT      2
+
 #define ARGUS_NEWICK                0x20
 #define ARGUS_GRAPH                 0x30
 #define ARGUS_JSON                  0x40

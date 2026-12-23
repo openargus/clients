@@ -1,4 +1,4 @@
-"""Run with python3 after building bin/ra, bin/ralabel and bin/rasort."""
+"""Run with python3 after building bin/ra, bin/ralabel, bin/radium and bin/rasort."""
 
 import csv
 import ipaddress
@@ -79,12 +79,12 @@ def main():
 
         def read(tool, config, *options, fields=("sloc", "dloc", "loc")):
             output = subprocess.check_output(
-                [ROOT / "bin" / tool, "-F", config, "-n", "-r", capture,
+                [ROOT / "bin" / tool, "-X", "-F", config, "-n", "-L-1", "-r", capture,
                  "-c", ",", "-s", *fields, *options],
                 text=True, env=env,
             )
             return [[value.strip() for value in row]
-                    for row in list(csv.reader(output.splitlines()))[1:]]
+                    for row in csv.reader(output.splitlines())]
 
         capture.write_bytes(mar + b"".join([
             with_locality(flow, 4, 1),
@@ -96,12 +96,46 @@ def main():
             flow,
         ]))
         expected = [["4", "1", "1"], ["2", "3", "2"], ["3", "3", "3"],
-                    ["0", "4", "0"], ["200", "255", "200"], ["4", "", ""],
+                    ["0", "4", "0"], ["200", "255", "200"], ["4", "2", "2"],
                     ["", "", ""]]
         check(read("ra", os.devnull), expected)
         sorted_rows = read("rasort", os.devnull, "-m", "loc", "--", "ip")
-        check([row for row in sorted_rows if row[2]],
-              [expected[i] for i in (3, 0, 1, 2, 4)])
+        check([row[2] for row in sorted_rows], ["", "0", "1", "2", "2", "3", "200"])
+
+        # C16: opposite endpoint orders cover every wire score. Ignore the byte
+        # on an unqualified side, even if it would be a valid high score.
+        scores = range(256)
+        records = [with_locality(flow, n, 255 - n) for n in scores]
+        records += [with_locality(flow, 200, 255, qualifier=1),
+                    with_locality(flow, 128, 127, qualifier=2),
+                    with_locality(flow, 0, 255, qualifier=0), flow]
+        capture.write_bytes(mar + b"".join(records))
+        sort_keys = {"sloc": [*scores, 200, 2, 2, -1],
+                     "dloc": [*scores, 2, 127, 2, -1],
+                     "loc": [min(n, 255 - n) for n in scores] + [2, 2, 2, -1]}
+        for key, values in sort_keys.items():
+            for direction in ([], ["-v"]):
+                rows = read("rasort", os.devnull, *direction, "-m", key, "--", "ip",
+                            fields=("saddr", key))
+                ordered = sorted(values, reverse=bool(direction))
+                check([value for addr, value in rows], ["" if n < 0 else str(n) for n in ordered])
+
+        # Only the final record lacks a locality DSR. The other three extra
+        # records have the default 2 on each unqualified side.
+        endpoints = [(str(n), str(255 - n)) for n in scores]
+        endpoints += [("200", "2"), ("2", "127"), ("2", "2"), ("", "")]
+        fields = ("sloc", "dloc", "sloc::%s", "dloc::%s")
+        display_rc = directory / "display.rarc"
+        for mode, names in (("site", ("0", "wan", "man", "can", "lan", "lan")),
+                            ("sensor", ("me", "lan", "can", "man"))):
+            display_rc.write_text(f'RA_LOCALITY_DISPLAY="{mode}"\n')
+            legend = {str(n): str(n) if mode == "site" else "wan" for n in scores}
+            legend.update({str(n): name for n, name in enumerate(names)})
+            legend[""] = ""
+            expected = [[s, d, legend[s], legend[d]] for s, d in endpoints]
+            check(read("ra", display_rc, fields=fields), expected)
+            if mode == "site":
+                check(read("ra", os.devnull, fields=fields), expected)
 
         # The fixture flow runs from 30.0.0.2 to 1.1.1.1. The final record
         # has only a stored source score; its destination uses the labeler.
@@ -109,22 +143,42 @@ def main():
         locality.write_text("30.0.0.2/32 4\n1.1.1.1/32 3\n")
         check(read("ra", rc), [["4", "3", "3"], ["2", "3", "2"]])
         check(read("ra", rc, fields=("loc",)), [["3"], ["2"]])
+        check(read("rasort", rc, "-m", "sloc", "--", "ip"), [["2", "3", "2"], ["4", "3", "3"]])
 
         locality.write_text("30.0.0.2/32 4\n")
-        check(read("ra", rc), [["4", "", ""], ["2", "", ""]])
+        check(read("ra", rc), [["4", "", ""], ["2", "2", "2"]])
 
         no_correction = directory / "no_correction.conf"
         no_correction.write_text("RA_RECORD_CORRECTION=no\n")
 
-        def rewrite(config):
+        def rewrite(config=None, tool="ralabel"):
             label_conf = directory / "ralabel.conf"
-            label_conf.write_text(f'RALABEL_LOCALITY=yes\nRALABEL_LOCALITY_FILE="{config}"\n')
-            output = subprocess.check_output([ROOT / "bin/ralabel", "-F", no_correction, "-f", label_conf,
-                                              "-r", capture, "-w", "-"], env=env)
-            return wire_scores(output)
+            rules = f'RALABEL_LOCALITY_FILE="{config}"\n' if config is not None else ""
+            label_conf.write_text("RALABEL_LOCALITY=yes\n" + rules)
+            if tool == "radium":
+                relay_conf = directory / "radium.conf"
+                relay_conf.write_text(f'RADIUM_CLASSIFIER_FILE="{label_conf}"\n')
+                label_conf = relay_conf
+            with tempfile.TemporaryDirectory(dir=directory) as out:
+                result = Path(out, "labeled.argus")
+                subprocess.run([ROOT / "bin" / tool, "-X", "-F", no_correction, "-f", label_conf,
+                                "-r", capture, "-w", result], check=True, env=env, timeout=15)
+                return wire_scores(result.read_bytes())
+
+        # With labeling enabled but no assignments, both writer paths must
+        # qualify both scores on the wire, even if there was no DSR to start.
+        capture.write_bytes(mar + flow + with_locality(flow, 0, 255, qualifier=1)
+                            + with_locality(flow, 0, 200, qualifier=2)
+                            + with_locality(flow, 0, 0, qualifier=0)
+                            + udp_flow("2001:db8::1", "2001:db8::2"))
+        expected = [["2", "2"], ["0", "2"], ["2", "200"], ["2", "2"], ["2", "2"]]
+        for tool in ("ralabel", "radium"):
+            check(rewrite(tool=tool), expected)
+            locality.write_text("RALABEL_LOCALITY_OVERWRITE=yes\n")
+            check(rewrite(locality, tool), expected)
 
         # An exact interface address wins over the site's host rule on either
-        # side. A configured zero is also valid; an unassigned side stays blank.
+        # side. A configured zero is also valid; the writer fills a missing side.
         host, remote = "127.0.0.1", "192.0.2.7"
         capture.write_bytes(mar + udp_flow(host, remote) + udp_flow(remote, host)
                             + udp_flow("198.51.100.1", host)
@@ -138,7 +192,7 @@ def main():
             locality.write_text(f"RALABEL_LOCAL_INTERFACE_IS_ME={is_me}\n"
                                 f"RALABEL_LOCALITY_OVERWRITE={overwrite}\n" + rules)
             expected = [[host_score, "0"], ["0", host_score], ["", host_score], [stored, "0"], ["0", "0"]]
-            check(rewrite(locality), expected)
+            check(rewrite(locality), [[s or "2", d or "2"] for s, d in expected])
             if overwrite == "no":
                 check(read("ra", rc, fields=("sloc", "dloc")), expected)
 

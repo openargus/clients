@@ -26,8 +26,8 @@ REGRESSION_FAIL_MARKER="$(mktemp -t argus_regress_locality_group.XXXXXX)"
 TMPDIR_TEST="$(mktemp -d -t argus_regress_locality_group_dir.XXXXXX)"
 trap 'rm -rf "$TMPDIR_TEST"; rm -f "$REGRESSION_FAIL_MARKER"' EXIT HUP INT TERM
 
-if [ ! -x "$RA_BIN" ] || [ ! -x "$RALABEL_BIN" ] || [ ! -x "$REPO_ROOT/bin/rasort" ]; then
-   echo "error: bin/ra, bin/ralabel and bin/rasort must be built first (make -j4)" >&2
+if [ ! -x "$RA_BIN" ] || [ ! -x "$RALABEL_BIN" ] || [ ! -x "$REPO_ROOT/bin/rasort" ] || [ ! -x "$REPO_ROOT/bin/radium" ]; then
+   echo "error: bin/ra, bin/ralabel, bin/rasort and bin/radium must be built first (make -j4)" >&2
    exit 2
 fi
 if [ ! -f "$FIXTURE" ]; then
@@ -235,7 +235,7 @@ else
 fi
 
 if python3 "$SCRIPT_DIR/test_locality.py"; then
-   pass "ra displays locality scores and rasort orders records by loc"
+   pass "ra displays locality scores and rasort orders sloc, dloc and loc in both directions"
 else
    fail "locality score display or sorting failed"
 fi

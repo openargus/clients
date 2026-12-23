@@ -5028,19 +5028,25 @@ RaLabelEndpointLocality(struct ArgusParserStruct *parser, struct ArgusRecordStru
 {
    struct ArgusLabelerStruct *labeler = parser->ArgusLocalLabeler;
    struct ArgusNetspatialStruct *local = (void *)argus->dsrs[ARGUS_LOCAL_INDEX];
+   int stored = local && (local->hdr.argus_dsrvl8.qual & side);
    int score;
 
-   if (local && (local->hdr.argus_dsrvl8.qual & side) && !labeler->RaLabelLocalityOverwrite)
+   if (stored && (!labeler || !labeler->RaLabelLocalityOverwrite))
       return;
    if (type == ARGUS_TYPE_IPV4)
       score = RaConfiguredIPv4Locality(parser, labeler, *addr);
    else
       score = RaFetchAddressLocality(parser, labeler, addr, 128, type, ARGUS_NODE_MATCH);
-   if (score < 0)
-      return;
+   if (score < 0) {
+      if (stored)
+         return;
+      score = ARGUS_LOCALITY_DEFAULT;
+   }
 
    if (local == NULL) {
       local = ArgusCalloc(1, sizeof(*local));
+      if (local == NULL)
+         ArgusLog(LOG_ERR, "%s: ArgusCalloc error %s", __func__, strerror(errno));
       local->hdr.type = ARGUS_LOCAL_DSR;
       local->hdr.argus_dsrvl8.len = (sizeof(*local) + 3) / 4;
       argus->dsrs[ARGUS_LOCAL_INDEX] = &local->hdr;
@@ -5060,7 +5066,7 @@ RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *arg
    unsigned int *src, *dst;
    int type;
 
-   if (!flow || !parser->ArgusLocalLabeler || !parser->ArgusLocalLabeler->ArgusAddrTree)
+   if (!flow)
       return NULL;
    type = flow->hdr.argus_dsrvl8.qual & 0x1F;
    switch (flow->hdr.subtype & 0x3F) {

@@ -163,24 +163,20 @@ OBJ =	$(SRC:.c=.o)
 CLEANFILES = $(OBJ) $(PROGS)
 
 install: force all
-	[ -d $(DESTDIR) ] || \
-		(mkdir -p $(DESTDIR); chmod 755 $(DESTDIR))
-
-	[ -d $(BINDIR) ] || \
-		(mkdir -p $(BINDIR); chmod 755 $(BINDIR))
-	$(INSTALL) $(INSTALLBIN)/rasql $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rascore $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rasrvs $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rasqlinsert $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rastatus $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rasqltimeindex $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rasqlcheckconf $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rastatus-cpustats $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rastatus-dailylogs $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rastatus-diskstats $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rastatus-loadavg $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/rastatus-memstats $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/radbaserollup $(DESTDIR)$(BINDIR)
+	mkdir -p -m 755 "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rasql "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rascore "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rasrvs "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rasqlinsert "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rastatus "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rasqltimeindex "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rasqlcheckconf "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rastatus-cpustats "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rastatus-dailylogs "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rastatus-diskstats "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rastatus-loadavg "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/rastatus-memstats "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/radbaserollup "$(DESTDIR)$(BINDIR)"
 
 uninstall: force all
 	rm -f $(DESTDIR)$(BINDIR)/rasql

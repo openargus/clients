@@ -125,7 +125,9 @@ scores (\fB0-255\fP) to the \fBlocal\fP DSR (\fBsloc\fP, \fBdloc\fP) and optiona
 group classification names printed and matched via \fBsgrp\fP and \fBdgrp\fP.
 By default, locality values fill in unset fields without overwriting existing
 scores unless \fBRALABEL_LOCALITY_OVERWRITE=yes\fP is specified in the locality
-configuration file.
+configuration file. Enabling locality writes both endpoint scores on eligible
+flows: a missing side with no matching rule is assigned 2, including when no
+locality file is supplied.
 
 .nf
 \fBRALABEL_LOCALITY\fP=yes

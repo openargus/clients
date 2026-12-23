@@ -18830,50 +18830,33 @@ ArgusSortDstASNum (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *a
    return (retn);
 }
 
+static int
+ArgusSortLocalityScores (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2, int sides)
+{
+   int score1 = ArgusResolveLocality (ArgusParser, argus1, sides);
+   int score2 = ArgusResolveLocality (ArgusParser, argus2, sides);
+   /* ArgusSortRoutine passes the records in reverse order. */
+   int order = (score2 > score1) - (score2 < score1);
+
+   return ArgusReverseSortDir ? -order : order;
+}
+
 int
 ArgusSortLocality (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2)
 {
-   double value = ArgusFetchLocality (argus1) - ArgusFetchLocality (argus2);
-   int retn;
-
-   retn = (value < 0) ? 1 : ((value == 0) ? 0 : -1);
-   retn = ArgusReverseSortDir ? ((retn < 0) ? 1 : ((retn == 0) ? 0 : -1)) : retn;
-
-   return (retn);
+   return ArgusSortLocalityScores (argus1, argus2, ARGUS_SRC_LOCAL | ARGUS_DST_LOCAL);
 }
 
 int
 ArgusSortSrcLocality (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2)
 {
-   struct ArgusNetspatialStruct *nss1 = (void *)argus1->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusNetspatialStruct *nss2 = (void *)argus2->dsrs[ARGUS_LOCAL_INDEX];
-   int retn = 0, sloc1 = 0, sloc2 = 0, value;
-
-   if (nss1 && (nss1->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) sloc1 = nss1->sloc;
-   if (nss2 && (nss2->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) sloc2 = nss2->sloc;
-
-   value = (sloc1 - sloc2);
-   retn = (value < 0) ? 1 : ((value == 0) ? 0 : -1);
-   retn = ArgusReverseSortDir ? ((retn < 0) ? 1 : ((retn == 0) ? 0 : -1)) : retn;
-   
-   return (retn);
+   return ArgusSortLocalityScores (argus1, argus2, ARGUS_SRC_LOCAL);
 }
 
 int
 ArgusSortDstLocality (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2)
 {
-   struct ArgusNetspatialStruct *nss1 = (void *)argus1->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusNetspatialStruct *nss2 = (void *)argus2->dsrs[ARGUS_LOCAL_INDEX];
-   int retn = 0, dloc1 = 0, dloc2 = 0, value;
-
-   if (nss1 && (nss1->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) dloc1 = nss1->dloc;
-   if (nss2 && (nss2->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) dloc2 = nss2->dloc;
-
-   value = (dloc1 - dloc2);
-   retn = (value < 0) ? 1 : ((value == 0) ? 0 : -1);
-   retn = ArgusReverseSortDir ? ((retn < 0) ? 1 : ((retn == 0) ? 0 : -1)) : retn;
-   
-   return (retn);
+   return ArgusSortLocalityScores (argus1, argus2, ARGUS_DST_LOCAL);
 }
 
 int

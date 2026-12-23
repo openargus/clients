@@ -116,6 +116,19 @@ or set the value to -1.
 \fBRA_PRINT_LABELS\fP=0
 
 
+.SH RA_LOCALITY_DISPLAY
+Select the names printed by \fBsloc::%s\fP and \fBdloc::%s\fP.
+With \fBsensor\fP, 0 is me, 1 lan, 2 can, 3 man, and 4 through 255 wan.
+With \fBsite\fP (the default), 1 is wan, 2 man, 3 can, and 4 and 5 lan.
+Scores without a site name print numerically, including zero.
+A present locality DSR shows both scores: an unqualified side uses a matching
+locality rule or defaults to 2. With no DSR and no match, the field is blank.
+Use numeric \fBsloc\fP and \fBdloc\fP for mixed inputs of unknown provenance:
+v5 records do not identify the scale. Display does not change stored scores,
+numeric sorting or classifier overwrite policy.
+.PP
+\fBRA_LOCALITY_DISPLAY=\fP"sensor"
+
 .SH RA_FIELD_DELIMITER
 
 Most ra* clients are designed to print argus records out in ASCII,

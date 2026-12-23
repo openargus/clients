@@ -18,7 +18,7 @@ This is the default *scale*; sensor locality generation is disabled by default. 
 
 There are two separate decisions for each endpoint:
 
-1. **Does the record need a score?** With `RALABEL_LOCALITY_OVERWRITE=no` (the default), keep a stored score whose presence bit is set, including `0`. Fill only the missing side or sides. With `yes`, the classifier can replace a stored score when it resolves that address.
+1. **Does the record need a score?** With `RALABEL_LOCALITY=yes`, the classifier writes both endpoint scores on eligible flows. A missing side gets the site's score, or `2` if there is no match. With no locality file, a previously unscored flow gets `2/2`. `RALABEL_LOCALITY_OVERWRITE=no` (the default) keeps every qualified score, including `0`. With `yes`, a site match can replace a stored score; a missing rule does not erase it.
 2. **What score does this client assign?** With `RALABEL_LOCAL_INTERFACE_IS_ME=yes`, an exact match to any IPv4 or IPv6 address assigned to the **client host** scores `0`, regardless of a configured host or CIDR score. With `no`, this override is disabled. For IPv4 site rules, the most specific matching prefix with a score wins, even when its number is lower. An explicitly configured `0` is valid.
 
 For example, the sensor above scores `192.0.2.77` as `1`. If that address belongs to the host running `ralabel`, `IS_ME=yes` computes `0` from the client's perspective. Fill-only labeling keeps the sensor's `1`; explicit overwrite writes `0`. When a rewrite changes a score, compare it **by endpoint address** and check the classifier's active configuration, including any system configuration. A change in site policy and a change in flow direction are distinct.
@@ -44,7 +44,24 @@ Each rule takes an address, CIDR prefix, or address range, followed by an unsign
 
 For `10.144.15.3`, the `/16` supplies the single score `2`, while the group field shows `Company,Organization`. For `10.145.1.2`, the score is `5` and the group is `Company`. Groups describe membership independently of the score; `sgrp` and `dgrp` show the source and destination groups.
 
-The mapping above applies to the shipped example. Existing site policies can use other scores, and the wire record carries no scale identifier. Reading an archive does not convert its scores. Interpret older records using the policy that produced them; use numeric `sloc` and `dloc` for comparisons because the optional symbolic formatter uses the older names.
+The mapping above applies to the shipped example. Existing sites can assign any score from 0 to 255. The v5 record carries the score and its presence bit, but no scale identifier.
+
+## Choose how to display a score
+
+`sloc` and `dloc` print numbers. For `sloc::%s` and `dloc::%s`, set `RA_LOCALITY_DISPLAY` in the reader's `rarc` (`-F`), or select it for one command with `-o`:
+
+```sh
+ra -X -o RA_LOCALITY_DISPLAY=sensor -n -r input.argus -c , -s 'saddr,daddr,sloc,dloc,sloc::%s,dloc::%s'
+```
+
+| `RA_LOCALITY_DISPLAY` | 0 | 1 | 2 | 3 | 4–5 | 6–255 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `sensor` | me | lan | can | man | wan | wan |
+| `site` (default, historical names) | `0` | wan | man | can | lan | numeric score |
+
+A present locality DSR always gives two display values. For an older one-sided DSR, the reader keeps the qualified side and uses a matching locality rule or `2` for the missing side. With no DSR and no read-time match, the field stays blank. In `sensor` mode, `can` is the name for 2; it does not establish campus membership. In `site` mode, a score without a historical name prints as its number. The display setting does not change binary output, sorting, direction or classifier rules. `rasort -m sloc` and `-m dloc` order the numbers from low to high (`-v` reverses this), even when several numbers print as `wan`.
+
+Select the mode by the policy that produced the scores. For the historical names, keep `site`. For a custom site scale, keep the numeric columns and use the site's own legend. For mixed archives, render subsets of known origin separately, or use numeric output if provenance is unknown. A fill-only labeler can even leave a sensor score on one side and assign a site score to the other.
 
 ## Configure a rewrite and read it back
 
@@ -59,7 +76,7 @@ RALABEL_LOCALITY_FILE="/usr/local/argus/ralocality.conf"
 To resolve the same groups when printing, set `RA_LOCAL="/usr/local/argus/ralocality.conf"` in `rarc`. Then run:
 
 ```sh
-ralabel -F /dev/null -f ./ralabel.conf -r input.argus -w labeled.argus
+ralabel -X -f ./ralabel.conf -r input.argus -w labeled.argus
 ra -F ./rarc -n -r labeled.argus -c '|' -s saddr daddr sloc dloc loc sgrp dgrp
 ```
 

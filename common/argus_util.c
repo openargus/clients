@@ -212,7 +212,7 @@ static int RaParseResourceLine(struct ArgusParserStruct *, int, char *, int, int
 void setArgusEventDataRecord (struct ArgusParserStruct *, char *);
 void ArgusPrintManagementRecord(struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 
-#define ARGUS_RCITEMS                           85
+#define ARGUS_RCITEMS                           86
 
 #define RA_ARGUS_SERVER                         0
 #define RA_SOURCE_PORT				1
@@ -299,6 +299,7 @@ void ArgusPrintManagementRecord(struct ArgusParserStruct *, char *, struct Argus
 #define RA_LOCAL_CORRECT			82
 #define RA_MODEL_MASK                           83
 #define RA_BASELINE                             84
+#define RA_LOCALITY_DISPLAY                     85
 
 
 char *ArgusResourceFileStr [ARGUS_RCITEMS] = {
@@ -387,6 +388,7 @@ char *ArgusResourceFileStr [ARGUS_RCITEMS] = {
    "RA_LOCAL_CORRECT=",
    "RA_MODEL_MASK=",
    "RA_BASELINE=",
+   "RA_LOCALITY_DISPLAY=",
 };
 
 #include <ctype.h>
@@ -2957,6 +2959,19 @@ RaParseResourceLine(struct ArgusParserStruct *parser, int linenum, char *optarg,
             break;
          }
 
+         case RA_LOCALITY_DISPLAY: {
+            char *mode = ArgusTrimString(optarg);
+            if (mode == NULL || *mode == '\0')
+               break;
+            if (!strcasecmp(mode, "sensor"))
+               parser->RaPrintSensorLocality = 1;
+            else if (!strcasecmp(mode, "site"))
+               parser->RaPrintSensorLocality = 0;
+            else
+               ArgusLog (LOG_ERR, "RA_LOCALITY_DISPLAY: expected sensor or site, got '%s'", mode);
+            break;
+         }
+
          case RA_LOCAL_DIRECTION: {
             char *str = strdup(optarg), *opt = NULL;
             char *strptr = str;
@@ -3613,6 +3628,7 @@ RaClearConfiguration (struct ArgusParserStruct *parser)
    }
 
    parser->ArgusPrintEthernetVendors = 0;
+   parser->RaPrintSensorLocality = 0;
    parser->RaAllocHashTableHeaders   = 0;
    parser->RaAllocArgusRecord        = 0;
    parser->ArgusCorrelateEvents      = 0;
@@ -4474,6 +4490,8 @@ RaConfiguredIPv4Locality(struct ArgusParserStruct *parser, struct ArgusLabelerSt
 {
    struct RaAddressStruct node = {0}, *match;
 
+   if (!labeler || !labeler->ArgusAddrTree)
+      return -1;
    if (labeler->RaLabelLocalityInterfaceIsMe && RaIsInterfaceAddress(labeler, &addr, ARGUS_TYPE_IPV4))
       return 0;
 
@@ -4496,7 +4514,7 @@ RaFetchAddressLocality (struct ArgusParserStruct *parser, struct ArgusLabelerStr
       switch (type) {
          case ARGUS_TYPE_IPV4: {
             retn = RaConfiguredIPv4Locality(parser, labeler, *addr);
-            if (retn < 0 && *addr < 8)
+            if (retn < 0 && *addr < 8 && labeler->ArgusAddrTree[AF_INET])
                retn = 4;
             break;
          }
@@ -4506,6 +4524,10 @@ RaFetchAddressLocality (struct ArgusParserStruct *parser, struct ArgusLabelerStr
                retn = 0;
                break;
             }
+
+            /* Interface discovery alone doesn't select a site's scope policy. */
+            if (!labeler->ArgusAddrTree[AF_INET] && !labeler->ArgusAddrTree[AF_INET6])
+               break;
 
 	    switch (RaIPv6AddressType(parser, (struct in6_addr *)addr)) {
                case ARGUS_IPV6_UNICAST_LINKLOCAL:
@@ -15777,31 +15799,40 @@ ArgusResolveEndpointLocality (struct ArgusParserStruct *parser, struct ArgusReco
    struct ArgusFlow *flow = (struct ArgusFlow *) argus->dsrs[ARGUS_FLOW_INDEX];
    struct ArgusLabelerStruct *labeler;
    int src = (side == ARGUS_SRC_LOCAL);
+   int fallback = local ? ARGUS_LOCALITY_DEFAULT : -1;
+   int score = -1;
 
    /* Locality scores are unsigned on the wire, despite the signed struct fields. */
    if (local != NULL && (local->hdr.argus_dsrvl8.qual & side))
       return (unsigned char)(src ? local->sloc : local->dloc);
 
    if (flow == NULL || parser == NULL || (labeler = parser->ArgusLocalLabeler) == NULL)
-      return -1;
+      return fallback;
 
    switch (flow->hdr.subtype & 0x3F) {
+      case ARGUS_FLOW_ARP:
+         if (local && (flow->hdr.argus_dsrvl8.qual & 0x1F) == ARGUS_TYPE_ARP)
+            score = RaConfiguredIPv4Locality(parser, labeler,
+                       src ? flow->arp_flow.arp_spa : flow->arp_flow.arp_tpa);
+         break;
       case ARGUS_FLOW_CLASSIC5TUPLE:
       case ARGUS_FLOW_LAYER_3_MATRIX:
          switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
             case ARGUS_TYPE_IPV4:
-               return RaFetchAddressLocality (parser, labeler,
+               score = RaFetchAddressLocality (parser, labeler,
                   src ? &flow->ip_flow.ip_src : &flow->ip_flow.ip_dst,
                   src ? flow->ip_flow.smask : flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
+               break;
             case ARGUS_TYPE_IPV6:
-               return RaFetchAddressLocality (parser, labeler,
+               score = RaFetchAddressLocality (parser, labeler,
                   (unsigned int *)(src ? &flow->ipv6_flow.ip_src : &flow->ipv6_flow.ip_dst),
                   0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
+               break;
          }
          break;
    }
 
-   return -1;
+   return score < 0 ? fallback : score;
 }
 
 /* Pass both endpoint flags to resolve loc. A negative result means unknown. */
@@ -15855,18 +15886,11 @@ ArgusPrintLocal (struct ArgusParserStruct *parser, char *buf, struct ArgusRecord
 }
 
 
-static const char *locString[] = {
-   "",
-   "wan",
-   "man",
-   "can",
-   "lan",
-   "lan"
-};
-
 static void
 ArgusFormatEndpointLocality (struct ArgusParserStruct *parser, char *buf, int locValue)
 {
+   static const char *const site[] = {"0", "wan", "man", "can", "lan", "lan"};
+   static const char *const sensor[] = {"me", "lan", "can", "man", "wan"};
    const char *format = NULL;
 
    if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
@@ -15878,10 +15902,12 @@ ArgusFormatEndpointLocality (struct ArgusParserStruct *parser, char *buf, int lo
       sprintf (buf, "%d", locValue);
    else if (strcmp("%s", format))
       sprintf (buf, format, locValue);
-   else if ((size_t)locValue < sizeof(locString) / sizeof(locString[0]))
-      sprintf (buf, "%s", locString[locValue]);
+   else if (parser->RaPrintSensorLocality)
+      sprintf (buf, "%s", sensor[locValue < 4 ? locValue : 4]);
+   else if ((size_t)locValue < sizeof(site) / sizeof(site[0]))
+      sprintf (buf, "%s", site[locValue]);
    else
-      sprintf (buf, " ");
+      sprintf (buf, "%d", locValue);
 }
 
 void
