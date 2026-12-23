@@ -35,24 +35,28 @@ The [shipped policy](../support/Config/ralocality.conf) uses lower scores for cl
 | MAN (metropolitan area) | 2 | 3 | 2 |
 | WAN (wide area) | 1 | 4–255 | 2 |
 
-Address rules in the current clients release use whitespace-separated fields:
+### Address rule format
+
+Write one rule per line. Separate the columns with spaces or tabs.
 
 ```text
-address-or-CIDR-or-range   locality-score   [group [ASN]]
+CIDR   score   [Group]   [ASN]
 ```
 
-The score is required and ranges from 0 to 255. The optional third column holds a group name or a comma-separated string such as `Company,Campus` with no spaces. The fourth column assigns the endpoint's autonomous system number. Use `-` in the group column to supply just an ASN. A numeric third column remains a group name.
+The first column accepts a host address, CIDR prefix, or supported address range. The score is a required integer from 0 to 255. The optional third column holds a group name or a comma-separated string such as `Company,Campus` with no spaces. The fourth column assigns the endpoint's autonomous system number. Use `-` in the group column to supply just an ASN. A numeric third column remains a group name.
 
-An ASN can be a 32-bit unsigned decimal number or two decimal 16-bit components separated by a dot. For example, `1.15` denotes ASN 65551. Zero denotes an unspecified ASN. The classifier writes matching source and destination values to the ASN DSR, displayed by `ra -s sas,das`. Fill-only policy keeps each existing nonzero ASN; explicit overwrite replaces each endpoint for which a rule supplies an ASN. Older four-column files with the ASN before the group need those two columns exchanged.
+An ASN can be a 32-bit unsigned decimal number or two decimal 16-bit components separated by a dot. For example, `1.15` denotes ASN 65551. Zero denotes an unspecified ASN. The classifier writes matching source and destination values to the ASN DSR, displayed by `ra -s sas,das`. Fill-only policy keeps each existing nonzero ASN; explicit overwrite replaces each endpoint for which a rule supplies an ASN. When migrating an older rule such as `10.144.0.0/16 2 65551 Organization`, move the group before the ASN: `10.144.0.0/16 2 Organization 65551`.
 
 For example, a site that treats its company network as metropolitan and its organization subnet as campus can configure these IPv4 rules:
 
 ```text
-10.0.0.0/8      3   Company
-10.144.0.0/16   2   Organization   1.15
+10.0.0.0/8       3   Company
+10.144.0.0/16    2   Organization   1.15
+192.0.2.0/24     4   -              64512
+198.51.100.0/24  4
 ```
 
-For `10.144.15.3`, the `/16` supplies the single score `2`, while the group field shows `Company,Organization`. For `10.145.1.2`, the score is `3` and the group is `Company`. Groups describe membership independently of the score; `sgrp` and `dgrp` show the source and destination groups.
+For `10.144.15.3`, the `/16` supplies score `2` and ASN `65551`, while the group field shows `Company,Organization`. The `192.0.2.0/24` rule supplies a score and ASN with no group. The `198.51.100.0/24` rule supplies only a score. For `10.145.1.2`, the score is `3` and the group is `Company`. Groups describe membership independently of the score; `sgrp` and `dgrp` show the source and destination groups.
 
 The shipped file assigns `5` to the broader `Company` range and to its `Internet` ranges. On the suggested scale, `5` is one valid WAN score. Use `3` for a MAN range as in the example above. Sites with an established policy can retain their own assignments across the full 0–255 range. The v5 record carries the score and its presence bit, but no scale identifier.
 
@@ -87,7 +91,7 @@ To resolve the same groups when printing, set `RA_LOCAL="/usr/local/argus/raloca
 
 ```sh
 ralabel -X -f ./ralabel.conf -r input.argus -w labeled.argus
-ra -F ./rarc -n -r labeled.argus -c '|' -s saddr daddr sloc dloc loc sgrp dgrp
+ra -X -F ./rarc -n -r labeled.argus -c '|' -s saddr daddr sloc dloc loc sgrp dgrp sas das
 ```
 
 `sloc` and `dloc` describe the displayed source and destination. `ra` prefers a qualified score in the record and can resolve a missing IP score at read time. `loc` is the smaller of the two scores when both resolve; otherwise it is blank. To see what the input actually contained, use `radsrs -r input.argus` and inspect the wire DSR of type `0x6a`. Its qualifier bits `0x01` and `0x02` mark source and destination presence independently. A qualified `0` means a score of zero; an unset bit means no stored score for that endpoint.
