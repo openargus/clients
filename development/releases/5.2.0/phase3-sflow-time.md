@@ -34,7 +34,7 @@ On 2026-12-23, reproduced both defects on an isolated macOS build of clients `16
 | macOS 27.2.1 arm64, Apple clang 21, Python 3.15.3 | `./configure --with-readline=/opt/homebrew --with-pythonlib` |
 | Debian 12 aarch64 container, GCC 12.2, Python 3.11.2 | `PYTHON=/usr/bin/python3 ./configure --with-pythonlib=yes` |
 
-Built `common`, `clients`, `examples/radsrs`, `examples/ralabel` and `pythonlib`. Used `make -C clients install DESTDIR="$stage"` for the installed `ra` and `racluster` checks; examples and Python used the build tree. The independent `arc-argus01` run is pending.
+Built `common`, `clients`, `examples/radsrs`, `examples/ralabel` and `pythonlib`. Used `make -C clients install DESTDIR="$stage"` for the installed `ra` and `racluster` checks; examples and Python used the build tree. The independent [arc-argus01](phase3-linux-sflow-cache-hash.md) run passed the display and timing checks but found intermittent file-relay loss.
 
 Codex independently repeated the original inputs, all four pcaps and the focused regression with fresh macOS build-tree readers (`baf15c15`, `./configure --with-readline=/opt/homebrew`). Its installed sensor `/usr/local/sbin/argus` had the checksum above. Both readers passed; the later `rabehave` build in that source archive stopped on the separately pending terminal-input header.
 
