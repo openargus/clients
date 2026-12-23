@@ -1849,6 +1849,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                   switch (type) {
                      case ARGUS_FLOW_DSR: {
                         struct ArgusFlow *flow = (struct ArgusFlow *) dsr;
+                        unsigned char masked_flow_words = 0;
 
                         bzero ((char *)&canon->flow, sizeof(canon->flow));
                         switch (subtype & 0x3F) {
@@ -1951,9 +1952,9 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                           if (canon->flow.ip_flow.dmask == 0) 
                                              canon->flow.ip_flow.dmask = 32;
                                        } else {
-                                          flow->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
                                           canon->flow.ip_flow.smask = 32;
                                           canon->flow.ip_flow.dmask = 32;
+                                          masked_flow_words = (sizeof(flow->hdr) + sizeof(flow->ip_flow)) / 4;
                                        }
                                     }
                                     break; 
@@ -2041,10 +2042,9 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                           canon->flow.ipv6_flow.dmask = 128;
 
                                     } else {
-                                       flow->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
-                                       flow->hdr.argus_dsrvl8.len++; 
                                        canon->flow.ipv6_flow.smask = 128;
                                        canon->flow.ipv6_flow.dmask = 128;
+                                       masked_flow_words = (sizeof(flow->hdr) + sizeof(flow->ipv6_flow)) / 4;
                                     }
                                     break; 
                                  }
@@ -2242,7 +2242,13 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         if (malformed)
                            break;
 
-                        bcopy((char *)&flow->hdr, (char *)&canon->flow.hdr, sizeof(flow->hdr));
+                        canon->flow.hdr = flow->hdr;
+                        /* A compact matrix ends after the addresses. Copies of the
+                         * canonical DSR must also include the synthesized masks. */
+                        if (masked_flow_words) {
+                           canon->flow.hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
+                           canon->flow.hdr.argus_dsrvl8.len = masked_flow_words;
+                        }
 
                         retn->dsrs[ARGUS_FLOW_INDEX] = (struct ArgusDSRHeader*) &canon->flow;
                         retn->dsrindex |= (0x01 << ARGUS_FLOW_INDEX);
@@ -7467,17 +7473,17 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                              f1->ip_flow.dmask = masklen;
                                              f1->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
                                              break;
+                                          }
 
-                                          case ARGUS_TYPE_IPV6:  
+                                          case ARGUS_TYPE_IPV6: {
                                              masklen = (f1->ipv6_flow.smask > f2->ipv6_flow.smask) ? f2->ipv6_flow.smask : f1->ipv6_flow.smask;
                                              f1->hdr.argus_dsrvl8.qual |= ArgusMergeAddress(&f1->ipv6_flow.ip_src[0], &f2->ipv6_flow.ip_src[0], ARGUS_TYPE_IPV6, ARGUS_SRC, &masklen);
-                                             f1->ip_flow.smask = masklen;
+                                             f1->ipv6_flow.smask = masklen;
                                              masklen = (f1->ipv6_flow.dmask > f2->ipv6_flow.dmask) ? f2->ipv6_flow.dmask : f1->ipv6_flow.dmask;
                                              f1->hdr.argus_dsrvl8.qual |= ArgusMergeAddress(&f1->ipv6_flow.ip_dst[0], &f2->ipv6_flow.ip_dst[0], ARGUS_TYPE_IPV6, ARGUS_DST, &masklen);
-                                             f1->ip_flow.dmask = masklen;
+                                             f1->ipv6_flow.dmask = masklen;
                                              f1->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
                                              break;
-
                                           }
                                        }
                                     }

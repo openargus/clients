@@ -5310,7 +5310,10 @@ ArgusReverseRecordWithFlag (struct ArgusRecordStruct *argus, int flags)
                bzero ((char *)tflow, sizeof(*tflow));
                tflow->hdr = flow->hdr;
 
-               if (flags || (flow->hdr.subtype & ARGUS_REVERSE))
+               /* Matrix addresses and masks are swapped into report order below.
+                * A reverse bit on output would swap them again on readback. */
+               if (flags || (flow->hdr.subtype & ARGUS_REVERSE) ||
+                   (flow->hdr.subtype & 0x3F) == ARGUS_FLOW_LAYER_3_MATRIX)
                   flow->hdr.subtype &= ~ARGUS_REVERSE;
                else
                   flow->hdr.subtype |= ARGUS_REVERSE;
@@ -5321,6 +5324,7 @@ ArgusReverseRecordWithFlag (struct ArgusRecordStruct *argus, int flags)
                   flow->hdr.argus_dsrvl8.qual |=  ARGUS_DIRECTION;
 */
                switch (flow->hdr.subtype & 0x3F) {
+                  case ARGUS_FLOW_LAYER_3_MATRIX:
                   case ARGUS_FLOW_CLASSIC5TUPLE: {
                      bcopy((char *)flow, (char *)tflow, tlen);
                      switch ((flow->hdr.argus_dsrvl8.qual & 0x1F)) {
