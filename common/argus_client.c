@@ -7705,13 +7705,6 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                         (t1->src.start.tv_usec >  t2->src.start.tv_usec))) {
                                        t1->src.start = t2->src.start;
                                        t1->hdr.subtype |= ARGUS_TIME_SRC_START;
-                                    } else {
-                                       if ((t1->src.end.tv_sec  <  t2->src.start.tv_sec) ||
-                                          ((t1->src.end.tv_sec  == t2->src.start.tv_sec) &&
-                                           (t1->src.end.tv_usec >  t2->src.start.tv_usec))) {
-                                          t1->src.end = t2->src.start;
-                                          t1->hdr.subtype |= ARGUS_TIME_SRC_END;
-                                       }
                                     }
                                  } else {
                                     t1->src = t2->src;
@@ -7721,22 +7714,12 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                               }
                               if (st2 & (ARGUS_TIME_SRC_START | ARGUS_TIME_SRC_END)) {
                                  if (st1 & (ARGUS_TIME_SRC_START | ARGUS_TIME_SRC_END)) {
-                                    if (t2->src.end.tv_sec) {
-                                       if ((t1->src.end.tv_sec  <  t2->src.end.tv_sec) ||
-                                          ((t1->src.end.tv_sec  == t2->src.end.tv_sec) &&
-                                           (t1->src.end.tv_usec <  t2->src.end.tv_usec))) {
-                                          t1->src.end = t2->src.end;
-                                          t1->hdr.subtype |= ARGUS_TIME_SRC_END;
-                                       }
-                                    } else {
-                                       if ((t1->src.end.tv_sec  <  t2->src.start.tv_sec) ||
-                                          ((t1->src.end.tv_sec  == t2->src.start.tv_sec) &&
-                                           (t1->src.end.tv_usec <  t2->src.start.tv_usec))) {
-                                          t1->src.end = t2->src.end;
-                                          t1->hdr.subtype |= ARGUS_TIME_SRC_END;
-                                       }
+                                    /* A point observation ends at its start. */
+                                    const struct ArgusTime *end = t2->src.end.tv_sec ? &t2->src.end : &t2->src.start;
+                                    if (timercmp(&t1->src.end, end, <)) {
+                                       t1->src.end = *end;
+                                       t1->hdr.subtype |= ARGUS_TIME_SRC_END;
                                     }
-
                                  } else {
                                     t1->src.end = t2->src.end;
                                     t1->hdr.subtype |= st2 & (ARGUS_TIME_SRC_START |

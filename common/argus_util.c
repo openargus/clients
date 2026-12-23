@@ -9855,6 +9855,18 @@ ArgusGetIndicatorString (struct ArgusParserStruct *parser, struct ArgusRecordStr
 char argus_strbuf[MAXSTRLEN];
 u_short ArgusThisProto;
 
+static void
+ArgusFormatTransportInf(const struct ArgusTransportStruct *trans, char *buf, size_t size)
+{
+   if (trans->hdr.subtype & ARGUS_SFLOW_SUBAGENT) {
+      uint32_t subagent;
+      memcpy(&subagent, trans->srcid.inf, sizeof(subagent));
+      snprintf(buf, size, "%u", (unsigned int)ntohl(subagent));
+   } else {
+      snprintf(buf, size, "%.4s", (const char *)trans->srcid.inf);
+   }
+}
+
 void
 ArgusPrintSourceID (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
 {
@@ -9932,12 +9944,11 @@ ArgusPrintSourceID (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
 //             case ARGUS_TYPE_ETHER:  value = ArgusGetEtherName(parser, (u_char *)&trans->srcid.a_un.ether); break;
             }
             if (trans->hdr.argus_dsrvl8.qual & ARGUS_TYPE_INTERFACE) {
-               char srcid[48], inf[8];
-               bzero(srcid, sizeof(srcid));
-               bzero(inf, sizeof(inf));
-               bcopy(trans->srcid.inf, inf, 4);
-               if (strlen(inf) && value) {
-                  sprintf(srcid, "%s/%s", value, inf);
+               char inf[sizeof("4294967295")];
+               ArgusFormatTransportInf(trans, inf, sizeof(inf));
+               if (*inf && value) {
+                  char srcid[MAXSTRLEN];
+                  snprintf(srcid, sizeof(srcid), "%s/%s", value, inf);
                   free(value);
                   value = strdup(srcid);
                }
@@ -10220,9 +10231,8 @@ ArgusPrintInf (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordSt
          struct ArgusTransportStruct *trans = (struct ArgusTransportStruct *) argus->dsrs[ARGUS_TRANSPORT_INDEX];
          if (trans != NULL) {
             if (trans->hdr.argus_dsrvl8.qual & ARGUS_TYPE_INTERFACE) {
-               char inf[8];
-               bzero(inf, sizeof(inf));
-               bcopy(trans->srcid.inf, inf, 4);
+               char inf[sizeof("4294967295")];
+               ArgusFormatTransportInf(trans, inf, sizeof(inf));
                value = strdup(inf);
             }
          }

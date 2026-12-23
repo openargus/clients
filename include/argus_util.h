@@ -1446,7 +1446,7 @@ RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES] = {
 #define ARGUSPRINTNODE			211
    { "node", "", 8 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTNODE, ArgusPrintNode, ArgusPrintNodeLabel, "varchar(64)", 0},
 #define ARGUSPRINTINF			212
-   { "inf", "", 4 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTINF, ArgusPrintInf, ArgusPrintInfLabel, "varchar(4)", 0},
+   { "inf", "", 10 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTINF, ArgusPrintInf, ArgusPrintInfLabel, "varchar(10)", 0},
 #define ARGUSPRINTSTATUS		213
    { "status", "", 4 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSTATUS, ArgusPrintStatus, ArgusPrintStatusLabel, "varchar(8)", 0},
 #define ARGUSPRINTSRCGROUP		214
