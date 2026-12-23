@@ -1,6 +1,6 @@
 # C20 output file limit
 
-**Passed on macOS arm64 with the reader fix below.** Independent Linux qualification is pending.
+**Passed on macOS arm64 and [Ubuntu x86_64 at the published commit](#committed-revision-on-linux).**
 
 ## Baseline and fixture
 
@@ -88,3 +88,19 @@ the focused regression and all twelve reader/input checks using the saved
 outputs from the original failing sensor replay. Both inspectors reconstructed
 the complete prefix or healthy file byte for byte. In this sandbox, 15 of 16
 Reader tests passed. The loopback streaming test could not bind to 127.0.0.1.
+
+## Committed revision on Linux
+
+**C20 passed on `arc-argus01`, 2026-12-23.** `git ls-remote --heads origin argus-clients-5.2.0.rc` returned `56c01a89bf4f00ae8ccc0f5d5cfbf0e72aa2cae0`. Tested a clean `git archive` of that six-file commit, including its binary fixture; no overlays or installed clients. Ubuntu 24.04.5 LTS x86_64, kernel `7.0.0-34-generic`, GCC 13.3.0. Configured with `PYTHON="$py" ./configure --with-pythonlib` and the CPython 3.12.3 venv first on `PATH`; built `common`, `clients`, `examples/radsrs` and `pythonlib` with `make -j8`. Used the build-tree commands and matching extension. Reused the unchanged [B011 GCC `-O2` sensor build](phase3-icmpv6-direction.md#independent-linux-qualification--2026-12-23) at `7ee3d982bbff44f10501b993234f4e28da476c54`.
+
+Ran the simultaneous replay command under Fix verification on the host, with the same `batch.pcap` (`c1d1ac2f661a`), hash configuration, empty `HOME` and file-size limit in the sensor child only. The sensor exited 1 with `File too large`; its 8,193-byte file matched the first 8,193 bytes of that run's stdout pipe. An independent wire walk placed the last complete boundary at 8,192 and identified `0x15` as the sole trailing byte.
+
+| Fresh Linux input | All four readers (`ra`, `racount`, C and Python `radsrs`) |
+| --- | --- |
+| Limited file, 8,193 bytes | Each exited 0 with exactly one `limited: truncated final record at EOF (1 trailing byte)` line on stderr. Retained 84 UDP flows, 84 packets / 3,528 bytes; no STOP. |
+| Complete prefix, 8,192 bytes | Each exited 0 with empty stderr and stdout byte-identical to its limited-file result. |
+| Healthy pipe, 788,320 bytes | Each exited 0 with empty stderr. All 8,209 UDP flows, 8,209 packets / 344,778 bytes and exactly one terminal STOP. |
+
+Checked each `ra` row for consecutive source ports starting at 12000, one packet and 42 bytes; checked `racount` totals separately. Both inspectors' JSON sequences agreed on each input and each inspector's `record.raw_base64` matched **every complete input record**, including management records, without counting the fragment. As a pre-fix control, Linux `ra` from `1638ee56` read the same fresh limited file and printed 84 rows with empty stderr.
+
+From the clean clients root, `PYTHONPATH="$PWD/pythonlib" "$py" pythonlib/test/test_reader.py -v` passed **16/16**, including the committed partial-header/partial-body regression and the host loopback streaming test; no skips. Local evidence: `/tmp/argus-c20.YdBEo6` contains `build.log`, `replay.py`, `verify.py`, `reader.log`, `verify.log` and the fresh inputs, outputs and diagnostics under `data/`.
