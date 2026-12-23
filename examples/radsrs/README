@@ -36,6 +36,11 @@ The raw record and `dsrs` array are authoritative. Canonicalization can
 reorder, normalize, combine, or omit fields, so the `canonical` view is a
 readable supplement rather than a reconstruction source.
 
+`canonical.context.ctime.tv_usec` and the `tv_usec` fields in `canonical.time`
+are fractional **microseconds**. On sensor input the Context DSR uses the
+Time DSR's wire precision; nanoseconds are truncated to whole microseconds
+in the canonical view. Without a Context DSR there is no `canonical.context`.
+
 ## Fidelity
 
 For native V3/V5 Argus records read from a file or a native server, `radsrs`

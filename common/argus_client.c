@@ -1804,6 +1804,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
             struct ArgusDSRHeader *dsr = (struct ArgusDSRHeader *) (hdr + 1);
             int dsrlen = hdr->len * 4;
             char *argusend = (char *)argus + dsrlen;
+            int time_in_nanoseconds = 0;
             double seconds = 0.0;
 
             bcopy((char *)hdr, (char *)&retn->hdr, sizeof(*hdr));
@@ -2553,7 +2554,8 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                            }
                         }
 
-                        if (ctime->hdr.argus_dsrvl8.qual == ARGUS_TYPE_UTC_NANOSECONDS) {
+                        time_in_nanoseconds = (ctime->hdr.argus_dsrvl8.qual == ARGUS_TYPE_UTC_NANOSECONDS);
+                        if (time_in_nanoseconds) {
                            ctime->hdr.argus_dsrvl8.qual = ARGUS_TYPE_UTC_MICROSECONDS;
                            ctime->src.start.tv_usec /= 1000;
                            ctime->src.end.tv_usec   /= 1000;
@@ -3845,6 +3847,14 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
 
             if (retn != NULL && retn->dsrs[ARGUS_TIME_INDEX] == NULL)
                retn = NULL;
+
+            if (retn != NULL && retn->dsrs[ARGUS_CONTEXT_INDEX] != NULL) {
+               /* Context inherits the wire Time DSR's units, in either DSR order.
+                * Older client rewrites sometimes converted only Time: a Context
+                * fraction too large for microseconds is still nanoseconds. */
+               if (time_in_nanoseconds || canon->context.ctime.tv_usec >= 1000000)
+                  canon->context.ctime.tv_usec /= 1000;
+            }
 
             if (retn != NULL && (char *)dsr == argusend)
                retn->relayValidatedLen = dsrlen;
@@ -12487,9 +12497,6 @@ ArgusFetchCreateuSecTime (struct ArgusRecordStruct *ns)
          struct ArgusTime *ctime = &context->ctime;
          sec  = ctime->tv_sec;
          usec = ctime->tv_usec;
-
-         if (usec >= 1000000)
-            usec /= 1000;
       }
    }
 

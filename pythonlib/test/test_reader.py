@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,51 @@ class ReaderTest(unittest.TestCase):
                         counts = [jitter[side][period]["n"]
                                   for side in ("src", "dst") for period in ("act", "idle")]
                         self.assertEqual(counts, [2, 162, 2042, 124])
+
+    def test_radsrs_creation_time_units(self):
+        def timestamp(qualifier, fraction):
+            return struct.pack("!BBBBII", 3, 0x09, qualifier, 3, 2, fraction)
+
+        def context(fraction):
+            return struct.pack("!BBBBII", 0x52, 1, 0, 3, 1, fraction)
+
+        # Wire DSRs and expected fractional microseconds (start, creation).
+        # The same small fraction is valid in either precision; magnitude alone
+        # cannot distinguish them. Context can also precede Time on the wire.
+        cases = [
+            (timestamp(0x19, 230000000) + context(100000000), 230000, 100000),
+            (context(123456) + timestamp(0x19, 123456), 123, 123),
+            (context(123456) + timestamp(0x18, 123456), 123456, 123456),
+            (timestamp(0x18, 230000) + context(100000000), 230000, 100000),  # old rewrite
+            (timestamp(0x19, 100000000), 100000, None),
+        ]
+        flow = bytes.fromhex("02 01 01 05 c0 00 02 0a c0 00 02 4d 11 00 05 78 09 60 00 00")
+        meter = bytes.fromhex("10 01 06 02 00 01 00 2a")
+        frames = []
+        for dsrs, _, _ in cases:
+            body = flow + dsrs + meter
+            frames.append(struct.pack("!BBH", 0x15, 0x10, 1 + len(body) // 4) + body)
+
+        with tempfile.NamedTemporaryFile() as sample:
+            sample.write(self.fixture_bytes[:128] + b"".join(frames))
+            sample.flush()
+            script = os.path.join(REPO_ROOT, "examples", "radsrs", "radsrs.py")
+            for command in ([RADSRS_BIN, "-X"], [sys.executable, script]):
+                with self.subTest(command=command):
+                    output = subprocess.check_output([*command, "-r", sample.name])
+                    records = [json.loads(doc) for doc in output.split(b"\x1e") if doc.strip()]
+                    self.assertEqual(len(records), 1 + len(cases))
+                    for doc, frame, (_, start, created) in zip(records[1:], frames, cases):
+                        self.assertEqual(doc["fidelity"], "exact_native_v3_v5")
+                        self.assertEqual(base64.b64decode(doc["record"]["raw_base64"], validate=True), frame)
+                        raw_dsrs = [base64.b64decode(d["raw_base64"], validate=True) for d in doc["dsrs"]]
+                        self.assertEqual(b"".join(raw_dsrs), frame[4:])
+                        canonical = doc["canonical"]
+                        self.assertEqual(canonical["time"]["src"]["start"], {"tv_sec": 2, "tv_usec": start})
+                        if created is None:
+                            self.assertNotIn("context", canonical)
+                        else:
+                            self.assertEqual(canonical["context"]["ctime"], {"tv_sec": 1, "tv_usec": created})
 
     def test_large_archive_record_preserves_raw_bytes(self):
         archive = os.path.join(REPO_ROOT, "pythonlib", "test", "argus.2024.01.09.out")
