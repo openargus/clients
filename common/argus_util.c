@@ -27452,7 +27452,7 @@ ArgusPrintSrcAsn (struct ArgusParserStruct *parser, char *buf, struct ArgusRecor
       if ((asn != NULL) && (asn->src_as != 0)) {
          switch (parser->ArgusAsnFormat) {
             case ARGUS_ASN_ASPLAIN: {
-               sprintf(asnbuf, "%d", asn->src_as);
+               sprintf(asnbuf, "%u", asn->src_as);
                break;
             }
 
@@ -27471,7 +27471,7 @@ ArgusPrintSrcAsn (struct ArgusParserStruct *parser, char *buf, struct ArgusRecor
                   sasn[1] = (asn->src_as >> 16);
                   sprintf(asnbuf, "%d.%d", sasn[1], sasn[0]);
                } else
-                  sprintf(asnbuf, "%d", asn->src_as);
+                  sprintf(asnbuf, "%u", asn->src_as);
                break;
             }
          }
@@ -27516,7 +27516,7 @@ ArgusPrintDstAsn (struct ArgusParserStruct *parser, char *buf, struct ArgusRecor
       if ((asn != NULL) && (asn->dst_as != 0)) {
          switch (parser->ArgusAsnFormat) {
             case ARGUS_ASN_ASPLAIN: {
-               sprintf(asnbuf, "%d", asn->dst_as);
+               sprintf(asnbuf, "%u", asn->dst_as);
                break;
             }
 
@@ -27535,7 +27535,7 @@ ArgusPrintDstAsn (struct ArgusParserStruct *parser, char *buf, struct ArgusRecor
                   dasn[1] = (asn->dst_as >> 16);
                   sprintf(asnbuf, "%d.%d", dasn[1], dasn[0]);
                } else
-                  sprintf(asnbuf, "%d", asn->dst_as);
+                  sprintf(asnbuf, "%u", asn->dst_as);
                break;
             }
          }

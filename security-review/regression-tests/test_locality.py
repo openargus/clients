@@ -40,7 +40,7 @@ def check(actual, expected):
         raise SystemExit(f"expected {expected!r}, got {actual!r}")
 
 
-def wire_scores(stream):
+def wire_scores(stream, asns=False):
     """Read the qualifier and unsigned endpoint scores without any client policy."""
     rows = []
     while stream:
@@ -49,10 +49,12 @@ def wire_scores(stream):
         body, stream = stream[4:4 * words], stream[4 * words:]
         if kind != 0x15:
             continue
-        scores = ["", ""]
+        scores = None if asns else ["", ""]
         while body:
             kind, subtype, qual, length = body[:4]
-            if kind == 0x6A:
+            if asns and kind == 0x32:
+                scores = struct.unpack_from("!II", body, 4)
+            elif not asns and kind == 0x6A:
                 scores = [str(body[6 + side]) if qual & (1 << side) else "" for side in (0, 1)]
             if kind & 0x80:
                 length = 1
@@ -151,7 +153,7 @@ def main():
         no_correction = directory / "no_correction.conf"
         no_correction.write_text("RA_RECORD_CORRECTION=no\n")
 
-        def rewrite(config=None, tool="ralabel"):
+        def rewrite(config=None, tool="ralabel", asns=False):
             label_conf = directory / "ralabel.conf"
             rules = f'RALABEL_LOCALITY_FILE="{config}"\n' if config is not None else ""
             label_conf.write_text("RALABEL_LOCALITY=yes\n" + rules)
@@ -163,7 +165,35 @@ def main():
                 result = Path(out, "labeled.argus")
                 subprocess.run([ROOT / "bin" / tool, "-X", "-F", no_correction, "-f", label_conf,
                                 "-r", capture, "-w", result], check=True, env=env, timeout=15)
-                return wire_scores(result.read_bytes())
+                return wire_scores(result.read_bytes(), asns)
+
+        # ASN assignment is independent of stored locality qualifiers.
+        v4 = with_locality(udp_flow("192.0.2.1", "198.51.100.2"), 0, 1)
+        existing = struct.pack("!BBBBII", 0x32, 4, 0, 3, 64512, 0)
+        preset = v4[:2] + struct.pack("!H", (len(v4) + len(existing)) // 4) + v4[4:] + existing
+        capture.write_bytes(mar + v4 + preset + udp_flow("2001:db8::1", "2001:db8:1::2")
+                            + udp_flow("203.0.113.1", "203.0.113.2"))
+        rules = ("192.0.2.0/24 2 Site,Campus 1.15\n"
+                 "192.0.2.1 0 Host // inherits the /24 ASN\n"
+                 "198.51.100.0/24 3 - 65535.65535\n"
+                 "2001:db8:1::/48 3 Branch 4200000000\n"
+                 "2001:db8::/32 4 WAN 65536\n"
+                 "203.0.113.0/24 4 12345 // numeric group only\n")
+        for mode, expected_src in (("no", 64512), ("yes", 65551)):
+            locality.write_text(f"RALABEL_LOCALITY_OVERWRITE={mode}\n" + rules)
+            for tool in ("ralabel", "radium"):
+                check(rewrite(locality, tool, asns=True),
+                      [(65551, 4294967295), (expected_src, 4294967295),
+                       (65536, 4200000000), None])
+
+        for invalid in ("65536.1", "1.65536", "4294967296", "1.2.3"):
+            locality.write_text(f"192.0.2.0/24 3 Company {invalid}\n")
+            try:
+                rewrite(locality)
+            except subprocess.CalledProcessError:
+                pass
+            else:
+                raise AssertionError(f"accepted malformed ASN {invalid}")
 
         # With labeling enabled but no assignments, both writer paths must
         # qualify both scores on the wire, even if there was no DSR to start.

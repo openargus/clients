@@ -2887,6 +2887,71 @@ RaLabelAddressAsn(struct RaAddressStruct *addr, int asn) {
    if (addr->r != NULL) RaLabelAddressAsn(addr->r, asn);
 }
 
+/* ASPLAIN or ASDOT (two unsigned 16-bit components). */
+static int
+RaParseLocalityAsn(const char *text, uint32_t *asn)
+{
+   char *end;
+   unsigned long high, low;
+
+   if (!isdigit((unsigned char)*text))
+      return 0;
+   errno = 0;
+   high = strtoul(text, &end, 10);
+   if (errno || high > UINT32_MAX)
+      return 0;
+   if (*end == '.') {
+      if (high > UINT16_MAX || !isdigit((unsigned char)end[1]))
+         return 0;
+      low = strtoul(end + 1, &end, 10);
+      if (errno || low > UINT16_MAX)
+         return 0;
+      high = (high << 16) | low;
+   }
+   if (*end)
+      return 0;
+   *asn = (uint32_t)high;
+   return 1;
+}
+
+/* IPv4 uses the existing prefix tree. IPv6 locality's exact-address cache
+ * cannot distinguish overlapping prefixes with the same network address. */
+struct RaIPv6AsnRule {
+   struct ArgusCIDRAddr prefix;
+   uint32_t asn;
+   struct RaIPv6AsnRule *next;
+};
+
+static int
+RaMatchesIPv6AsnPrefix(const struct ArgusCIDRAddr *prefix, const unsigned int *addr)
+{
+   for (int i = 0; i < 4; i++)
+      if ((addr[i] ^ prefix->addr[i]) & prefix->mask[i])
+         return 0;
+   return 1;
+}
+
+static void
+RaAddIPv6Asn(struct ArgusLabelerStruct *labeler, const struct ArgusCIDRAddr *prefix, uint32_t asn)
+{
+   struct RaIPv6AsnRule **link = &labeler->ipv6AsnRules, *rule;
+   while ((rule = *link) != NULL && rule->prefix.masklen >= prefix->masklen) {
+      if (rule->prefix.masklen == prefix->masklen && RaMatchesIPv6AsnPrefix(prefix, rule->prefix.addr)) {
+         if (labeler->RaLabelLocalityOverwrite)
+            rule->asn = asn;
+         return;
+      }
+      link = &rule->next;
+   }
+   rule = ArgusCalloc(1, sizeof(*rule));
+   if (rule == NULL)
+      ArgusLog(LOG_ERR, "%s: out of memory", __func__);
+   rule->prefix = *prefix;
+   rule->asn = asn;
+   rule->next = *link;
+   *link = rule;
+}
+
 void
 RaLabelAddressGroup(struct RaAddressStruct *addr, char *group) {
    if (ArgusParser->ArgusLocalLabeler && (ArgusParser->ArgusLocalLabeler->RaLabelLocalityOverwrite)) {
@@ -2913,6 +2978,7 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
    int retn = 0, locality = -1, have_scidr = 0;
    long long i, step = 0, arange;
    unsigned int masklen = 32;
+   uint32_t asn = 0;
 
    memset(&scidr, 0, sizeof(scidr));
    memset(&dcidr, 0, sizeof(dcidr));
@@ -2946,6 +3012,11 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                } else {
                   if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL)) {
                      bcopy ((char *)cidr, (char *)&scidr, sizeof (*cidr));
+                     /* Short IPv6 hosts such as ::1 also need a full ASN mask. */
+                     if (scidr.type == AF_INET6 && !strchr(sptr, '/')) {
+                        scidr.masklen = 128;
+                        memset(scidr.mask, 0xff, sizeof(scidr.mask));
+                     }
                      have_scidr = 1;
                   }
 
@@ -2987,9 +3058,19 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
             }
 
             case ARGUS_PARSING_GROUP: {
-               if (sptr != NULL) {
-                  if (!strstr(sptr, "//"))
+               state = ARGUS_PARSING_DONE;
+               if (!strstr(sptr, "//")) {
+                  if (strcmp(sptr, "-"))
                      group = sptr;
+                  state = ARGUS_PARSING_ASN;
+               }
+               break;
+            }
+
+            case ARGUS_PARSING_ASN: {
+               if (strncmp(sptr, "//", 2) && !RaParseLocalityAsn(sptr, &asn)) {
+                  free(tstrbuf);
+                  return 1;
                }
                state = ARGUS_PARSING_DONE;
                break;
@@ -3001,12 +3082,17 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
          ptr = NULL;
       }
 
+      if (asn)
+         labeler->prune |= ARGUS_TREE_PRUNE_ASN;
+
 //  OK, so we've got the range of addresses to load up into the tree.      
 //  Lets figure out a good starting point for the netmask.
 
       if (tp != NULL) {
          tp->loc = locality;
       } else if (have_scidr && (scidr.type == AF_INET6)) {
+         if (asn)
+            RaAddIPv6Asn(labeler, &scidr, asn);
          if ((saddr = (struct RaAddressStruct *) ArgusCalloc (1, sizeof(*saddr))) != NULL) {
             bcopy ((char *)&scidr, (char *)&saddr->addr, sizeof (scidr));
             if ((node = RaFindAddress (parser, labeler->ArgusAddrTree[saddr->addr.type], saddr, ARGUS_EXACT_MATCH)) == NULL) {
@@ -3129,6 +3215,8 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                      labeler->prune |= ARGUS_TREE_PRUNE_LOCALITY;
                      RaLabelAddressLocality(saddr, locality);
                   }
+                  if (asn && (!saddr->asn || labeler->RaLabelLocalityOverwrite))
+                     saddr->asn = asn;
                   if (group != NULL) {
                      labeler->prune |= ARGUS_TREE_PRUNE_GROUP;
                      RaLabelAddressGroup(saddr, group);
@@ -3718,6 +3806,11 @@ ArgusDeleteLabeler (struct ArgusParserStruct *parser, struct ArgusLabelerStruct 
          ArgusFree(ArgusAddrTree);
       }
 
+      while (labeler->ipv6AsnRules) {
+         struct RaIPv6AsnRule *rule = labeler->ipv6AsnRules;
+         labeler->ipv6AsnRules = rule->next;
+         ArgusFree(rule);
+      }
       ArgusFree(labeler);
    }
 #ifdef ARGUSDEBUG
@@ -5023,6 +5116,51 @@ RaAddressLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argu
 
 
 static void
+RaLabelEndpointAsn(struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus,
+                   unsigned int *addr, int type, int side)
+{
+   struct ArgusLabelerStruct *labeler = parser->ArgusLocalLabeler;
+   struct ArgusAsnStruct *dsr = (void *)argus->dsrs[ARGUS_ASN_INDEX];
+   uint32_t asn = 0;
+
+   if (!labeler || !labeler->ArgusAddrTree)
+      return;
+   if (type == ARGUS_TYPE_IPV4) {
+      struct RaAddressStruct node = {0}, *match;
+      node.addr.type = AF_INET;
+      node.addr.len = 4;
+      node.addr.masklen = 32;
+      node.addr.addr[0] = *addr;
+      match = RaFindAddress(parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_LONGEST_MATCH);
+      while (match && !match->asn)
+         match = match->p;
+      if (match)
+         asn = match->asn;
+   } else {
+      for (struct RaIPv6AsnRule *rule = labeler->ipv6AsnRules; rule; rule = rule->next)
+         if (RaMatchesIPv6AsnPrefix(&rule->prefix, addr)) {
+            asn = rule->asn;
+            break;
+         }
+   }
+   if (!asn)
+      return;
+   if (!dsr) {
+      dsr = ArgusCalloc(1, sizeof(*dsr));
+      if (!dsr)
+         ArgusLog(LOG_ERR, "%s: out of memory", __func__);
+      dsr->hdr.type = ARGUS_ASN_DSR;
+      dsr->hdr.subtype = ARGUS_ASN_LOCAL;
+      dsr->hdr.argus_dsrvl8.len = 3;
+      argus->dsrs[ARGUS_ASN_INDEX] = &dsr->hdr;
+      argus->dsrindex |= 1U << ARGUS_ASN_INDEX;
+   }
+   uint32_t *endpoint = side == ARGUS_SRC_LOCAL ? &dsr->src_as : &dsr->dst_as;
+   if (!*endpoint || labeler->RaLabelLocalityOverwrite)
+      *endpoint = asn;
+}
+
+static void
 RaLabelEndpointLocality(struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus,
                         unsigned int *addr, int type, int side)
 {
@@ -5031,6 +5169,8 @@ RaLabelEndpointLocality(struct ArgusParserStruct *parser, struct ArgusRecordStru
    int stored = local && (local->hdr.argus_dsrvl8.qual & side);
    int score;
 
+   if (labeler && (labeler->prune & ARGUS_TREE_PRUNE_ASN))
+      RaLabelEndpointAsn(parser, argus, addr, type, side);
    if (stored && (!labeler || !labeler->RaLabelLocalityOverwrite))
       return;
    if (type == ARGUS_TYPE_IPV4)

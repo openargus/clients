@@ -35,11 +35,21 @@ The [shipped policy](../support/Config/ralocality.conf) uses lower scores for cl
 | MAN (metropolitan area) | 2 | 3 | 2 |
 | WAN (wide area) | 1 | 4–255 | 2 |
 
-Each rule takes an address, CIDR prefix, or address range, followed by an unsigned score (`0–255`) and an optional group name. For example, a site that treats its company network as metropolitan and its organization subnet as campus can configure these IPv4 rules:
+Address rules in the current clients release use whitespace-separated fields:
+
+```text
+address-or-CIDR-or-range   locality-score   [group [ASN]]
+```
+
+The score is required and ranges from 0 to 255. The optional third column holds a group name or a comma-separated string such as `Company,Campus` with no spaces. The fourth column assigns the endpoint's autonomous system number. Use `-` in the group column to supply just an ASN. A numeric third column remains a group name.
+
+An ASN can be a 32-bit unsigned decimal number or two decimal 16-bit components separated by a dot. For example, `1.15` denotes ASN 65551. Zero denotes an unspecified ASN. The classifier writes matching source and destination values to the ASN DSR, displayed by `ra -s sas,das`. Fill-only policy keeps each existing nonzero ASN; explicit overwrite replaces each endpoint for which a rule supplies an ASN. Older four-column files with the ASN before the group need those two columns exchanged.
+
+For example, a site that treats its company network as metropolitan and its organization subnet as campus can configure these IPv4 rules:
 
 ```text
 10.0.0.0/8      3   Company
-10.144.0.0/16   2   Organization
+10.144.0.0/16   2   Organization   1.15
 ```
 
 For `10.144.15.3`, the `/16` supplies the single score `2`, while the group field shows `Company,Organization`. For `10.145.1.2`, the score is `3` and the group is `Company`. Groups describe membership independently of the score; `sgrp` and `dgrp` show the source and destination groups.

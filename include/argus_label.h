@@ -103,6 +103,7 @@ struct ArgusLabelerStruct {
  
    struct RaAddressStruct **ArgusAddrTree;
    struct RaAddressStruct **ArgusRIRTree;
+   struct RaIPv6AsnRule *ipv6AsnRules;
    struct RaNameStruct **ArgusNameTree;
 
    struct RaPolicyStruct *drap, *rap;
