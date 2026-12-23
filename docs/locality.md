@@ -25,26 +25,26 @@ For example, the sensor above scores `192.0.2.77` as `1`. If that address belong
 
 ## The shipped `ralocality.conf`
 
-The [example policy](../support/Config/ralocality.conf) uses lower scores for closer endpoints. It refines the sensor's single beyond-LAN category into a campus tier and a more distant tier:
+The [shipped policy](../support/Config/ralocality.conf) uses lower scores for closer endpoints. The suggested 5.2 client scale lets a site distinguish campus, metropolitan, and wide-area networks. The sensor itself reports all three as `2` when an address is outside its assigned subnets.
 
-| Region | Previous client example | 5.2 client example | 5.2 sensor |
+| Region | Previous client example | Suggested 5.2 client score | 5.2 sensor |
 | --- | ---: | ---: | ---: |
 | Me (assigned address) | 5 | 0 | 0 |
 | LAN (local area) | 4 | 1 | 1 |
 | CAN (campus area) | 3 | 2 | 2 |
-| MAN (metropolitan area) | 2 | 5 | 2 |
-| WAN (wide area) | 1 | 5 | 2 |
+| MAN (metropolitan area) | 2 | 3 | 2 |
+| WAN (wide area) | 1 | 4–255 | 2 |
 
-Each rule takes an address, CIDR prefix, or address range, followed by an unsigned score (`0–255`) and an optional group name. These IPv4 rules illustrate the `Company` and `Organization` ranges in the example:
+Each rule takes an address, CIDR prefix, or address range, followed by an unsigned score (`0–255`) and an optional group name. For example, a site that treats its company network as metropolitan and its organization subnet as campus can configure these IPv4 rules:
 
 ```text
-10.0.0.0/8      5   Company
+10.0.0.0/8      3   Company
 10.144.0.0/16   2   Organization
 ```
 
-For `10.144.15.3`, the `/16` supplies the single score `2`, while the group field shows `Company,Organization`. For `10.145.1.2`, the score is `5` and the group is `Company`. Groups describe membership independently of the score; `sgrp` and `dgrp` show the source and destination groups.
+For `10.144.15.3`, the `/16` supplies the single score `2`, while the group field shows `Company,Organization`. For `10.145.1.2`, the score is `3` and the group is `Company`. Groups describe membership independently of the score; `sgrp` and `dgrp` show the source and destination groups.
 
-The mapping above applies to the shipped example. Existing sites can assign any score from 0 to 255. The v5 record carries the score and its presence bit, but no scale identifier.
+The shipped file assigns `5` to the broader `Company` range and to its `Internet` ranges. On the suggested scale, `5` is one valid WAN score. Use `3` for a MAN range as in the example above. Sites with an established policy can retain their own assignments across the full 0–255 range. The v5 record carries the score and its presence bit, but no scale identifier.
 
 ## Choose how to display a score
 
