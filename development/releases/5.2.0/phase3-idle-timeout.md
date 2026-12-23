@@ -41,4 +41,17 @@ retained the corresponding creation time.
 For both out and agg, C radsrs (-X -r) and radsrs.py (-r with the matching
 build-tree Python extension) emitted identical JSON sequences. Concatenated
 decoded record.raw_base64 fields reproduced each corresponding file exactly.
-Independent Linux qualification is pending.
+
+## Independent Linux qualification
+
+**C21 passed on `arc-argus01`, 2026-12-23.** Ubuntu 24.04.5 LTS x86_64, kernel `7.0.0-34-generic`, GCC 13.3.0. The published client release branch at `0b7524155e1cde5cd0c6a84c17a7d6c63ef164d9` contained the macOS report. Reused the [B011 GCC `-O2` sensor build](phase3-icmpv6-direction.md#independent-linux-qualification--2026-12-23) at `7ee3d982bbff44f10501b993234f4e28da476c54` and the [C20 client build](phase3-output-limit.md#committed-revision-on-linux) at `56c01a89bf4f00ae8ccc0f5d5cfbf0e72aa2cae0` (`--with-pythonlib`, CPython 3.12.3). The client changes between that build and `0b752415` were confined to release documentation. No installed binaries or build-option changes were used.
+
+From the configured sensor tree, ran `run_sensor_fixture flow_cache_limit "$tmp"` as above. The flow was active at elapsed second 65,533 and expired at 65,534, both for timeout 65,534 and for the fixture's 65,535 clamp control. Generated the three-frame pcap from the hex and timestamps above (SHA-256 prefix `a32446c8df4a`), then ran the documented replay and default-key `racluster` commands with an empty `HOME` and fresh files. All packets were UDP from `192.0.2.1` to `198.51.100.2:9000`.
+
+| Input | Source port | Start–last (seconds) | Context creation time | Source packets / bytes |
+| --- | ---: | --- | --- | ---: |
+| Sensor | 10000 | 1000–1000 and 66533–66533 (two reports) | 1000.000000 on both | 1 / 42 each |
+| Aggregate | 10000 | 1000–66533 | 1000.000000 | 2 / 84 |
+| Sensor and aggregate | 10001 | 1010–1010 | 1010.000000 | 1 / 42 in each file |
+
+All destination counters were zero. Checked `ra` readback on both files and compared each Context DSR's creation seconds and microseconds directly with the wire bytes and expected values. C and Python `radsrs` emitted identical JSON sequences; each inspector's `record.raw_base64` reproduced every record, including management records, in the 764-byte sensor file and 376-byte aggregate. Local evidence: `/tmp/argus-c21.LS1Db1` (`queue.log`, `generate.py`, `verify.py`, `verify.log`, and inputs and outputs in `data/`).
