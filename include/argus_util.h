@@ -1100,7 +1100,7 @@ RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES] = {
 #define ARGUSPRINTDSTRATE		38
    { "drate", "", 12 , 1, ARGUS_PTYPE_DOUBLE, ARGUSPRINTDSTRATE, ArgusPrintDstRate, ArgusPrintDstRateLabel, "double", 0},
 #define ARGUSPRINTSOURCEID		39
-   { "srcid", "", 18 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSOURCEID, ArgusPrintSourceID, ArgusPrintSourceIDLabel, "varchar(64)", 0},
+   { "srcid", "", 50 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSOURCEID, ArgusPrintSourceID, ArgusPrintSourceIDLabel, "varchar(64)", 0},
 #define ARGUSPRINTFLAGS			40
    { "flgs", "", 9 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTFLAGS, ArgusPrintFlags, ArgusPrintFlagsLabel, "varchar(32)", 0},
 #define ARGUSPRINTSRCMACADDRESS		41

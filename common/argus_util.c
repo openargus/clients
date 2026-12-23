@@ -9859,12 +9859,17 @@ static void
 ArgusFormatTransportInf(const struct ArgusTransportStruct *trans, char *buf, size_t size)
 {
    if (trans->hdr.subtype & ARGUS_SFLOW_SUBAGENT) {
-      uint32_t subagent;
-      memcpy(&subagent, trans->srcid.inf, sizeof(subagent));
-      snprintf(buf, size, "%u", (unsigned int)ntohl(subagent));
-   } else {
-      snprintf(buf, size, "%.4s", (const char *)trans->srcid.inf);
+      /* A printable four-byte interface name takes precedence over the tag. */
+      for (size_t i = 0; i < sizeof(trans->srcid.inf); i++) {
+         if (trans->srcid.inf[i] < 0x20 || trans->srcid.inf[i] > 0x7e) {
+            uint32_t subagent;
+            memcpy(&subagent, trans->srcid.inf, sizeof(subagent));
+            snprintf(buf, size, "%u", (unsigned int)ntohl(subagent));
+            return;
+         }
+      }
    }
+   snprintf(buf, size, "%.4s", (const char *)trans->srcid.inf);
 }
 
 void

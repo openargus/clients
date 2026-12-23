@@ -50,10 +50,18 @@ print('PASS: both merge orders retain all three packets and the full interval')
 ipv6 = '2001:db8::1'
 data = mar + span + point + report(ipv6, 0) + report(ipv6, 0xffffffff)
 data += report(ipv6, 0x73666c30) + report(ipv6, b'sfl0') + report(ipv4, b'en0\0')
+# Check both inclusive ASCII limits and a DEL among otherwise printable bytes.
+data += report(ipv4, int.from_bytes(b'A ~Z', 'big')) + report(ipv4, 0x737f6c30)
 rows = read(data, 'srcid,inf')
 assert rows == [b'192.0.2.10/1,1', b'192.0.2.10/2147483649,2147483649',
                 b'2001:db8::1/0,0', b'2001:db8::1/4294967295,4294967295',
-                b'2001:db8::1/1936092208,1936092208', b'2001:db8::1/sfl0,sfl0',
-                b'192.0.2.10/en0,en0'], rows
-print('PASS: tagged IDs print as unsigned decimals; ordinary interface names are unchanged')
+                b'2001:db8::1/sfl0,sfl0', b'2001:db8::1/sfl0,sfl0',
+                b'192.0.2.10/en0,en0', b'192.0.2.10/A ~Z,A ~Z',
+                f'192.0.2.10/{0x737f6c30},{0x737f6c30}'.encode()], rows
+# The default fixed columns also fit a full IPv6 monitor ID and decimal suffix.
+long_ipv6 = '2001:abcd:1234:5678:9abc:def0:1234:5678'
+args = ['bin/ra', '-X', '-n', '-L-1', '-s', 'srcid,inf', '-r', '-']
+cols = subprocess.check_output(args, input=mar + report(long_ipv6, 0xffffffff), timeout=10).split()
+assert cols == [(long_ipv6 + '/4294967295').encode(), b'4294967295'], cols
+print('PASS: printable interfaces retain their names; tagged nonprintable IDs use unsigned decimal')
 PY
