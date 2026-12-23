@@ -217,4 +217,14 @@ same RFC 7464 output digest as the other inspector.
 The extracted legacy input matched the B001 SHA-256
 `f3282451d129c5e137a3a1db2b2e6a8107c72a8a78d30a3fcee594c11b95e8ad`.
 This completes the Linux handoff for the same pinned archive tested on macOS.
-The release reviewer's signoff remains open.
+
+## Reviewer decision
+
+On 2026-12-23 the maintainer accepted `argus-clients-5.2.0.rc.tar.gz` as the
+Argus Clients 5.2.0 release candidate and closed Phase 4. The accepted archive
+was built from clients commit `9d7a7a62c1394bf5e5981a6999ed8f8a6810abb2`
+and has SHA-256 `5face2ad1b4935e94a88b5ff213c2feac00175320ddf2d083c6debfd8ff4d476`.
+Commit `34acac8a` records the completed macOS arm64 and Linux x86_64 qualification.
+
+The agreed C07 post-release field check remains to observe mirrored traffic on
+an unnumbered bastion interface and match its flow's Transport ID to that interface.
