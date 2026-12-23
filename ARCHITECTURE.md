@@ -272,6 +272,12 @@ Argus clients provide a comprehensive suite of tools for flow data processing, a
 
 ## Language Bindings
 
+### From a sensor record to client output
+
+The shared reader validates a native record and decodes its data segment records (DSRs) into an in-memory flow. The two representations can differ. For example, direction correction can exchange endpoints and their counters in the decoded flow. The C and Python inspectors expose that decoded view alongside the original input bytes. The fidelity label `exact_native_v3_v5` describes those input bytes.
+
+Relay output follows the configured processing policy. In the qualified ARP reply example, `radium` forwarded the original 128-byte record with correction off and wrote a 124-byte corrected record with correction on. Both inspectors could still return the original 128 bytes when reading the input. [Original-input and relay verification](development/releases/5.2.0/phase3-modified-raw.md#original-input-acceptance)
+
 ### Python Library
 
 [`argusPython.Reader`](pythonlib/argusPython.i) uses the shared C client parser
@@ -448,15 +454,9 @@ real capture data (e.g. `ra`/`radump`/`radns` against a known-good `.argus` file
 
 ## Related Documentation
 
-- [argus.8](../man/man8/argus.8) - Daemon command reference
-- [argus.conf.5](../man/man5/argus.conf.5) - Configuration reference
-- [../ARCHITECTURE.md](../ARCHITECTURE.md) - Daemon architecture
-- [Release Notes](RELEASE_NOTES.md) - What's new and upgrade notes for Argus Clients 5.2.0
-- [INSTALL](INSTALL) - Build instructions
-- [CONTRIBUTING.md](CONTRIBUTING.md) - Development guidelines
-- [docs/decisions/0001-radsrs-wire-record-capture.md](docs/decisions/0001-radsrs-wire-record-capture.md) - raw record capture contract for radsrs
-
----
-
-*Last updated: 2026-12-04*
-*Argus Clients Version: 5.2.0*
+- [Argus sensor architecture](https://github.com/openargus/argus/blob/main/ARCHITECTURE.md)
+- [Client release notes and upgrade guidance](RELEASE_NOTES.md)
+- [Build instructions](INSTALL)
+- [Python Reader API and examples](pythonlib/README.md)
+- [Endpoint locality and migration](docs/locality.md)
+- [Record inspector usage](examples/radsrs/README)

@@ -4,9 +4,15 @@ For the complete commit history, see `git log` or <https://github.com/openargus/
 
 ---
 
-## Argus Clients 5.2.0 (2026-12-04)
+## Argus Clients 5.2.0 release candidate
 
-**Argus Clients 5.2.0** is a feature, security-hardening, and reliability release of the OpenArgus flow-analysis suite, released alongside **Argus 5.2.0**. It preserves full **Argus v3/v5** wire compatibility (`ARGUS_VERSION_5`, MAR `5.2`) while adding IEC 62439-3 Parallel Redundancy Protocol (PRP) decoding, filtering, and aggregation, flow creation-time (`ctime`) and total-duration (`tdur`) analytics, a lossless wire-and-canonical JSON inspector (`radsrs` in C and `pythonlib`), wire-preserving `radium` relay serialization, cleaned-up netspatial locality and group (`sgrp`/`dgrp`) labeling, and comprehensive parser/server security hardening backed by an automated regression and fuzzing test suite.
+Argus Clients 5.2 brings endpoint locality into flow analysis and gives Python programs direct access to the shared Argus reader. It also adds a per-record inspector, `radsrs`, alongside the existing field-oriented `ra` tools.
+
+- **Endpoint locality.** Operators can see which endpoint was assigned to the sensor, which was on-link, and which had no matching assignment. A qualified zero identifies an assigned address. When the sensor omits locality, a site can supply its own scores through `ralabel`. Existing archives retain their site-defined interpretation. [Locality and site policy](docs/locality.md)
+- **Python client development.** `argusPython.Reader` delivers records from files, stdin, or a live Argus feed to a Python callback. Applications can inspect individual records or request typed NumPy batches for analysis. The distributed `radsrs.py` is a working client built on this API. [Python guide](pythonlib/README.md) · [Client source](examples/radsrs/radsrs.py)
+- **Per-record inspection for people and software.** `radsrs` prints one JSON object per record with the header, DSRs in wire order, and decoded fields. An AI agent investigating a flow can use this output to check whether the sensor supplied a locality DSR and which endpoint qualifiers it set before interpreting a displayed zero. Other programs can consume the same JSON sequence incrementally from a live feed. [Inspector output guide](examples/radsrs/README)
+
+The fixes matter for everyday analysis too. `racluster` preserves distinct ICMPv6 echo identifiers and writes separate IPv4 matrix rows when VLAN is part of the aggregation key. The native file reader reports a truncated final record while delivering all complete records before it. The release also adds PRP accounting and supervision decoding, flow creation time, and total-duration analytics. [Compatibility register](development/releases/5.2.0/compatibility.md)
 
 ### Highlights & New Features
 
@@ -43,6 +49,12 @@ For the complete commit history, see `git log` or <https://github.com/openargus/
   - Enforced **fill-if-empty** semantics by default across `ralabel` locality (`RALABEL_LOCALITY_OVERWRITE=no`) and MaxMind GeoIP / GeoIP2 `GEO` and `ASN` labelers so upstream sensor or relay annotations are preserved unless explicit overwrite is configured.
   - Fixed `sgrp`/`dgrp` group regex matching (`-M group=...`), ARP target protocol address (`arp_tpa`) locality lookup, `:`-delimited `sgrp=`/`dgrp=` label extraction, and memory cleanup when printing group fields.
 
+### Encapsulation headers
+
+With `ARGUS_ENCAPS_CAPTURE=yes`, the sensor can include the encapsulation header bytes it parsed in a flow's Encapsulation DSR. Capture is off by default. The record carries a buffer for each observed direction when bytes are available. Both the 5.0.2 and 5.0.4 sensors already wrote these buffers. [5.0.2 sensor implementation](https://github.com/openargus/argus/blob/v5.0.2/argus/ArgusModeler.c#L2288) · [5.0.4 sensor implementation](https://github.com/openargus/argus/blob/v5.0.4/argus/ArgusModeler.c#L2387)
+
+In 5.2, `radsrs` and `radsrs.py` expose the byte lengths as `canonical.encaps.slen` and `dlen`, and the corresponding buffers as `sbuf_base64` and `dbuf_base64`. A missing buffer is JSON `null`. The `ra` fields `sencbuf` and `dencbuf` also display the source and destination buffers. The sensor release includes fixes for copying and serializing these headers. Further client-side interpretation of the captured headers is planned for future releases. [Inspector guide](examples/radsrs/README) · [Sensor encapsulation regression](https://github.com/openargus/argus/blob/47b2755/security-review/regression-tests/fixtures/encaps_capture.c)
+
 ### Security & Parser Hardening
 
 - **Disabled Unauthenticated Remote `FILE:` Command (`F-CL-49`)**: Disabled the `FILE:` control-channel command in the client/relay output server (`common/argus_output.c`) so remote connections to `radium` (or `argus`) cannot request arbitrary server-side file reads.
@@ -69,6 +81,10 @@ For the complete commit history, see `git log` or <https://github.com/openargus/
 
 ### Upgrade & Compatibility Notes
 
-1. **Wire Format & Interoperability**: Top-level framing remains `ARGUS_VERSION_5` (`0x05`) with generated MAR version `5.2`. `argus-clients` `5.2.0` reads legacy Argus v2/v3 and existing `5.0.x` archives and live streams transparently while decoding the new `5.2` `ARGUS_MAC_DSR_V2`, `ARGUS_NETWORK_SUBTYPE_PRP`, and `ARGUS_CONTEXT_DSR` extensions emitted by `argus` `5.2.0`.
+The qualified build retained v5 framing. On macOS arm64 and Linux x86_64, the installed C and Python inspectors each reconstructed the 5.0.4 sample archive byte for byte and processed 109,700 records in a single replay. [Release qualification and reviewer decision](development/releases/5.2.0/phase4-distribution.md#reviewer-decision)
+
+1. **Reading older archives.** The clients decode the 5.2 MAC, Network and Context extensions when present. Older records can lack information such as an ICMPv6 echo identifier or a flow creation timestamp. For an inspection labeled `exact_native_v3_v5`, `record.raw` contains the original native bytes even when the canonical view reflects a direction correction. A file ending partway through a record produces an EOF diagnostic; complete records remain readable.
 2. **`ralocality.conf` Format & Overwrite Defaults**: Netspatial locality configurations now follow `IP_Address  Locality_Score (0-255)  Group (optional)` without an inline `ASN` column (use `RALABEL_ASN` / MaxMind ASN databases for Autonomous System labeling), and default to fill-if-empty (`RALABEL_LOCALITY_OVERWRITE=no`). Set `RALABEL_LOCALITY_OVERWRITE=yes` in `ralocality.conf` if downstream `ralabel` stages should overwrite pre-existing `local` DSR scores.
 3. **Remote `FILE:` Command Disabled**: Downstream workflows that relied on the undocumented `FILE:` server command over a `radium` socket must switch to standard `-r` local archive reads or live streaming feeds.
+
+For symbolic locality display, select the profile that matches the source of the records. The default `site` profile retains the historical names. Numeric scores remain available under either profile. [Locality migration guide](docs/locality.md)
