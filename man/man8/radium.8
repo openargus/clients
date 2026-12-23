@@ -60,7 +60,7 @@ including zero. An unscored endpoint defaults to 2 when no rule matches, so
 classified flows carry both scores. Use \fByes\fP to replace scores on endpoints the classifier resolves.
 .PP
 The relay forwards numeric scores. Each downstream reader can select
-\fBRA_LOCALITY_DISPLAY=sensor\fP or \fBsite\fP (historical default) in its own
+\fBRA_LOCALITY_DISPLAY=sensor\fP (default) or \fBsite\fP (historical names) in its own
 \fBrarc\fP for symbolic \fBsloc::%s\fP and \fBdloc::%s\fP output. The v5
 record does not identify which scale produced its scores.
 .SH RADIUM SPECIFIC OPTIONS

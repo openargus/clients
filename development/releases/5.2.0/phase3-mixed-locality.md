@@ -2,7 +2,7 @@
 
 **Endpoint ordering and symbolic display passed on macOS arm64.** `rasort -m sloc` and `-m dloc`
 now sort qualified scores from 0 through 255 by default and from 255 through 0
-with `-v`. Readers can select sensor names explicitly; site names remain the default.
+with `-v`. The qualified build used site names by default. For the current display policy, see the [locality guide](../../../docs/locality.md#choose-how-to-display-a-score).
 
 ## Baseline and reproducer
 
@@ -82,7 +82,7 @@ with 128 instead of the blank values followed by zero. The patched build passed
 Set `RA_LOCALITY_DISPLAY=sensor` or `RA_LOCALITY_DISPLAY=site` in a reader resource
 file (`ra -X -F sensor.rarc` or `ra -X -F site.rarc`), or pass the setting with
 `-o`. It applies to `sloc::%s` and `dloc::%s`. Unformatted `sloc,dloc` stay numeric.
-Omitting the setting selects `site`.
+In the build tested below, omitting the setting selected `site`.
 
 | Selection | Symbol for a qualified score |
 | --- | --- |

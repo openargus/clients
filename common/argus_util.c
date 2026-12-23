@@ -2964,9 +2964,9 @@ RaParseResourceLine(struct ArgusParserStruct *parser, int linenum, char *optarg,
             if (mode == NULL || *mode == '\0')
                break;
             if (!strcasecmp(mode, "sensor"))
-               parser->RaPrintSensorLocality = 1;
+               parser->RaPrintSiteLocality = 0;
             else if (!strcasecmp(mode, "site"))
-               parser->RaPrintSensorLocality = 0;
+               parser->RaPrintSiteLocality = 1;
             else
                ArgusLog (LOG_ERR, "RA_LOCALITY_DISPLAY: expected sensor or site, got '%s'", mode);
             break;
@@ -3628,7 +3628,7 @@ RaClearConfiguration (struct ArgusParserStruct *parser)
    }
 
    parser->ArgusPrintEthernetVendors = 0;
-   parser->RaPrintSensorLocality = 0;
+   parser->RaPrintSiteLocality = 0;
    parser->RaAllocHashTableHeaders   = 0;
    parser->RaAllocArgusRecord        = 0;
    parser->ArgusCorrelateEvents      = 0;
@@ -15902,7 +15902,7 @@ ArgusFormatEndpointLocality (struct ArgusParserStruct *parser, char *buf, int lo
       sprintf (buf, "%d", locValue);
    else if (strcmp("%s", format))
       sprintf (buf, format, locValue);
-   else if (parser->RaPrintSensorLocality)
+   else if (!parser->RaPrintSiteLocality)
       sprintf (buf, "%s", sensor[locValue < 4 ? locValue : 4]);
    else if ((size_t)locValue < sizeof(site) / sizeof(site[0]))
       sprintf (buf, "%s", site[locValue]);

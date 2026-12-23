@@ -62,20 +62,25 @@ The shipped file assigns `5` to the broader `Company` range and to its `Internet
 
 ## Choose how to display a score
 
-`sloc` and `dloc` print numbers. For `sloc::%s` and `dloc::%s`, set `RA_LOCALITY_DISPLAY` in the reader's `rarc` (`-F`), or select it for one command with `-o`:
+`sloc` and `dloc` print numeric scores. Request `sloc::%s` and `dloc::%s` to print source and destination names. The 5.2 default is the `sensor` display profile:
+
+| Endpoint score | Default name |
+| --- | --- |
+| 0 | `me` |
+| 1 | `lan` |
+| 2 | `can` |
+| 3 | `man` |
+| 4–255 | `wan` |
 
 ```sh
-ra -X -o RA_LOCALITY_DISPLAY=sensor -n -r input.argus -c , -s 'saddr,daddr,sloc,dloc,sloc::%s,dloc::%s'
+ra -X -n -r input.argus -c , -s 'saddr,daddr,sloc,dloc,sloc::%s,dloc::%s'
 ```
 
-| `RA_LOCALITY_DISPLAY` | 0 | 1 | 2 | 3 | 4–5 | 6–255 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `sensor` | me | lan | can | man | wan | wan |
-| `site` (default, historical names) | `0` | wan | man | can | lan | numeric score |
+For archives produced with the historical site scale, set `RA_LOCALITY_DISPLAY=site` in the reader's `rarc` or pass `-o RA_LOCALITY_DISPLAY=site`. This profile prints `wan` for 1, `man` for 2, `can` for 3, and `lan` for 4 and 5. Other scores print numerically.
 
 A present locality DSR always gives two display values. For an older one-sided DSR, the reader keeps the qualified side and uses a matching locality rule or `2` for the missing side. With no DSR and no read-time match, the field stays blank. In `sensor` mode, `can` is the name for 2; it does not establish campus membership. In `site` mode, a score without a historical name prints as its number. The display setting does not change binary output, sorting, direction or classifier rules. `rasort -m sloc` and `-m dloc` order the numbers from low to high (`-v` reverses this), even when several numbers print as `wan`.
 
-Select the mode by the policy that produced the scores. For the historical names, keep `site`. For a custom site scale, keep the numeric columns and use the site's own legend. For mixed archives, render subsets of known origin separately, or use numeric output if provenance is unknown. A fill-only labeler can even leave a sensor score on one side and assign a site score to the other.
+Select the mode by the policy that produced the scores. For a custom site scale, keep the numeric columns and use the site's own legend. For mixed archives, render subsets of known origin separately, or use numeric output if provenance is unknown. A fill-only labeler can even leave a sensor score on one side and assign a site score to the other.
 
 ## Configure a rewrite and read it back
 

@@ -136,7 +136,7 @@ def main():
             legend[""] = ""
             expected = [[s, d, legend[s], legend[d]] for s, d in endpoints]
             check(read("ra", display_rc, fields=fields), expected)
-            if mode == "site":
+            if mode == "sensor":
                 check(read("ra", os.devnull, fields=fields), expected)
 
         # The fixture flow runs from 30.0.0.2 to 1.1.1.1. The final record
