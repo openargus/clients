@@ -1,6 +1,6 @@
 # B008/B009 · independent Linux qualification, 2026-12-23
 
-**C02, C06 and C18 passed. C01 passed display, grouping and rewrite; its file-to-file relay lost records intermittently.** No production code was changed. No installed Argus binaries were used.
+**C02, C06 and C18 passed. C01 passed display, grouping and rewrite; its file-to-file relay lost records intermittently.** The original qualification used unmodified build-tree binaries. The [file relay fix and verification](#file-relay-verification) follow the original reproducer.
 
 ## Provenance and build
 
@@ -69,6 +69,22 @@ for n in $(seq 1 20); do
     "$bin/ra" -X -L-1 -n -c , -s srcid,inf,spkts -r "out.$n" -- udp
 done
 ```
+
+### File relay verification
+
+Reproduced on `arc-argus01` with a clean archive of clients `581206ee`, `./configure` (default threads, no Python extension), `make -j8 -C common` and `make -j8 -C clients`. Used the build-tree `bin/ra` and `bin/radium` and an empty `HOME`. The 224-byte reproducer above matched the retained `relay-check/one.argus` byte for byte. In a fresh 20-run series all relays exited zero; seven wrote only the 128-byte initial MAR. On the original two-flow `subagents_1.inner` and `subagents_2.inner` files, three of ten IPv4 runs and four of ten IPv6 runs also wrote only the MAR.
+
+`ArgusInitOutput()` writes the relay's initial MAR directly. `RaProcessRecord()` copies the input flow to `ArgusOutputList` for the output worker. At EOF `RaParseComplete()` calls `ArgusCloseOutput()`, which sets `ARGUS_SHUTDOWN`. That value (`0x60`) satisfied the worker's `status & ARGUS_STOP` loop-exit test (`ARGUS_STOP` is `0x30`). If close won the race, the worker exited before `ArgusLoadList()` moved the queued flow to the writer. Joining the already-exiting worker did not drain the queue. The fix wakes the worker and makes it drain and write queued records after observing shutdown, before closing its clients.
+
+Built a second clean archive of `581206ee` with the `common/argus_output.c` fix and the same options (SHA-256 prefixes: `radium` `b0b9062a327b`, `ra` `8cf590065fa3`). Ran the reproducer above with fresh output names. Compared the complete list of non-MAR frames in each file with the input, in addition to reading `srcid,inf,spkts` with `ra`.
+
+| File-to-file check | Unpatched | Patched |
+| --- | --- | --- |
+| 224-byte input, default CPU affinity | 13/20 retained the flow | 200/200: exactly `192.0.2.10/2147483649,2147483649,1`; the 96-byte FAR matched the input |
+| Same command pinned to one CPU (`taskset -c 0`) | 2/20 retained the flow | 100/100: same row and bytes |
+| Original two-flow sensor fixtures | 7/10 IPv4 and 6/10 IPv6 retained both flows | 32/32 **per family** retained both IDs, packet counts 2/1 and input flow bytes in order |
+
+Repeated the unpaced registry replay from the retained pcaps using the original `7ee3d982` sensor and `argus.conf`, then the patched `ra -w` inner-flow filter and file relay. Both families matched the original sensor FARs. The [focused regression](../../../security-review/regression-tests/test_radium_file_eof.sh) failed on the unpatched binary (run 8: no row, 128 bytes); `sh security-review/regression-tests/test_radium_file_eof.sh` passed all 32 fresh files on the patched default build and with `./configure --without-threads` (focused `ra` and `radium` targets). The staged Linux commands from `make -C clients install DESTDIR="$stage"` also passed the one-flow check outside the build tree.
 
 ## C06 and C18 · cache, hash and accounting
 

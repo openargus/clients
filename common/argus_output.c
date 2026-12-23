@@ -3322,24 +3322,25 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 void
 ArgusCloseOutput(struct ArgusOutputStruct *output)
 {
-#if defined(ARGUS_THREADS)
-   void *retn = NULL;
+   if (output == NULL)
+      return;
 
 #ifdef ARGUSDEBUG
-   if (output->ArgusOutputList != NULL)
-      ArgusDebug (1, "ArgusCloseOutput() scheduling closure after %d records", output->ArgusInputList->count + output->ArgusOutputList->count);
-   else
-      ArgusDebug (1, "ArgusCloseOutput() closing", output->ArgusOutputList->count);
+   ArgusDebug (1, "ArgusCloseOutput() scheduling closure");
 #endif
 
+   MUTEX_LOCK(&output->lock);
    output->status |= ARGUS_SHUTDOWN;
-   if (output != NULL) 
-      pthread_join(output->thread, &retn);
-#else
-   if (output != NULL) {
-      output->status |= ARGUS_SHUTDOWN;
-      ArgusOutputProcess(output);
+   MUTEX_UNLOCK(&output->lock);
+#if defined(ARGUS_THREADS)
+   if (output->ArgusOutputList != NULL) {
+      pthread_mutex_lock(&output->ArgusOutputList->lock);
+      pthread_cond_signal(&output->ArgusOutputList->cond);
+      pthread_mutex_unlock(&output->ArgusOutputList->lock);
    }
+   pthread_join(output->thread, NULL);
+#else
+   ArgusOutputProcess(output);
 #endif /* ARGUS_THREADS */
 
 #ifdef ARGUSDEBUG
@@ -3389,15 +3390,17 @@ ArgusOutputStatusTime(struct ArgusOutputStruct *output)
 }
 
 static int
-__output_is_active(const struct ArgusOutputStruct * const output)
+__output_is_active(struct ArgusOutputStruct *output)
 {
+   int active;
+
    if (output == NULL)
       return 0;
 
-   if (output->status & ARGUS_STOP)
-      return 0;
-
-   return 1;
+   MUTEX_LOCK(&output->lock);
+   active = !(output->status & ARGUS_STOP);
+   MUTEX_UNLOCK(&output->lock);
+   return active;
 }
 
 static int
@@ -3581,6 +3584,7 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
                      const char * const caller)
 {
    struct timeval ArgusUpDate = {0, 50000}, ArgusNextUpdate = {0,0};
+   int active = 1;
    int count;
    void *retn = NULL;
 
@@ -3604,13 +3608,16 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
       output->ListenNotify[0] = output->ListenNotify[1] = -1;
    }
 
-   while (!(output->status & ARGUS_STOP)) {
+   while (active) {
 #else
    {
 #endif
       struct ArgusListStruct *list = NULL;
       struct ArgusRecordStruct *rec = NULL;
 
+      /* A close request means the producer has finished. Drain one full pass
+       * after observing it, before closing clients or exiting the worker. */
+      active = __output_is_active(output);
       if (output && ((list = output->ArgusOutputList) != NULL)) {
          gettimeofday (&output->ArgusGlobalTime, 0L);
 
@@ -3656,13 +3663,15 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
          /* FIXME: Need to generate a Status MAR if live interface */
          /* FIXME: Need to also generate a V3 MAR if there are any v3 clients */
 
-         if ((*portnum != 0) && ArgusOutputStatusTime(output)) {
+         if (active && (*portnum != 0) && ArgusOutputStatusTime(output)) {
             if ((rec = ArgusGenerateStatusMarRecord(output, ARGUS_STATUS, ARGUS_VERSION)) != NULL) 
                ArgusPushBackList(list, (struct ArgusListRecord *)rec, ARGUS_LOCK);
          }
 
-         while (output->ArgusOutputList && !(ArgusListEmpty(output->ArgusOutputList))) {
-            ArgusLoadList(output->ArgusOutputList, output->ArgusInputList);
+         for (;;) {
+            ArgusLoadList(list, output->ArgusInputList);
+            if (ArgusListEmpty(output->ArgusInputList))
+               break;
 
             while ((rec = (struct ArgusRecordStruct *) ArgusPopFrontList(output->ArgusInputList, ARGUS_LOCK)) != NULL) {
                u_int seqnum = 0;
@@ -3833,7 +3842,7 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
 
             for (i = 0; i < output->ArgusClients->count; i++) {
                if ((client->fd != -1) && (client->sock != NULL)) {
-                  if ((output->status & ARGUS_STOP) || (output->status & ARGUS_SHUTDOWN)) {
+                  if (!active) {
 #ifdef ARGUSDEBUG
                      ArgusDebug(1, "%s/%s() draining queue\n", caller, __func__);
 #endif
@@ -3897,7 +3906,8 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
 #endif
 
 #if defined(ARGUS_THREADS)
-         if (ArgusListEmpty(list)) {
+         pthread_mutex_lock(&list->lock);
+         if (ArgusListEmpty(list) && __output_is_active(output)) {
             struct timeval tvp;
             struct timespec tsbuf, *ts = &tsbuf;
 
@@ -3905,14 +3915,13 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
             ts->tv_sec = tvp.tv_sec;
             ts->tv_nsec = tvp.tv_usec * 1000;
             ts->tv_nsec += 20000000;
-            if (ts->tv_nsec > 1000000000) {
+            if (ts->tv_nsec >= 1000000000) {
                ts->tv_sec++;
                ts->tv_nsec -= 1000000000;
             }
-            pthread_mutex_lock(&list->lock);
             pthread_cond_timedwait(&list->cond, &list->lock, ts);
-            pthread_mutex_unlock(&list->lock);
          }
+         pthread_mutex_unlock(&list->lock);
 #endif
 
       } else {
@@ -3925,11 +3934,7 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
          nanosleep (ts, NULL);
 #endif
       }
-#if !defined(ARGUS_THREADS)
    }
-#else
-   }
-#endif /* ARGUS_THREADS */
 
    if (output->status & ARGUS_SHUTDOWN) {
       struct ArgusClientData *client;
