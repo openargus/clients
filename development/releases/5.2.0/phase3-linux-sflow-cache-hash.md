@@ -1,6 +1,6 @@
 # B008/B009 · independent Linux qualification, 2026-12-23
 
-**C02, C06 and C18 passed. C01 passed display, grouping and rewrite; its file-to-file relay lost records intermittently.** The original qualification used unmodified build-tree binaries. The [file relay fix and verification](#file-relay-verification) follow the original reproducer.
+**C01, C02, C06 and C18 passed on arc-argus01.** The original C01 file-to-file relay lost records intermittently. The [committed-fix rerun](#committed-fix-rerun) closes that Linux relay item; the original failure and reproducer are retained below.
 
 ## Provenance and build
 
@@ -56,7 +56,7 @@ The focused regression passed both checks. On the original sensor fixtures, `ra 
 
 **C02 PASS:** split `subagents_1.inner` at wire record boundaries; kept the 128-byte MAR first, followed by the 104- and 96-byte flow records in each order. For each file ran `"$bin/racluster" -X -m saddr daddr proto sport dport -r "$order" -w "$order.merged"`, then `"$bin/ra" -X -u -p6 -n -L-1 -c , -s stime,ltime,spkts -r "$order.merged" -- udp`. Both gave exactly one row: `1.000000,1.003000,3`.
 
-## C01 file relay · open discrepancy
+## C01 file relay · original discrepancy
 
 The two-flow IPv4 relay exited 0 but wrote only its 128-byte initial MAR. Reduced to one flow by keeping the input MAR and last 96-byte FAR. With this same 224-byte input and fresh output names, all 20 `radium` processes exited 0. The direct read and 14 relays returned `192.0.2.10/2147483649,2147483649,1`; six relays (1, 10, 11, 13, 18, 19) wrote only the header and returned no UDP row. This is missing output, not a misrendered interface. No live TCP connection was involved. Exact one-flow reproducer (use a fresh directory each time):
 
@@ -85,6 +85,20 @@ Built a second clean archive of `581206ee` with the `common/argus_output.c` fix 
 | Original two-flow sensor fixtures | 7/10 IPv4 and 6/10 IPv6 retained both flows | 32/32 **per family** retained both IDs, packet counts 2/1 and input flow bytes in order |
 
 Repeated the unpaced registry replay from the retained pcaps using the original `7ee3d982` sensor and `argus.conf`, then the patched `ra -w` inner-flow filter and file relay. Both families matched the original sensor FARs. The [focused regression](../../../security-review/regression-tests/test_radium_file_eof.sh) failed on the unpatched binary (run 8: no row, 128 bytes); `sh security-review/regression-tests/test_radium_file_eof.sh` passed all 32 fresh files on the patched default build and with `./configure --without-threads` (focused `ra` and `radium` targets). The staged Linux commands from `make -C clients install DESTDIR="$stage"` also passed the one-flow check outside the build tree.
+
+### Committed fix rerun
+
+**PASS — Linux C01 file relay closed, 2026-12-23.** On `arc-argus01` (Ubuntu 24.04.5 LTS, x86_64), tested a clean `git archive` of clients `44245836da1c45262faa24706a4017b385e0c596`, not the locally patched parent. Both source checkouts were clean at the start. Ran `./configure && make -j8 -C common && make -j8 -C clients` with default threads. Used only the exported tree's `bin/radium` and `bin/ra` (SHA-256 prefixes `b0b9062a327b` and `8cf590065fa3`), empty `HOME`, and `/usr/bin/python3` 3.12.3 for the comparison. No Python extension or live TCP connection was used.
+
+| Original input (SHA-256 prefix) | Expected rows (`srcid,inf,spkts`), in order | Observed |
+| --- | --- | --- |
+| 224-byte `one.argus` (`15cf89a0fc72`) | `192.0.2.10/2147483649,2147483649,1` | 200/200 with default affinity; 100/100 with `taskset -c 0` |
+| `subagents_1.inner` (`d03be9b635f4`) | `192.0.2.10/1,1,2`; `192.0.2.10/2147483649,2147483649,1` | 32/32 retained both IPv4 sub-agents |
+| `subagents_2.inner` (`d036bec5b7d0`) | `2001:db8::1/sfl0,sfl0,2`; `2001:db8::1/4294967295,4294967295,1` | 32/32 retained both IPv6 sub-agents |
+
+For each run, checked that the output path did not exist, ran `"$bin/radium" -X -P 0 -r "$input" -w "$output"`, then read **all** flow rows with `"$bin/ra" -X -L-1 -n -c , -s srcid,inf,spkts -r "$output"`. Every relay exited zero. Independently walked the length-prefixed records: the complete ordered list of non-MAR frames in every output matched its input byte for byte. No missing, duplicate or extra flows.
+
+Replayed both original unpaced `subagents_{1,2}.pcap` files with the retained sensor `7ee3d982` (`-X -F argus.conf -S 60 -P 0 -r sflow:PCAP -w FILE`). Filtered with the newly built `ra -X -r FILE -w INNER -- src net 10.0.0.0/8` and relayed each once: both fresh inner files and relays matched the original two FARs per family. `sh security-review/regression-tests/test_radium_file_eof.sh` separately passed 32/32 fresh outputs. Build log, comparison script, outputs and `verification.log` are retained in `/tmp/c01-final.dGtQRz` on this host. No macOS result is claimed.
 
 ## C06 and C18 · cache, hash and accounting
 
