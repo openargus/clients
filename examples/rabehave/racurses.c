@@ -193,7 +193,7 @@ void ArgusDrawWindow(struct ArgusWindowStruct *);
 int ArgusFetchWindowData(struct ArgusWindowStruct *);
 
 #if defined(ARGUS_CURSES)
-#include "../racurses_input.h"
+#include <racurses_input.h>
 
 void RaUpdateHeaderWindow(WINDOW *);
 void RaUpdateDebugWindow(WINDOW *);
@@ -390,7 +390,7 @@ ArgusProcessCursesInput(void *arg)
    ArgusProcessCursesInputInit(RaStatusWindow);
 
    while (!ArgusCloseDown && !ArgusWindowClosing && !ArgusParser->RaParseDone) {
-      if (RaCursesInputReady(ArgusParser, 100)) {
+      if (RaCursesInputReady(ArgusParser, 100, NULL)) {
          if ((ch = wgetch(RaStatusWindow)) != ERR) {
             RaInputStatus = ArgusProcessCommand (ArgusParser, RaInputStatus, ch);
          } else {
@@ -1677,7 +1677,7 @@ ArgusProcessEscape(WINDOW *win, int status, int ch)
    int escbuf[16];
 
    bzero(escbuf, sizeof(escbuf));
-   while (eindex < 2 && RaCursesInputReady(ArgusParser, 100)) {
+   while (eindex < 2 && RaCursesInputReady(ArgusParser, 100, NULL)) {
       if ((ch = wgetch(RaStatusWindow)) == ERR)
          break;
       escbuf[eindex++] = ch;
@@ -3604,7 +3604,7 @@ argus_getch_function(FILE *file)
 {
    int ch = wgetch(RaStatusWindow);
    if (ch == ERR) {
-      RaCursesInputReady(ArgusParser, 0);
+      RaCursesInputReady(ArgusParser, 0, NULL);
       return EOF;
    }
    return ch;
@@ -3617,7 +3617,7 @@ argus_readline_timeout(void)
    int retn = 0;
 
    /* Readline may keep running its event hook at EOF without asking for a key. */
-   RaCursesInputReady(ArgusParser, 0);
+   RaCursesInputReady(ArgusParser, 0, NULL);
    if (ArgusParser->RaParseDone) {
 #if defined(HAVE_DECL_RL_DONE) && HAVE_DECL_RL_DONE
       rl_done = 1;

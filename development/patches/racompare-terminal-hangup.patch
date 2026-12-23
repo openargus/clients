@@ -1,9 +1,18 @@
 Terminal hangup fix for the optional examples/racompare sources, which are
 not part of the 5.2 release tree. The archived racurses.c and raclient.c
-match clients revision 3c51a132. From a tree containing examples/racompare:
+match clients revision 3c51a132. From a clients tree containing
+include/racurses_input.h and the archived examples/racompare sources:
 
     git apply development/patches/racompare-terminal-hangup.patch
 
+--- a/examples/racompare/Makefile.in
++++ b/examples/racompare/Makefile.in
+@@ -93,3 +93,5 @@
+ all: $(PROGS)
+
++racurses.o: $(srcdir)/../../include/racurses_input.h
++
+ $(INSTALLBIN)/racompare: $(OBJ) $(LIB)
 --- a/examples/racompare/raclient.c
 +++ b/examples/racompare/raclient.c
 @@ -1567,2 +1567,4 @@
@@ -13,39 +22,22 @@ match clients revision 3c51a132. From a tree containing examples/racompare:
        nanosleep (&ts, NULL);
 --- a/examples/racompare/racurses.c
 +++ b/examples/racompare/racurses.c
-@@ -203,2 +203,21 @@
+@@ -203,2 +203,4 @@
  #if defined(ARGUS_CURSES)
-+#include <poll.h>
-+
-+/* At terminal hangup poll may return both POLLIN and POLLHUP. */
-+static int
-+RaCursesInputReady(struct ArgusParserStruct *parser, int timeout_ms)
-+{
-+   struct pollfd keyboard = { STDIN_FILENO, POLLIN, 0 };
-+   int status = poll(&keyboard, 1, timeout_ms);
-+
-+   if (status < 0 && (errno == EINTR || errno == EAGAIN))
-+      return 0;
-+   if (status < 0 || (keyboard.revents & (POLLHUP | POLLERR | POLLNVAL))) {
-+      parser->RaParseDone = 1;
-+      ArgusCloseDown = 1;
-+      return 0;
-+   }
-+   return (keyboard.revents & POLLIN) != 0;
-+}
++#include <racurses_input.h>
 +
  void RaUpdateHeaderWindow(WINDOW *);
-@@ -227,3 +246,3 @@
+@@ -227,3 +229,3 @@
 
 -   while (!done) {
 +   while (!done && !ArgusCloseDown) {
        struct timeval tvbuf, *tvp = &tvbuf;
-@@ -382,4 +401,2 @@
+@@ -382,4 +384,2 @@
  {
 -   struct timeval tvbuf, *tvp = &tvbuf;
 -   fd_set in;
     int ch;
-@@ -388,7 +405,4 @@
+@@ -388,7 +388,4 @@
 
 -   tvp->tv_sec = 0; tvp->tv_usec = 100000;
 -
@@ -53,13 +45,13 @@ match clients revision 3c51a132. From a tree containing examples/racompare:
 -      FD_ZERO(&in); FD_SET(0, &in);
 -      while (!ArgusWindowClosing && (select(1, &in, 0, 0, tvp) > 0)) {
 +   while (!ArgusCloseDown && !ArgusWindowClosing) {
-+      if (RaCursesInputReady(ArgusParser, 100)) {
++      if (RaCursesInputReady(ArgusParser, 100, &ArgusCloseDown)) {
           if ((ch = wgetch(RaStatusWindow)) != ERR) {
-@@ -399,3 +413,2 @@
+@@ -399,3 +396,2 @@
        }
 -      tvp->tv_sec = 0; tvp->tv_usec = 10000;
     }
-@@ -1722,15 +1735,10 @@
+@@ -1722,15 +1718,10 @@
  #if defined(ARGUS_READLINE)
 -   struct timeval tvbuf, *tvp = &tvbuf;
     int eindex = 0;
@@ -74,12 +66,12 @@ match clients revision 3c51a132. From a tree containing examples/racompare:
 -         escbuf[eindex++] = ch;
 -      }
 -      FD_ZERO(&in); FD_SET(0, &in);
-+   while (eindex < 2 && RaCursesInputReady(ArgusParser, 100)) {
++   while (eindex < 2 && RaCursesInputReady(ArgusParser, 100, &ArgusCloseDown)) {
 +      if ((ch = wgetch(RaStatusWindow)) == ERR)
 +         break;
 +      escbuf[eindex++] = ch;
     }
-@@ -3670,7 +3678,8 @@
+@@ -3670,7 +3661,8 @@
  {
 -   int retn = wgetch(RaStatusWindow);
 -   if (retn  != ERR) {
@@ -88,16 +80,16 @@ match clients revision 3c51a132. From a tree containing examples/racompare:
 -      return -1;
 +   int ch = wgetch(RaStatusWindow);
 +   if (ch == ERR) {
-+      RaCursesInputReady(ArgusParser, 0);
++      RaCursesInputReady(ArgusParser, 0, &ArgusCloseDown);
 +      return EOF;
 +   }
 +   return ch;
  }
-@@ -3682,2 +3691,11 @@
+@@ -3682,2 +3674,11 @@
     int retn = 0;
 +
 +   /* Readline may keep running its event hook at EOF without asking for a key. */
-+   RaCursesInputReady(ArgusParser, 0);
++   RaCursesInputReady(ArgusParser, 0, &ArgusCloseDown);
 +   if (ArgusCloseDown) {
 +#if defined(HAVE_DECL_RL_DONE) && HAVE_DECL_RL_DONE
 +      rl_done = 1;
@@ -105,7 +97,7 @@ match clients revision 3c51a132. From a tree containing examples/racompare:
 +      return 0;
 +   }
 
-@@ -3783,3 +3801,8 @@
+@@ -3783,3 +3784,8 @@
 
 -   if ((line = readline(NULL)) != NULL) {
 +   line = readline(NULL);
@@ -115,7 +107,7 @@ match clients revision 3c51a132. From a tree containing examples/racompare:
 +   }
 +   if (line != NULL) {
        int linenum = RaWindowCursorY;
-@@ -3887,2 +3910,5 @@
+@@ -3887,2 +3893,5 @@
 
 +   if (ArgusCloseDown)
 +      return;

@@ -13,7 +13,7 @@ The registry capture sends the same inner five-tuple from two sub-agents at the 
 
 Verified both numeric IDs and counts from the original Transport DSRs after `ra -w` and after `racluster -m srcid saddr daddr proto sport dport`. Both rewrites retained the two distinct keys. Without srcid, the IPv4 flows merged into one three-packet aggregate as expected.
 
-**Pre-fix display.** With `ra -X -n -c , -s srcid,inf`, ID 1 rendered as an empty `inf`, `0x80000001` produced a non-text byte, and `0x73666c30` rendered as `sfl0`. The intended display keeps `sfl0`: four printable ASCII bytes are an interface name even when the sensor sets `ARGUS_SFLOW_SUBAGENT` (Transport subtype bit `0x04`). Other tagged words display as network-order unsigned integers. The same rule applies to the `srcid` suffix. Untagged interface names can be NUL-padded.
+**Pre-fix display.** With `ra -X -n -c , -s srcid,inf`, ID 1 rendered as an empty `inf`, `0x80000001` produced a non-text byte, and `0x73666c30` rendered as `sfl0`. The intended display keeps `sfl0`: the field is four bytes wide and needs no terminating NUL. All four printable ASCII characters are displayed even when the sensor sets `ARGUS_SFLOW_SUBAGENT` (Transport subtype bit `0x04`). Other tagged words display as network-order unsigned integers. The same rule applies to the `srcid` suffix. Untagged interface names can be NUL-padded.
 
 ## C02 · Capture time and aggregation
 
