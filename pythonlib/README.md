@@ -1,14 +1,15 @@
 # Argus Python library
 
-`argusPython.Reader` provides a binary path from a native Argus file, standard
-input, or a live Argus TCP feed to NumPy. The Argus Clients 5.2 C parser
-decodes records inside your Python process. You choose what your callback
-receives:
+`argusPython` is the Python module supplied with Argus Clients. It lets a Python program read native Argus records from an archive, a pipe, or a live sensor or `radium` feed. It uses the same C parser as the command-line clients and delivers the results directly to your Python code.
 
-| If you need to… | Use | What you get |
+`Reader` is a class in that module. After `import argusPython`, the expression `argusPython.Reader()` creates a reader. Your program gives the reader an input and a function to call as records arrive. There are two ways to receive the data:
+
+| Reader method | What your function receives | Typical use |
 | --- | --- | --- |
-| Sum counters, select rows, or build features | `run_batches(callback)` | Selected fields written directly into typed NumPy arrays, with optional wire bytes. No `ra` subprocess, CSV export, or JSON parsing. |
-| Inspect a record, including fields without NumPy columns | `run(callback)` | One `Record` with its raw bytes when available, a wire-fidelity label, and the same decoded JSON entry as `radsrs`. |
+| `reader.run(function)` | One `argusPython.Record` at a time, with decoded JSON, a fidelity label, and the original bytes when available | Inspect a flow's individual data segment records (DSRs), as the Python `radsrs.py` client does |
+| `reader.run_batches(function)` | An `argusPython.RecordBatch` containing the selected NumPy columns | Sum traffic counters or analyze many flows at once |
+
+Both methods run until the input ends or an error occurs. On normal completion they return the number of records delivered. Using a reader in a `with` block closes it when the block ends.
 
 ## Build and install
 
@@ -32,10 +33,42 @@ built by `make`; use the same Python interpreter to build, install, and import
 it. Outside a virtual environment, `make -C pythonlib install-user` installs
 into that interpreter's user site-packages.
 
-## Quick start: count bytes in the bundled capture
+## Example 1. Read UDP records from an archive
 
-Run this from the same top-level directory. The [sample capture](test/argus.2024.01.09.out)
-is a native Argus file included in the distribution. The callback uses NumPy's
+Run the examples from the top-level Argus Clients directory after installing the module. This first example reads the [bundled archive](test/argus.2024.01.09.out) and saves one JSON entry for each matching UDP record. The reader calls `save_record` once per match.
+
+```python
+import argusPython
+
+with argusPython.Reader(filter="udp") as reader, open("udp.jsonseq", "wb") as output:
+    def save_record(record):
+        output.write(record.json_seq)
+
+    reader.add_file("pythonlib/test/argus.2024.01.09.out")
+    count = reader.run(save_record)
+
+print(f"Wrote {count} UDP records to udp.jsonseq")
+```
+
+With the bundled archive, this prints `Wrote 7541 UDP records to udp.jsonseq`.
+Each `record.json_seq` is one framed RFC 7464 JSON entry with the wire record,
+its DSRs in wire order, and the canonical decoded view.
+Writing entries consecutively produces the same JSON text sequence as
+`bin/radsrs -X -r pythonlib/test/argus.2024.01.09.out -- udp`.
+The [Python `radsrs` example](../examples/radsrs/radsrs.py) uses this callback
+for files, stdin, and TCP feeds.
+
+If you need the binary record itself, `record.raw` is a Python `bytes` copy
+when available, otherwise `None`. Check `record.fidelity`: `exact_native_v3_v5`
+means the bytes are the validated original native v3/v5 record. Fidelity
+describes only the raw bytes: the canonical view in `record.json_seq` and the
+decoded batch columns can reflect corrections, including a change of direction.
+A derived record may also have bytes. The same distinction applies to
+`batch.raw(i)`; look up the row's numeric `fidelity` in `RecordBatch.fidelity_labels`.
+
+## Example 2. Sum byte counts with NumPy
+
+The callback uses NumPy's
 masked sum to count source and destination bytes only on records that have
 traffic counters. It requests just the three arrays it uses.
 
@@ -64,6 +97,8 @@ With the default batch size, the whole sample fits in one batch:
 35958086894 source bytes, 47450910766 destination bytes
 ```
 
+## Reading live traffic or standard input
+
 **To use a live feed**, replace the `add_file(...)` line with
 `reader.add_server("argus-tcp://localhost:561")`, using your sensor or relay
 address. For a pipe carrying uncompressed Argus records, use `reader.add_stdin()`.
@@ -79,7 +114,7 @@ after the run, before leaving the `with` block.
 ## What reaches NumPy?
 
 `Reader.default_fields` lists the selectable fields in the `argus.python/1`
-batch schema. Each numeric column is a one-dimensional NumPy array:
+batch schema. Each numeric column is a one-dimensional NumPy array.
 
 | Fields | NumPy type | Meaning |
 | --- | --- | --- |
@@ -106,37 +141,9 @@ or `None` if the bytes are unavailable for that row. `max_bytes` limits this
 raw buffer (default 8 MiB), not total memory. Batches remain usable after the
 callback returns; process and release each one to keep memory use bounded.
 
-## Inspect individual records with `run()`
-
-For example, to save the decoded UDP records from the same capture:
-
-```python
-from argusPython import Reader
-
-with Reader(filter="udp") as reader, open("udp.jsonseq", "wb") as output:
-    reader.add_file("pythonlib/test/argus.2024.01.09.out")
-    reader.run(lambda record: output.write(record.json_seq))
-```
-
-Each `record.json_seq` is one framed RFC 7464 JSON entry with the wire record,
-its data-specific records (DSRs) in wire order, and the canonical decoded view.
-Writing entries consecutively produces the same JSON text sequence as
-`bin/radsrs -X -r pythonlib/test/argus.2024.01.09.out -- udp`.
-The [Python `radsrs` example](../examples/radsrs/radsrs.py) uses this callback
-for files, stdin, and TCP feeds.
-
-If you need the binary record itself, `record.raw` is a Python `bytes` copy
-when available, otherwise `None`. Check `record.fidelity`: `exact_native_v3_v5`
-means the bytes are the validated original native v3/v5 record. Fidelity
-describes only the raw bytes: the canonical view in `record.json_seq` and the
-decoded batch columns can reflect corrections, including a change of direction.
-A derived record may also have bytes. The same distinction applies to
-`batch.raw(i)`; look up the row's numeric `fidelity` in `RecordBatch.fidelity_labels`.
-
 ## Runtime and compatibility
 
-- Both run methods deliver records in input order and return the number of
-  records delivered. A final partial batch is delivered at end of input.
+- Records arrive in input order. At end of input the reader delivers the final partial batch.
 - Only one run can be active per process because the C parser has global
   state. Do not mix an active `Reader` with the legacy parser APIs.
 - Use trusted, uncompressed Argus input in-process. For untrusted or malformed
