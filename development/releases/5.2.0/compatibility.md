@@ -151,6 +151,26 @@ On macOS arm64, used the [B010 clean builds](phase3-transport-ipv6.md) of sensor
 
 Checked each initial 128-byte MAR at file bytes 108–123: the indicated ASCII bytes followed by zeroes throughout the 16-byte union. Every Transport DSR had the corresponding four-byte ID, zero-padded for short names. Used `ra -X -n -L-1 -c , -s srcid,inf -r FILE -- ipv6` on the original, an ra rewrite, and default-key racluster output. All retained the expected ID and capture interface bcap (14 original flows, 14 rewritten, six aggregates in each run). Both radsrs commands produced identical JSON sequences for all 15 files, and the original records reconstructed each corresponding input. The xy.local case distinguishes suffix removal before truncation from simply taking four characters.
 
+## B013 · macOS terminal input
+
+On 2026-12-23 the [Intel regression run](https://github.com/openargus/clients/actions/runs/51469127759/job/159053529637)
+at `22de0e90` passed 17 of 18 scripts. The terminal hangup test timed out
+waiting for the colon prompt. Homebrew installed GNU Readline outside the
+default search path. Configure found the SDK compatibility header and
+reported both `rl_event_hook` and `rl_done` absent.
+
+Reproduced with the macOS 27.3 arm64 SDK headers and libedit using a separate
+prefix for `./configure --with-readline="$prefix"`. For each clean export,
+ran `make -j4` and `sh security-review/regression-tests/test_curses_hangup.sh`
+with the retained `valid_v5_record.argus` fixture. The same test passed with
+GNU Readline 8.3.6 and with `--without-readline`.
+
+After updating detection, plain `./configure` selected Homebrew GNU Readline
+and the SDK-only control selected built-in curses input. Both builds passed
+the existing hangup and interactive quit checks for ratop and rabehave.
+The macOS regression job also checks that GNU Readline and its event hook
+are enabled so it continues to cover interactive prompts.
+
 ## Client qualification register
 
 For each case record the reader command, input, configuration, binary revision, expected and observed values, and finding or verification reference. Keep earlier observations when rerunning. Locality qualification includes per-endpoint presence, score ordering, legacy policy migration and default correction through ralabel and radium.

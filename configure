@@ -5530,8 +5530,17 @@ fi
                 LDFLAGS="${save_LDFLAGS} -L/opt/local/lib"
                 ;;
         darwin*)
-                                CPPFLAGS="${saved_CPPFLAGS} -I/usr/local/include"
-                LDFLAGS="${save_LDFLAGS} -L/usr/local/lib"
+                                ra_readline_prefix=/usr/local
+                if test "$cross_compiling" = no && command -v brew >/dev/null 2>&1; then
+                  ra_brew_readline=$(brew --prefix readline 2>/dev/null)
+                  if test -n "$ra_brew_readline" &&
+                     test -r "$ra_brew_readline/include/readline/readline.h" &&
+                     test -r "$ra_brew_readline/lib/libreadline.dylib"; then
+                    ra_readline_prefix=$ra_brew_readline
+                  fi
+                fi
+                CPPFLAGS="${saved_CPPFLAGS} -I${ra_readline_prefix}/include"
+                LDFLAGS="${saved_LDFLAGS} -L${ra_readline_prefix}/lib"
                 ;;
         esac
      fi
@@ -5694,7 +5703,17 @@ fi
 
 done
 
-     if test "$ac_cv_found_readline" != no; then
+               ra_builtin_input=no
+     case "$target_os" in
+       darwin*)
+         if test "$ac_cv_have_decl_rl_event_hook" != yes || test "$ac_cv_have_decl_rl_done" != yes; then
+           { printf '%s\n' "$as_me:${as_lineno-$LINENO}: GNU Readline hooks unavailable, using built-in curses input" >&5
+printf '%s\n' "$as_me: GNU Readline hooks unavailable, using built-in curses input" >&6;}
+           ra_builtin_input=yes
+         fi
+         ;;
+     esac
+     if test "$ac_cv_found_readline" != no && test "$ra_builtin_input" = no; then
        V_READLINE="${LDFLAGS} -lreadline"
        V_READLINE_INCLS="${CPPFLAGS} $V_READLINE_INCLS"
 
@@ -5705,7 +5724,8 @@ printf '%s\n' "#define ARGUS_READLINE /**/" >>confdefs.h
        LDFLAGS=$saved_LDFLAGS
        CPPFLAGS=$saved_CPPFLAGS
 
-       ac_fn_c_check_header_compile "$LINENO" "editline/readline.h" "ac_cv_header_editline_readline_h" "$ac_includes_default"
+       if test "$ra_builtin_input" = no; then
+         ac_fn_c_check_header_compile "$LINENO" "editline/readline.h" "ac_cv_header_editline_readline_h" "$ac_includes_default"
 if test "x$ac_cv_header_editline_readline_h" = xyes
 then :
   { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for el_init in -ledit" >&5
@@ -5761,12 +5781,11 @@ fi
 
 fi
 
-
-       if test "$ac_cv_found_el_init" = yes; then
+         if test "$ac_cv_found_el_init" = yes; then
 
 printf '%s\n' "#define ARGUS_EDITLINE /**/" >>confdefs.h
 
-            { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for history_init in -ledit" >&5
+           { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for history_init in -ledit" >&5
 printf %s "checking for history_init in -ledit... " >&6; }
 if test ${ac_cv_lib_edit_history_init+y}
 then :
@@ -5817,12 +5836,13 @@ else case e in #(
 esac
 fi
 
-            if test "$ac_cv_found_history_init" != no; then
+           if test "$ac_cv_found_history_init" != no; then
 
 printf '%s\n' "#define ARGUS_HISTORY /**/" >>confdefs.h
 
-            fi
-            V_READLINE="-ledit"
+           fi
+           V_READLINE="-ledit"
+         fi
        fi
      fi
      echo "readline test finished cppflags ${CPPFLAGS} ldflags ${LDFLAGS} "

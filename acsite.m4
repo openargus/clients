@@ -724,9 +724,18 @@ AC_DEFUN([AC_QOSIENT_READLINE], [
                 LDFLAGS="${save_LDFLAGS} -L/opt/local/lib"
                 ;;
         darwin*)
-                dnl Workaround to look for readline on mac os x and solaris in /usr/local
-                CPPFLAGS="${saved_CPPFLAGS} -I/usr/local/include"
-                LDFLAGS="${save_LDFLAGS} -L/usr/local/lib"
+                dnl Homebrew keeps GNU Readline outside its main include/lib paths.
+                ra_readline_prefix=/usr/local
+                if test "$cross_compiling" = no && command -v brew >/dev/null 2>&1; then
+                  ra_brew_readline=$(brew --prefix readline 2>/dev/null)
+                  if test -n "$ra_brew_readline" &&
+                     test -r "$ra_brew_readline/include/readline/readline.h" &&
+                     test -r "$ra_brew_readline/lib/libreadline.dylib"; then
+                    ra_readline_prefix=$ra_brew_readline
+                  fi
+                fi
+                CPPFLAGS="${saved_CPPFLAGS} -I${ra_readline_prefix}/include"
+                LDFLAGS="${saved_LDFLAGS} -L${ra_readline_prefix}/lib"
                 ;;
         esac
      fi
@@ -739,7 +748,18 @@ AC_DEFUN([AC_QOSIENT_READLINE], [
            #include <readline/readline.h>
          ])], ac_cv_found_readline=no)
  
-     if test "$ac_cv_found_readline" != no; then
+     dnl The macOS SDK exposes libedit as readline, but its prompts do not
+     dnl support the event hook and completion flag used by the curses clients.
+     ra_builtin_input=no
+     case "$target_os" in
+       darwin*)
+         if test "$ac_cv_have_decl_rl_event_hook" != yes || test "$ac_cv_have_decl_rl_done" != yes; then
+           AC_MSG_NOTICE([GNU Readline hooks unavailable, using built-in curses input])
+           ra_builtin_input=yes
+         fi
+         ;;
+     esac
+     if test "$ac_cv_found_readline" != no && test "$ra_builtin_input" = no; then
        $1="${LDFLAGS} -lreadline"
        $2="${CPPFLAGS} $$2"
        AC_DEFINE([ARGUS_READLINE], [], [Using System Readline Library])
@@ -748,15 +768,16 @@ AC_DEFUN([AC_QOSIENT_READLINE], [
        LDFLAGS=$saved_LDFLAGS
        CPPFLAGS=$saved_CPPFLAGS
 
-       AC_CHECK_HEADER(editline/readline.h, [AC_CHECK_LIB(edit, el_init, ac_cv_found_el_init=yes, ac_cv_found_el_init=no)])
-
-       if test "$ac_cv_found_el_init" = yes; then
-            AC_DEFINE([ARGUS_EDITLINE], [], [Using System Editline Library])
-            AC_CHECK_LIB(edit, history_init, ac_cv_found_history_init=yes, ac_cv_found_history_init=no)
-            if test "$ac_cv_found_history_init" != no; then
-               AC_DEFINE([ARGUS_HISTORY], [], [Using System history routines])
-            fi
-            $1="-ledit"
+       if test "$ra_builtin_input" = no; then
+         AC_CHECK_HEADER(editline/readline.h, [AC_CHECK_LIB(edit, el_init, ac_cv_found_el_init=yes, ac_cv_found_el_init=no)])
+         if test "$ac_cv_found_el_init" = yes; then
+           AC_DEFINE([ARGUS_EDITLINE], [], [Using System Editline Library])
+           AC_CHECK_LIB(edit, history_init, ac_cv_found_history_init=yes, ac_cv_found_history_init=no)
+           if test "$ac_cv_found_history_init" != no; then
+             AC_DEFINE([ARGUS_HISTORY], [], [Using System history routines])
+           fi
+           $1="-ledit"
+         fi
        fi
      fi
      echo "readline test finished cppflags ${CPPFLAGS} ldflags ${LDFLAGS} "
