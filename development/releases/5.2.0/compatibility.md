@@ -1,5 +1,9 @@
 # Argus Clients 5.2.0 release alignment
 
+The [5.2.0 distribution check](distribution-5.2.0.md) covers the release
+version at `ab9b066b` after [PR #49](https://github.com/openargus/clients/pull/49).
+The earlier Phase 4 decision below applies to the pinned RC archive.
+
 | Phase | Completion criterion | Status |
 | --- | --- | --- |
 | 1. Establish compatibility baseline | Pin both checkouts, index the full sensor handoff and compare three archive/reader pairings. | B001 reader comparisons and B002 inspector baseline recorded |
