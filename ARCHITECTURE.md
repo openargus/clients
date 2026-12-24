@@ -276,7 +276,7 @@ Argus clients provide a comprehensive suite of tools for flow data processing, a
 
 The shared reader validates a native record and decodes its data segment records (DSRs) into an in-memory flow. The two representations can differ. For example, direction correction can exchange endpoints and their counters in the decoded flow. The C and Python inspectors expose that decoded view alongside the original input bytes. The fidelity label `exact_native_v3_v5` describes those input bytes.
 
-Relay output follows the configured processing policy. In the qualified ARP reply example, `radium` forwarded the original 128-byte record with correction off and wrote a 124-byte corrected record with correction on. Both inspectors could still return the original 128 bytes when reading the input. [Original-input and relay verification](development/releases/5.2.0/phase3-modified-raw.md#original-input-acceptance)
+Relay output follows the configured processing policy. In the qualified ARP reply example, `radium` forwarded the original 128-byte record with correction off and wrote a 124-byte corrected record with correction on. Both inspectors could still return the original 128 bytes when reading the input. [Original-input and relay verification](https://github.com/openargus/clients/blob/17e6b796a28aaaebbf7581c6c9ca5527d29ada5a/development/releases/5.2.0/phase3-modified-raw.md#original-input-acceptance)
 
 ### Python Library
 

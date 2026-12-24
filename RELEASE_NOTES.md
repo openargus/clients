@@ -4,7 +4,7 @@ For the complete commit history, see `git log` or <https://github.com/openargus/
 
 ---
 
-## Argus Clients 5.2.0 release candidate
+## Argus Clients 5.2.0
 
 Argus Clients 5.2 brings endpoint locality into flow analysis and gives Python programs direct access to the shared Argus reader. It also adds a per-record inspector, `radsrs`, alongside the existing field-oriented `ra` tools.
 
@@ -12,7 +12,7 @@ Argus Clients 5.2 brings endpoint locality into flow analysis and gives Python p
 - **Python client development.** `argusPython.Reader` delivers records from files, stdin, or a live Argus feed to a Python callback. Applications can inspect individual records or request typed NumPy batches for analysis. The distributed `radsrs.py` is a working client built on this API. [Python guide](pythonlib/README.md) · [Client source](examples/radsrs/radsrs.py)
 - **Per-record inspection for people and software.** `radsrs` prints one JSON object per record with the header, DSRs in wire order, and decoded fields. An AI agent investigating a flow can use this output to check whether the sensor supplied a locality DSR and which endpoint qualifiers it set before interpreting a displayed zero. Other programs can consume the same JSON sequence incrementally from a live feed. [Inspector output guide](examples/radsrs/README)
 
-The fixes matter for everyday analysis too. `racluster` preserves distinct ICMPv6 echo identifiers and writes separate IPv4 matrix rows when VLAN is part of the aggregation key. The native file reader reports a truncated final record while delivering all complete records before it. The release also adds PRP accounting and supervision decoding, flow creation time, and total-duration analytics. [Compatibility register](development/releases/5.2.0/compatibility.md)
+The fixes matter for everyday analysis too. `racluster` preserves distinct ICMPv6 echo identifiers and writes separate IPv4 matrix rows when VLAN is part of the aggregation key. The native file reader reports a truncated final record while delivering all complete records before it. The release also adds PRP accounting and supervision decoding, flow creation time, and total-duration analytics. [Compatibility register](https://github.com/openargus/clients/blob/17e6b796a28aaaebbf7581c6c9ca5527d29ada5a/development/releases/5.2.0/compatibility.md)
 
 ### Highlights & New Features
 
@@ -81,7 +81,7 @@ In 5.2, `radsrs` and `radsrs.py` expose the byte lengths as `canonical.encaps.sl
 
 ### Upgrade & Compatibility Notes
 
-The qualified build retained v5 framing. On macOS arm64 and Linux x86_64, the installed C and Python inspectors each reconstructed the 5.0.4 sample archive byte for byte and processed 109,700 records in a single replay. [Release qualification and reviewer decision](development/releases/5.2.0/phase4-distribution.md#reviewer-decision)
+Argus Clients 5.2.0 retains v5 framing. On macOS arm64 and Linux x86_64, the installed C and Python inspectors each reconstructed the 5.0.4 sample archive byte for byte and processed 109,700 records in a single replay. [Release qualification and reviewer decision](https://github.com/openargus/clients/blob/17e6b796a28aaaebbf7581c6c9ca5527d29ada5a/development/releases/5.2.0/phase4-distribution.md#reviewer-decision)
 
 1. **Reading older archives.** The clients decode the 5.2 MAC, Network and Context extensions when present. Older records can lack information such as an ICMPv6 echo identifier or a flow creation timestamp. For an inspection labeled `exact_native_v3_v5`, `record.raw` contains the original native bytes even when the canonical view reflects a direction correction. A file ending partway through a record produces an EOF diagnostic; complete records remain readable.
 2. **`ralocality.conf` Format & Overwrite Defaults**: Netspatial locality configurations now follow `IP_Address  Locality_Score (0-255)  [Group [ASN]]` with optional decimal or dotted ASNs (e.g. `1.15` for 65551), and default to fill-if-empty (`RALABEL_LOCALITY_OVERWRITE=no`). Set `RALABEL_LOCALITY_OVERWRITE=yes` in `ralocality.conf` if downstream `ralabel` stages should overwrite pre-existing `local` DSR scores.
