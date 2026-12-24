@@ -311,9 +311,11 @@ ArgusLabelRecordGeoIP(struct ArgusParserStruct *parser,
                                  argus->dsrs[ARGUS_GEO_INDEX] = &geo->hdr;
                                  argus->dsrindex |= (0x1 << ARGUS_GEO_INDEX);
                               }
-                              geo->hdr.argus_dsrvl8.qual |= ARGUS_SRC_GEO;
-                              geo->src.lat = gir->latitude;
-                              geo->src.lon = gir->longitude;
+                              if (!(geo->hdr.argus_dsrvl8.qual & ARGUS_SRC_GEO)) {
+                                 geo->hdr.argus_dsrvl8.qual |= ARGUS_SRC_GEO;
+                                 geo->src.lat = gir->latitude;
+                                 geo->src.lon = gir->longitude;
+                              }
 
                               ArgusPrintGeoIPRecord(parser, gir, label, len, _found, "scity=");
                               GeoIPRecord_delete(gir);
@@ -330,9 +332,11 @@ ArgusLabelRecordGeoIP(struct ArgusParserStruct *parser,
                                  argus->dsrs[ARGUS_GEO_INDEX] = &geo->hdr;
                                  argus->dsrindex |= (0x1 << ARGUS_GEO_INDEX);
                               }
-                              geo->hdr.argus_dsrvl8.qual |= ARGUS_DST_GEO;
-                              geo->dst.lat = gir->latitude;
-                              geo->dst.lon = gir->longitude;
+                              if (!(geo->hdr.argus_dsrvl8.qual & ARGUS_DST_GEO)) {
+                                 geo->hdr.argus_dsrvl8.qual |= ARGUS_DST_GEO;
+                                 geo->dst.lat = gir->latitude;
+                                 geo->dst.lon = gir->longitude;
+                              }
                               ArgusPrintGeoIPRecord(parser, gir, label, len, _found, "dcity=");
                               GeoIPRecord_delete(gir);
                               _found++;
@@ -361,9 +365,11 @@ ArgusLabelRecordGeoIP(struct ArgusParserStruct *parser,
                                                       argus->dsrs[ARGUS_GEO_INDEX] = &geo->hdr;
                                                       argus->dsrindex |= (0x1 << ARGUS_GEO_INDEX);
                                                    }
-                                                   geo->hdr.argus_dsrvl8.qual |= ARGUS_INODE_GEO;
-                                                   geo->inode.lat = gir->latitude;
-                                                   geo->inode.lon = gir->longitude;
+                                                   if (!(geo->hdr.argus_dsrvl8.qual & ARGUS_INODE_GEO)) {
+                                                      geo->hdr.argus_dsrvl8.qual |= ARGUS_INODE_GEO;
+                                                      geo->inode.lat = gir->latitude;
+                                                      geo->inode.lon = gir->longitude;
+                                                   }
                                                    ArgusPrintGeoIPRecord(parser, gir, label, len, _found, "icity=");
                                                    GeoIPRecord_delete(gir);
                                                    _found++;
@@ -452,26 +458,28 @@ ArgusFormatDSR_GEO(struct ArgusParserStruct *parser,
       argus->dsrindex |= (0x1 << ARGUS_GEO_INDEX);
    }
 
-   if (dir & ARGUS_SRC_ADDR)
-      geo->hdr.argus_dsrvl8.qual |= ARGUS_SRC_GEO;
-   else if (dir & ARGUS_DST_ADDR)
-      geo->hdr.argus_dsrvl8.qual |= ARGUS_DST_GEO;
-   else if (dir & ARGUS_INODE_ADDR)
-      geo->hdr.argus_dsrvl8.qual |= ARGUS_INODE_GEO;
    if (!strcmp(user, "latitude")) {
-      if (dir & ARGUS_DST_ADDR)
+      if ((dir & ARGUS_DST_ADDR) && !geo->dst.lat) {
+         geo->hdr.argus_dsrvl8.qual |= ARGUS_DST_GEO;
          geo->dst.lat = (float)value->entry_data.double_value;
-      else if (dir & ARGUS_SRC_ADDR)
+      } else if ((dir & ARGUS_SRC_ADDR) && !geo->src.lat) {
+         geo->hdr.argus_dsrvl8.qual |= ARGUS_SRC_GEO;
          geo->src.lat = (float)value->entry_data.double_value;
-      else if (dir == ARGUS_INODE_ADDR)
+      } else if (dir == ARGUS_INODE_ADDR && !geo->inode.lat) {
+         geo->hdr.argus_dsrvl8.qual |= ARGUS_INODE_GEO;
          geo->inode.lat = (float)value->entry_data.double_value;
+      }
    } else if (!strcmp(user, "longitude")) {
-      if (dir & ARGUS_DST_ADDR)
+      if ((dir & ARGUS_DST_ADDR) && !geo->dst.lon) {
+         geo->hdr.argus_dsrvl8.qual |= ARGUS_DST_GEO;
          geo->dst.lon = (float)value->entry_data.double_value;
-      else if (dir & ARGUS_SRC_ADDR)
+      } else if ((dir & ARGUS_SRC_ADDR) && !geo->src.lon) {
+         geo->hdr.argus_dsrvl8.qual |= ARGUS_SRC_GEO;
          geo->src.lon = (float)value->entry_data.double_value;
-      else if (dir == ARGUS_INODE_ADDR)
+      } else if (dir == ARGUS_INODE_ADDR && !geo->inode.lon) {
+         geo->hdr.argus_dsrvl8.qual |= ARGUS_INODE_GEO;
          geo->inode.lon = (float)value->entry_data.double_value;
+      }
    }
 
    return 1;
@@ -531,8 +539,10 @@ ArgusFormatDSR_ASN(struct ArgusParserStruct *parser,
                   asn->dst_as = asn->dst_as ? asn->dst_as : vasn;
                else if (dir == ARGUS_INODE_ADDR && icmp) {
                   if (icmp->hdr.argus_dsrvl8.qual & ARGUS_ICMP_MAPPED) {
-                     asn->inode_as = vasn;
-                     asn->hdr.argus_dsrvl8.len  = 4;
+                     if (asn->inode_as == 0) {
+                        asn->inode_as = vasn;
+                        asn->hdr.argus_dsrvl8.len  = 4;
+                     }
                   }
                }
                break;

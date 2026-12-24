@@ -272,29 +272,43 @@ Argus clients provide a comprehensive suite of tools for flow data processing, a
 
 ## Language Bindings
 
+### From a sensor record to client output
+
+The shared reader validates a native record and decodes its data segment records (DSRs) into an in-memory flow. The two representations can differ. For example, direction correction can exchange endpoints and their counters in the decoded flow. The C and Python inspectors expose that decoded view alongside the original input bytes. The fidelity label `exact_native_v3_v5` describes those input bytes.
+
+Relay output follows the configured processing policy. In the qualified ARP reply example, `radium` forwarded the original 128-byte record with correction off and wrote a 124-byte corrected record with correction on. Both inspectors could still return the original 128 bytes when reading the input. [Original-input and relay verification](development/releases/5.2.0/phase3-modified-raw.md#original-input-acceptance)
+
 ### Python Library
 
-```
-pythonlib/
-├── argusPython.c      # SWIG Python bindings
-├── argusPython.h      # Header for Python API
-├── argusPython.i      # SWIG interface file
-├── numpy.i            # NumPy array support
-├── setup.py           # Python package setup
-└── test/              # Python test suite
-```
+[`argusPython.Reader`](pythonlib/argusPython.i) uses the shared C client parser
+for native files, stdin, and Argus TCP connections. There is one decode path:
+`RaProcessRecord` in [argusPython.c](pythonlib/argusPython.c) passes each
+accepted `ArgusRecordStruct` to `ArgusPythonReaderProcessRecord` in the
+[native reader](pythonlib/argusPython_reader.c). The run method selects what
+crosses into Python:
 
-Usage Example:
-```python
-import argus
+- **`run_batches(callback)` — typed columns.** `ArgusPythonReaderAppendBatch`
+  reads the canonical flow and metric DSRs and writes the selected values
+  directly into preallocated NumPy arrays through the NumPy C API. It sets
+  `flow_valid` for a classic IPv4 tuple and `metrics_valid` independently for
+  a metric DSR. If `raw` is selected, it also copies available wire bytes into
+  one `uint8` array, with a validity mask and an offset for each row plus a
+  final end offset. The batch path performs no JSON serialization.
+- **`run(callback)` — record inspection.** `ArgusPythonReaderDeliverRecord`
+  copies the available raw bytes and calls the [shared `radsrs` serializer](common/argus_radsrs.c).
+  The callback receives a `Record` with the bytes, their fidelity label, the
+  sequence number, and the JSON sequence entry. This is the path used by
+  [the Python `radsrs` client](examples/radsrs/radsrs.py).
 
-# Open flow file
-reader = argus.ArgusReader('data.argus')
+On a batch flush, Python receives array views covering the populated rows and
+raw bytes. The next batch gets fresh backing arrays, so previously delivered
+views remain usable after the callback returns. `batch_size` bounds the row
+count; `max_bytes` applies to the raw byte buffer rather than total memory.
+The reader flushes a partial batch at the end of the run. A retained batch
+keeps its backing arrays alive.
 
-# Iterate through records
-for record in reader:
-    print(f"{record.src} -> {record.dst}")
-```
+See the [Python library guide](pythonlib/README.md) to process a bundled capture
+or a live feed, look up column types, and inspect fields without NumPy columns.
 
 ### Perl Library
 
@@ -357,32 +371,17 @@ real capture data (e.g. `ra`/`radump`/`radns` against a known-good `.argus` file
 
 ## Configuration Architecture
 
-### Client Configuration
-
-```
-┌─────────────────────────────────────┐
-│ 1. Command-Line Options             │  ← Highest Priority
-├─────────────────────────────────────┤
-│ 2. Environment Variables            │
-│    ARGUSPATH, ARGUSHOME             │
-├─────────────────────────────────────┤
-│ 3. User Config Files                │
-│    ~/.ra.rc, ~/.racluster.rc        │
-├─────────────────────────────────────┤
-│ 4. System Config Files              │
-│    /etc/ra.rc, /etc/racluster.rc    │
-├─────────────────────────────────────┤
-│ 5. Compiled-in Defaults             │  ← Lowest Priority
-└─────────────────────────────────────┘
-```
-
 ### Common Configuration Files
 
-| File           | Purpose              | Location                      |
-|----------------|----------------------|-------------------------------|
-| `ra.rc`        | Default ra options   | ~/.ra.rc, /etc/ra.rc          |
-| `excel.rc`     | CSV format for Excel | /etc/excel.rc                 |
-| `label.rc`     | Flow labeling rules  | ~/.label.rc                   |
+The shared client startup code begins with compiled-in defaults and reads configuration files in this order:
+
+1. Read the system configuration, `/etc/ra.conf`, if it exists.
+2. If `ARGUSHOME` is set, also read `$ARGUSHOME/ra.conf` if it exists.
+3. Read at most one personal configuration file, named `.rarc`. By default, look first for `$HOME/.rarc` (normally `~/.rarc`), then for `$ARGUSHOME/.rarc` if the first file is absent and `ARGUSHOME` is set. Setting `ARGUSPATH` replaces this search: its value is a colon-separated list of directories, searched from left to right for the first `.rarc`. To include the home directory in that search, include `$HOME` in the list.
+
+The client then processes command-line options. For an isolated run, use `ra -X -F ./analysis.conf -r flows.argus`. The `-X` skips automatic configuration and clears settings at that point in argument processing. The following `-F` loads the specified file. Using `-F` alone loads the file after the automatic configuration.
+
+[Shared startup code](common/argus_util.c) · [Personal configuration search order](include/argus_util.h) · [Example client configuration](support/Config/rarc)
 
 ---
 
@@ -440,13 +439,9 @@ real capture data (e.g. `ra`/`radump`/`radns` against a known-good `.argus` file
 
 ## Related Documentation
 
-- [argus.8](../man/man8/argus.8) - Daemon command reference
-- [argus.conf.5](../man/man5/argus.conf.5) - Configuration reference
-- [../ARCHITECTURE.md](../ARCHITECTURE.md) - Daemon architecture
-- [INSTALL](INSTALL) - Build instructions
-- [CONTRIBUTING.md](CONTRIBUTING.md) - Development guidelines
-
----
-
-*Last updated: 2026-09-08*
-*Argus Clients Version: 5.0.4*
+- [Argus sensor architecture](https://github.com/openargus/argus/blob/main/ARCHITECTURE.md)
+- [Client release notes and upgrade guidance](RELEASE_NOTES.md)
+- [Build instructions](INSTALL)
+- [Python Reader API and examples](pythonlib/README.md)
+- [Endpoint locality and migration](docs/locality.md)
+- [Record inspector usage](examples/radsrs/README)

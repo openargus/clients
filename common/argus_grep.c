@@ -74,9 +74,9 @@ ArgusInitializeGrep (struct ArgusParserStruct *parser)
             char errbuf[MAXSTRLEN];
             if (regerror(rege, &parser->upreg[parser->ArgusRegExItems], errbuf, MAXSTRLEN))
                ArgusLog (LOG_ERR, "ArgusProcessLabelOption: user data regex error %s", errbuf);
+         } else {
+            parser->ArgusRegExItems++;
          }
-
-         parser->ArgusRegExItems++;
 
       } else
          ArgusLog (LOG_ERR, "Too many regular expressions");
@@ -94,7 +94,7 @@ ArgusGrepBuf (regex_t *preg, char *beg, char *lim)
    int retn = 0, b;
    char *p = beg;
 
-   while (!(p > lim)) {
+   while (p < lim) {
       regmatch_t pmbuf, *pm = &pmbuf;
       int nmatch = 0;
 
@@ -103,7 +103,7 @@ ArgusGrepBuf (regex_t *preg, char *beg, char *lim)
       if ((b = regexec(preg, p, nmatch, pm, 0)) != 0) {
          switch (b) {
             case REG_NOMATCH: {
-               int slen = strlen(p);
+               size_t slen = strlen(p);
                p += slen + 1;
                break;
             }
@@ -135,10 +135,23 @@ ArgusGrepUserData (struct ArgusParserStruct *parser, struct ArgusRecordStruct *a
          } else 
             len = (user->hdr.argus_dsrvl8.len - 2 ) * 4;
 
-         for (i = 0; i < parser->ArgusRegExItems; i++) {
-            if ((retn = ArgusGrepBuf (&parser->upreg[i], buf, &buf[len]))) {
-               found++;
-               break;
+         if (len > user->count)
+            len = user->count;
+         if (len > user->size)
+            len = user->size;
+
+         if (len > 0) {
+            char *tmp = ArgusMalloc(len + 1);
+            if (tmp != NULL) {
+               memcpy(tmp, buf, len);
+               tmp[len] = '\0';
+               for (i = 0; i < parser->ArgusRegExItems; i++) {
+                  if ((retn = ArgusGrepBuf (&parser->upreg[i], tmp, &tmp[len]))) {
+                     found++;
+                     break;
+                  }
+               }
+               ArgusFree(tmp);
             }
          }
       }
@@ -152,9 +165,22 @@ ArgusGrepUserData (struct ArgusParserStruct *parser, struct ArgusRecordStruct *a
          } else
             len = (user->hdr.argus_dsrvl8.len - 2 ) * 4;
 
-         for (i = 0; !found && i < parser->ArgusRegExItems; i++) {
-            if ((retn = ArgusGrepBuf (&parser->upreg[i], buf, &buf[len])))
-               found = 1;
+         if (len > user->count)
+            len = user->count;
+         if (len > user->size)
+            len = user->size;
+
+         if ((len > 0) && !found) {
+            char *tmp = ArgusMalloc(len + 1);
+            if (tmp != NULL) {
+               memcpy(tmp, buf, len);
+               tmp[len] = '\0';
+               for (i = 0; !found && i < parser->ArgusRegExItems; i++) {
+                  if ((retn = ArgusGrepBuf (&parser->upreg[i], tmp, &tmp[len])))
+                     found = 1;
+               }
+               ArgusFree(tmp);
+            }
          }
       }
    }

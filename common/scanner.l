@@ -157,6 +157,9 @@ udp	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext
 udt	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext); return UDT; }
 rtp	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext); return RTP; }
 rtcp	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext); return RTCP; }
+prp	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext); return PRP; }
+lan_a	 return LAN_A;
+lan_b	 return LAN_B;
 icmp	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext); return ICMP; }
 igmp	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext); return IGMP; }
 mpls	{ if (argus_yytext != NULL) free(argus_yytext); argus_yytext = strdup(yytext); return MPLS; } 

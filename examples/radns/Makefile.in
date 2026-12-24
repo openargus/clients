@@ -104,14 +104,9 @@ $(INSTALLBIN)/radnsdb: radnsdb.pl
 CLEANFILES = $(OBJ) $(PROGS)
 
 install: force all
-	[ -d $(DESTDIR) ] || \
-		(mkdir -p $(DESTDIR); chmod 755 $(DESTDIR))
-
-	[ -d $(BINDIR) ] || \
-		(mkdir -p $(BINDIR); chmod 755 $(BINDIR))
-
-	$(INSTALL) $(INSTALLBIN)/radns $(DESTDIR)$(BINDIR)
-	$(INSTALL) $(INSTALLBIN)/radnsdb $(DESTDIR)$(BINDIR)
+	mkdir -p -m 755 "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/radns "$(DESTDIR)$(BINDIR)"
+	$(INSTALL) $(INSTALLBIN)/radnsdb "$(DESTDIR)$(BINDIR)"
 
 uninstall: force all
 	rm -f $(DESTDIR)$(BINDIR)/radns

@@ -293,7 +293,7 @@ main (int argc, char **argv)
                }
 
             } else {
-               int flags;
+               int flags = -1;
                file->file = stdin;
                file->ostart = -1;
                file->ostop = -1;
@@ -310,13 +310,17 @@ main (int argc, char **argv)
 #if defined(ARGUS_THREADS)
                   pthread_mutex_unlock(&ArgusParser->lock);
 #endif
-                  if ((flags = fcntl(fileno(stdin), F_GETFL, 0L)) < 0)
-                     ArgusLog (LOG_ERR, "ArgusReadFile: fcntl error %s", strerror(errno));
+                  if (input->file == stdin) {
+                     if ((flags = fcntl(fileno(stdin), F_GETFL, 0L)) < 0)
+                        ArgusLog (LOG_ERR, "ArgusReadFile: fcntl error %s", strerror(errno));
 
-                  if (fcntl(fileno(stdin), F_SETFL, flags | O_NONBLOCK) < 0)
-                     ArgusLog (LOG_ERR, "ArgusReadFile: fcntl error %s", strerror(errno));
+                     if (fcntl(fileno(stdin), F_SETFL, flags | O_NONBLOCK) < 0)
+                        ArgusLog (LOG_ERR, "ArgusReadFile: fcntl error %s", strerror(errno));
+                  }
 
                   ArgusReadFileStream(ArgusParser, input);
+                  if (input->file == stdin && flags >= 0)
+                     (void) fcntl(fileno(stdin), F_SETFL, flags);
                }
             }
 

@@ -42,10 +42,11 @@ include/argus_config.h
 /pkg/win/argus-clients.wxs
 /pkg/osx/BUILDROOT
 /examples/radhcp/radhcp-query
-/examples/rahisto/rahisto-delsql
-/examples/rahisto/rahisto-querysql
-/examples/rahisto/rahisto-updatesql
 /man/man5/ramanage.conf.5
+
+# LLM maintained /docs folder
+/docs/*
+!/docs/locality.md
 
 # configured perl scripts
 /examples/*/*.pl
@@ -72,12 +73,14 @@ include/argus_config.h
 /examples/radhcp/example-libargus_dhcp
 
 # pythonlib
+/pythonlib/__pycache__/
 /pythonlib/argusWgan.py
 /pythonlib/argusWgan_wrap.c
 /pythonlib/build/
 /pythonlib/swig.stamp
 /pythonlib/argusPython.py
 /pythonlib/argusPython_wrap.c
+/pythonlib/_argusPython*.so
 
 # security-review fuzz harness build artifacts (rebuilt by build.sh / CI, not committed)
 /security-review/fuzz/build/

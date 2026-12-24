@@ -1956,6 +1956,8 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
 
    while (ArgusParser->Pauseflag) {
       struct timespec ts = {0, 15000000};
+      if (parser->RaParseDone)
+         return;
       nanosleep (&ts, NULL);
       ArgusClientTimeout ();
    }
@@ -5137,7 +5139,7 @@ ArgusScoreHandleRecord (struct ArgusParserStruct *parser,
                   if (ArgusGrepUserData(parser, argus) == 0)
                      return (argus->hdr.len * 4);
 
-               if (parser->ArgusMatchLabel) {
+               if (parser->ArgusMatchLabel && parser->ArgusMatchLabelCompiled) {
                   struct ArgusLabelStruct *label;
                   if (((label = (void *)argus->dsrs[ARGUS_LABEL_INDEX]) != NULL)) {
                      if (regexec(&parser->lpreg, label->l_un.label, 0, NULL, 0))

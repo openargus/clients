@@ -30,8 +30,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          # Keep the required check name while hosted Apple Silicon capacity is limited.
+          - os: macos-latest
+            runner: &macos-runner macos-26-intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
 
@@ -41,27 +46,68 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             bison flex zlib1g-dev libreadline-dev libncurses-dev \
-            libmaxminddb-dev libsasl2-dev uuid-dev default-libmysqlclient-dev
+            libmaxminddb-dev libsasl2-dev uuid-dev default-libmysqlclient-dev \
+            python3-dev python3-numpy python3-setuptools swig
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install zlib readline libmaxminddb mysql-client
+          # Use the runner's Python. The Linux builds exercise MySQL support.
+          brew install zlib readline libmaxminddb swig
+          venv="$RUNNER_TEMP/argus-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install numpy setuptools
+          echo "$venv/bin" >> "$GITHUB_PATH"
 
       - name: Configure
-        run: ./configure
+        run: ./configure --with-pythonlib=yes
 
       - name: Build
         run: make -j4
 
+      - name: Run radsrs regression
+        run: sh examples/radsrs/test_radsrs.sh
+
+      - name: Run pythonlib regression
+        run: make -C pythonlib test
+
+  debian-install:
+    name: Staged install (Debian 13)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential pkg-config bison flex \
+            libreadline-dev libncurses-dev zlib1g-dev libtirpc-dev \
+            libsasl2-dev uuid-dev default-libmysqlclient-dev libperl-dev swig
+
+      - uses: actions/checkout@v7
+
+      - name: Configure and build
+        run: |
+          ./configure --prefix=/usr
+          make -j4
+
+      - name: Stage and verify the install
+        run: |
+          stage="$RUNNER_TEMP/stage"
+          make install DESTDIR="$stage"
+          test -x "$stage/usr/bin/rabehave"
+          test -x "$stage/usr/bin/rahisto"
+          test -x "$stage/usr/bin/ratimerange"
+          test -f "$stage/usr/share/man/man1/rahisto.1"
+
   fuzz-regression:
     name: Fuzz corpus regression
-    runs-on: macos-latest
+    runs-on: *macos-runner
     steps:
       - uses: actions/checkout@v7
 
       - name: Install dependencies
-        run: brew install zlib readline libmaxminddb mysql-client bison flex
+        run: brew install zlib readline libmaxminddb bison flex
 
       - name: Configure
         run: ./configure
@@ -77,9 +123,9 @@ jobs:
           for f in security-review/fuzz/corpus/* \
                    security-review/fuzz/crashes/*; do
             total=$((total + 1))
-            if ! ./security-review/fuzz/fuzz_handle_record "$f" > /tmp/harness_out.log 2>&1; then
+            if ! ./security-review/fuzz/fuzz_handle_record "$f" > "$RUNNER_TEMP/harness_out.log" 2>&1; then
               echo "::error::Crash/sanitizer failure replaying $f"
-              cat /tmp/harness_out.log
+              cat "$RUNNER_TEMP/harness_out.log"
               fail=1
             fi
           done
@@ -92,19 +138,22 @@ jobs:
 
   security-regression-tests:
     name: Security-review regression tests
-    runs-on: macos-latest
+    runs-on: *macos-runner
     steps:
       - uses: actions/checkout@v7
 
       - name: Install dependencies
-        run: brew install zlib readline libmaxminddb mysql-client bison flex
+        run: brew install zlib readline libmaxminddb bison flex
 
       - name: Configure
-        run: ./configure
+        run: |
+          ./configure
+          # Exercise GNU Readline prompts in the terminal hangup test.
+          grep -q '^#define ARGUS_READLINE ' include/argus_config.h
+          grep -q '^#define HAVE_DECL_RL_EVENT_HOOK 1' include/argus_config.h
 
       - name: Build
         run: make -j4
 
       - name: Run security-review regression tests
         run: sh security-review/regression-tests/run_all.sh
-

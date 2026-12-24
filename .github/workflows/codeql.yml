@@ -37,7 +37,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             bison flex zlib1g-dev libreadline-dev libncurses-dev \
-            libmaxminddb-dev libsasl2-dev uuid-dev default-libmysqlclient-dev
+            libmaxminddb-dev libsasl2-dev uuid-dev default-libmysqlclient-dev \
+            python3-dev python3-numpy python3-setuptools swig
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
@@ -46,7 +47,7 @@ jobs:
 
       - name: Configure and build
         run: |
-          ./configure
+          ./configure --with-pythonlib=yes
           make -j4
 
       - name: Perform CodeQL analysis

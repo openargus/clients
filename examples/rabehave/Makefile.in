@@ -91,6 +91,8 @@ PROGS = $(INSTALLBIN)/rabehave
 
 all: $(PROGS)
 
+racurses.o: $(srcdir)/../../include/racurses_input.h
+
 $(INSTALLBIN)/rabehave: $(OBJ) $(LIB)
 	$(CC) $(CFLAGS) -o $@ $(OBJ) @V_PCRE@ $(LDFLAGS) $(LIB) $(COMPATLIB) $(CURSESLIB) $(MYSQLLIB)
 

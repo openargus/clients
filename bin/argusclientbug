@@ -5,7 +5,7 @@
 
 echo "Finding system information for a Argus bug report"
 
-VERSION="5.0.2"
+VERSION="5.2.0"
 BUGMAIL="argus-info@lists.andrew.cmu.edu"
 
 LIBC_INFO=""

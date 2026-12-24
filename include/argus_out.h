@@ -396,6 +396,28 @@ struct ArgusARPObject {
    unsigned char respaddr[6];    
    unsigned short pad; 
 };  
+
+/*
+ * Bounded per-flow PRP supervision summary.  The reporter is the Ethernet
+ * source that emitted the supervision frame; node_a/node_b, redbox, and vdan
+ * are distinct claims carried by its TLVs.  They deliberately remain separate
+ * even when their byte values are equal.
+ */
+struct ArgusPrpSupervisionObject {
+   unsigned int flags;
+   unsigned short version;
+   unsigned short sequence;
+   unsigned char path;
+   unsigned char node_mode;
+   unsigned char reporter[6];
+   unsigned char node_a[6];
+   unsigned char node_b[6];
+   unsigned char redbox[6];
+   unsigned char vdan[6];
+};
+
+/* Four-byte DSR header plus the fixed 40-byte object above. */
+#define ARGUS_PRP_SUPERVISION_DSR_LEN 11
  
 struct ArgusDHCPObject {     
    unsigned int respaddr;   
@@ -472,10 +494,11 @@ struct ArgusNetworkStruct {
       struct ArgusRTPObject     rtp;
       struct ArgusRTCPObject    rtcp;
       struct ArgusIGMPObject    igmp;
-      struct ArgusDHCPObject    dhcp;
-      struct ArgusESPObject     esp;
-      struct ArgusARPObject     arp;
-      struct ArgusAHObject      ah;
+       struct ArgusDHCPObject    dhcp;
+       struct ArgusESPObject     esp;
+       struct ArgusARPObject     arp;
+       struct ArgusPrpSupervisionObject prp;
+       struct ArgusAHObject      ah;
       struct ArgusFragObject    frag;
       struct ArgusIsisObject    isis;
    } net_union;  
@@ -772,6 +795,13 @@ struct ArgusEncapsStruct {
    unsigned char *sbuf, *dbuf;
 };
 
+/* Length of the extended wire form, including the word holding both sizes. */
+static inline unsigned int
+ArgusEncapsWords(unsigned short slen, unsigned short dlen)
+{
+   return 4 + (slen + 3) / 4 + (dlen + 3) / 4;
+}
+
 struct ArgusUniStats {
    long long pkts, bytes, appbytes;
 };
@@ -879,6 +909,11 @@ struct ArgusBehaviorStruct {
    } behavior_union;
 };
 
+struct ArgusContextStruct {
+   struct ArgusDSRHeader hdr;
+   struct ArgusTime ctime;
+};
+
 struct ArgusScoreStruct {
    struct ArgusDSRHeader hdr;
    union {
@@ -902,6 +937,59 @@ struct ArgusMacStruct {
    struct ArgusDSRHeader hdr;
    struct ArgusMacFlow mac;
 };
+
+/*
+ * Sensors serialize compact PRP direction totals using unsigned int packet
+ * counters.  Clients decode that wire form into the long long counters below
+ * so aggregation can safely exceed a sensor report's counter range.
+ */
+struct ArgusMacPrpWireLan {
+   unsigned int packets;
+};
+
+struct ArgusMacPrpWireDirection {
+   unsigned int flags;
+   struct ArgusMacPrpWireLan lan_a, lan_b;
+   unsigned int matched_pairs;
+   long long skew_sum_us;
+};
+
+struct ArgusMacV2WireStruct {
+   struct ArgusDSRHeader hdr;
+   struct ArgusMacFlow mac;
+   struct ArgusMacPrpWireDirection src_prp, dst_prp;
+};
+
+struct ArgusMacPrpLan {
+   long long packets;
+};
+
+/* Pre-pairing MAC v2: 11 words from sensors or 15 from clients. */
+struct ArgusMacPrpLegacyWire {
+   struct ArgusMacStruct base;
+   struct { unsigned int flags, lan_a, lan_b; } dir[2];
+};
+struct ArgusMacPrpLegacyWide {
+   struct ArgusMacStruct base;
+   struct { unsigned int flags; long long lan_a, lan_b; } dir[2];
+};
+#define ARGUS_PRP_PAIRS_UNAVAILABLE (-1LL)
+
+struct ArgusMacPrpDirection {
+   unsigned int flags;
+   struct ArgusMacPrpLan lan_a, lan_b;
+   long long matched_pairs, skew_sum_us;
+};
+
+/* Client canonical form used for decoded records and generated output. */
+struct ArgusMacV2Struct {
+   struct ArgusDSRHeader hdr;
+   struct ArgusMacFlow mac;
+   struct ArgusMacPrpDirection src_prp, dst_prp;
+};
+
+#define ARGUS_MAC_DSR_V2_WIRE_LEN (sizeof(struct ArgusMacV2WireStruct) / 4)
+#define ARGUS_MAC_DSR_V2_LEN (sizeof(struct ArgusMacV2Struct) / 4)
 
 struct ArgusVxLanStruct {
    struct ArgusDSRHeader hdr;
@@ -1047,7 +1135,11 @@ struct ArgusCanonRecord {
    struct ArgusIPAttrStruct      attr;
    struct ArgusMetricStruct      metric;
    struct ArgusNetworkStruct     net;
-   struct ArgusMacStruct         mac;
+   /* One MAC DSR storage area.  The subtype selects the legacy or v2 view. */
+   union {
+      struct ArgusMacStruct      mac;
+      struct ArgusMacV2Struct    macv2;
+   };
    struct ArgusVlanStruct        vlan;
    struct ArgusVxLanStruct       vxlan;
    struct ArgusGeneveStruct      gen;
@@ -1059,6 +1151,7 @@ struct ArgusCanonRecord {
    struct ArgusJitterStruct      jitter;
    struct ArgusPacketSizeStruct  psize;
    struct ArgusBehaviorStruct    actor;
+   struct ArgusContextStruct     context;
    struct ArgusCountryCodeStruct cocode;
    struct ArgusGeoLocationStruct geo;
    struct ArgusNetspatialStruct  local;

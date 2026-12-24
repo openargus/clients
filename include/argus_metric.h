@@ -32,8 +32,8 @@
 extern "C" {
 #endif
 
-#define ARGUS_MAX_METRIC_ALG		134
-#define MAX_METRIC_ALG_TYPES		134
+#define ARGUS_MAX_METRIC_ALG		136
+#define MAX_METRIC_ALG_TYPES		136
 
 struct ArgusFetchValueStruct {
    char *field;
@@ -44,6 +44,7 @@ struct ArgusFetchValueStruct {
 
 long long ArgusFetchStartuSecTime (struct ArgusRecordStruct *ns);
 long long ArgusFetchLastuSecTime (struct ArgusRecordStruct *ns);
+long long ArgusFetchCreateuSecTime (struct ArgusRecordStruct *ns);
 
 double ArgusFetchSrcId (struct ArgusRecordStruct *ns);
 double ArgusFetchSID (struct ArgusRecordStruct *ns);
@@ -52,12 +53,14 @@ double ArgusFetchSrcStartTime (struct ArgusRecordStruct *ns);
 double ArgusFetchDstStartTime (struct ArgusRecordStruct *ns);
 double ArgusFetchStartTime (struct ArgusRecordStruct *ns);
 double ArgusFetchLastTime (struct ArgusRecordStruct *ns);
+double ArgusFetchCreateTime (struct ArgusRecordStruct *ns);
 double ArgusFetchAvgDuration (struct ArgusRecordStruct *ns);
 double ArgusFetchMinDuration (struct ArgusRecordStruct *ns);
 double ArgusFetchMaxDuration (struct ArgusRecordStruct *ns);
 double ArgusFetchSrcDuration (struct ArgusRecordStruct *ns);
 double ArgusFetchDstDuration (struct ArgusRecordStruct *ns);
 double ArgusFetchDuration (struct ArgusRecordStruct *ns);
+double ArgusFetchTotalDuration (struct ArgusRecordStruct *ns);
 double ArgusFetchuSecDuration (struct ArgusRecordStruct *ns);
 double ArgusFetchSrcMac (struct ArgusRecordStruct *ns);
 double ArgusFetchDstMac (struct ArgusRecordStruct *ns);
@@ -200,6 +203,7 @@ double ArgusFetchSrcJitterIdl (struct ArgusRecordStruct *ns);
 double ArgusFetchDstJitter (struct ArgusRecordStruct *ns);
 double ArgusFetchDstJitterAct (struct ArgusRecordStruct *ns);
 double ArgusFetchDstJitterIdl (struct ArgusRecordStruct *ns);
+double ArgusFetchNdir (struct ArgusRecordStruct *ns);
 
 struct ArgusFetchValueStruct 
 RaFetchAlgorithmTable[ARGUS_MAX_METRIC_ALG] = {
@@ -471,6 +475,10 @@ RaFetchAlgorithmTable[ARGUS_MAX_METRIC_ALG] = {
    { "intflowmin", ArgusFetchIntFlowMin},
 #define ARGUSMETRICINTFLOWSTDDEV   133
    { "intflowsdev", ArgusFetchIntFlowStdDev},
+#define ARGUSMETRICNDIR            134
+   {"ndir", ArgusFetchNdir},
+#define ARGUSMETRICTOTALDURATION   135
+   {"tdur", ArgusFetchTotalDuration},
 };
 
 #else
@@ -486,10 +494,13 @@ extern double ArgusFetchDstStartTime (struct ArgusRecordStruct *ns);
 extern double ArgusFetchStartTime (struct ArgusRecordStruct *ns);
 extern long long ArgusFetchLastuSecTime (struct ArgusRecordStruct *ns);
 extern double ArgusFetchLastTime (struct ArgusRecordStruct *ns);
+extern long long ArgusFetchCreateuSecTime (struct ArgusRecordStruct *ns);
+extern double ArgusFetchCreateTime (struct ArgusRecordStruct *ns);
 extern double ArgusFetchAvgDuration (struct ArgusRecordStruct *ns);
 extern double ArgusFetchMinDuration (struct ArgusRecordStruct *ns);
 extern double ArgusFetchMaxDuration (struct ArgusRecordStruct *ns);
 extern double ArgusFetchDuration (struct ArgusRecordStruct *ns);
+extern double ArgusFetchTotalDuration (struct ArgusRecordStruct *ns);
 extern double ArgusFetchuSecDuration (struct ArgusRecordStruct *ns);
 extern double ArgusFetchSrcMac (struct ArgusRecordStruct *ns);
 extern double ArgusFetchDstMac (struct ArgusRecordStruct *ns);
@@ -609,6 +620,8 @@ extern double ArgusFetchDstJitterAct (struct ArgusRecordStruct *ns);
 extern double ArgusFetchDstJitterIdl (struct ArgusRecordStruct *ns);
 extern double ArgusFetchSrcMaxSeg (struct ArgusRecordStruct *ns);
 extern double ArgusFetchDstMaxSeg (struct ArgusRecordStruct *ns);
+
+extern double ArgusFetchNdir (struct ArgusRecordStruct *ns);
 
 #define ARGUSMETRICSRCID		0
 #define ARGUSMETRICSTARTTIME		1
@@ -740,6 +753,11 @@ extern double ArgusFetchDstMaxSeg (struct ArgusRecordStruct *ns);
 #define ARGUSMETRICMAXIDLE       	127
 #define ARGUSMETRICSRCMSS        	128
 #define ARGUSMETRICDSTMSS        	129
+#define ARGUSMETRICINTFLOW              130
+#define ARGUSMETRICINTFLOWMAX           131
+#define ARGUSMETRICINTFLOWMIN           132
+#define ARGUSMETRICINTFLOWSTDDEV        133
+#define ARGUSMETRICNDIR                 134
 #endif
 #ifdef __cplusplus
 }

@@ -445,6 +445,11 @@ RA_LOCAL=/usr/argus/ralocality.conf
 RA_LOCAL_CORRECT="yes"
 RA_LOCAL_DIRECTION="suggest:src"
 
+# Symbolic sloc::%s and dloc::%s: site selects historical names.
+# The default is sensor for 0=me, 1=lan, 2=can, 3=man, 4-255=wan. Numeric scores,
+# direction and the classifier's RALABEL_LOCALITY_OVERWRITE are independent.
+#RA_LOCALITY_DISPLAY="sensor"
+
 RA_CORRELATE_EVENTS="yes"
 
 #RATOP_CONTROL_PORT=15057

@@ -80,12 +80,12 @@ ArgusParseGrepExpressionFile(struct ArgusParserStruct *parser, char *file) {
             if ((*buffer != '#') && (*buffer != '\n') && (*buffer != '!') && strlen(buffer)) {
                int slen = strlen(buffer);
 
-               while (buffer[slen - 1] == '\n') {
+               while ((slen > 0) && (buffer[slen - 1] == '\n')) {
                   buffer[slen - 1] = '\0';
                   slen--;
                }
 
-               if (buffer[slen - 1] == '\\') {
+               if ((slen > 0) && (buffer[slen - 1] == '\\')) {
                   buffer[slen - 1] = '\0';
                   slen--;
                } else {
@@ -93,12 +93,14 @@ ArgusParseGrepExpressionFile(struct ArgusParserStruct *parser, char *file) {
                }
 
                if (ArgusGrepBuffer == NULL) {
-                  if ((ArgusGrepBuffer = calloc(1, ARGUS_GREP_BUFFER)) == NULL)
+                  if ((ArgusGrepBuffer = calloc(1, ARGUS_GREP_BUFFER)) == NULL) {
                      ArgusLog (LOG_ERR, "ArgusCalloc error %s\n", strerror(errno));
+                     fclose (fd);
+                     return (1);
+                  }
 
                   sptr = ArgusGrepBuffer;
                   eptr = ArgusGrepBuffer + ARGUS_GREP_BUFFER;
-                  parser->estr = ArgusGrepBuffer;
                }
 
                if ((sptr + slen) < eptr) {
@@ -108,6 +110,9 @@ ArgusParseGrepExpressionFile(struct ArgusParserStruct *parser, char *file) {
 
                if (eop) {
                   if (*ArgusGrepBuffer != '\0') {
+                     if (parser->estr != NULL)
+                        free(parser->estr);
+                     parser->estr = strdup(ArgusGrepBuffer);
                      ArgusInitializeGrep(parser);
                      bzero(ArgusGrepBuffer, ARGUS_GREP_BUFFER);
                      sptr = ArgusGrepBuffer;
@@ -118,8 +123,17 @@ ArgusParseGrepExpressionFile(struct ArgusParserStruct *parser, char *file) {
             eop = 0;
          }
 
-         if (*ArgusGrepBuffer != '\0')
+         if ((ArgusGrepBuffer != NULL) && (*ArgusGrepBuffer != '\0')) {
+            if (parser->estr != NULL)
+               free(parser->estr);
+            parser->estr = strdup(ArgusGrepBuffer);
             ArgusInitializeGrep(parser);
+         }
+
+         if (ArgusGrepBuffer != NULL) {
+            free(ArgusGrepBuffer);
+            ArgusGrepBuffer = NULL;
+         }
 
          fclose (fd);
 

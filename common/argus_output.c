@@ -121,10 +121,34 @@ FreeArgusQueueNode(struct ArgusQueueNode *n)
    ArgusFree(n);
 }
 
+/* Build the queue's owned wire image directly in its final output buffer.
+ * The producer finishes writing before publishing the record to the queue;
+ * subsequent references and socket writes belong to the output thread. */
+struct ArgusRecord *
+ArgusAllocRelayWire(struct ArgusRecordStruct *rec, size_t len)
+{
+   struct ArgusWireFmtBuffer *awf;
+
+   if (len < sizeof(struct ArgusRecordHeader) || len > ARGUS_MAXRECORD)
+      return NULL;
+   awf = ArgusMalloc(offsetof(struct ArgusWireFmtBuffer, data) + len);
+   if (awf == NULL)
+      return NULL;
+   awf->refcount = 1;
+   awf->len = len;
+   rec->relayWire = awf;
+   return &awf->data.rec;
+}
+
 static struct ArgusWireFmtBuffer *
 NewArgusWireFmtBuffer(struct ArgusRecordStruct *rec, int format, char version)
 {
    struct ArgusWireFmtBuffer *awf;
+
+   if (format == ARGUS_DATA && version == ARGUS_VERSION_5 && rec && rec->relayWire) {
+      rec->relayWire->refcount++;
+      return rec->relayWire;
+   }
 
    awf = ArgusMallocAligned(sizeof(*awf), 64);
    if (awf == NULL)
@@ -159,8 +183,8 @@ NewArgusWireFmtBuffer(struct ArgusRecordStruct *rec, int format, char version)
    return awf;
 }
 
-static void
-FreeArgusWireFmtBuffer(struct ArgusWireFmtBuffer *awf)
+void
+ArgusReleaseWireBuffer(struct ArgusWireFmtBuffer *awf)
 {
    awf->refcount--;
    if (awf->refcount == 0) {
@@ -171,18 +195,18 @@ FreeArgusWireFmtBuffer(struct ArgusWireFmtBuffer *awf)
 static void
 DrainArgusSocketQueue(struct ArgusClientData *client)
 {
-   struct ArgusSocketStruct *asock = client->sock;
-   struct ArgusListStruct *list = asock->ArgusOutputList;
+   struct ArgusSocketStruct *asock = client ? client->sock : NULL;
+   struct ArgusListStruct *list;
    struct ArgusWireFmtBuffer *awf;
    struct ArgusQueueNode *node;
 
-   if (asock == NULL)
+   if (asock == NULL || (list = asock->ArgusOutputList) == NULL)
       return;
 
    while ((node = (struct ArgusQueueNode *)ArgusPopFrontList(list, ARGUS_NOLOCK)) != NULL) {
       awf = node->datum;
       FreeArgusQueueNode(node);
-      FreeArgusWireFmtBuffer(awf);
+      ArgusReleaseWireBuffer(awf);
    }
 #ifdef ARGUSDEBUG
    ArgusDebug (2, "DrainArgusSocketQueue(%p) returning\n", client);
@@ -1077,6 +1101,37 @@ ArgusGenerateRecord (struct ArgusRecordStruct *rec, unsigned char state, char *b
    return (retn);
 }
 
+static void
+ArgusCopyWireFlow(const struct ArgusRecordStruct *rec, unsigned int *words, int len)
+{
+   const struct ArgusFlow *src = (const struct ArgusFlow *)rec->dsrs[ARGUS_FLOW_INDEX];
+   struct ArgusFlow *dst = (struct ArgusFlow *)words;
+
+   memcpy(dst, src, len * 4);
+   if ((src->hdr.subtype & 0x3F) != ARGUS_FLOW_CLASSIC5TUPLE ||
+       (src->hdr.argus_dsrvl8.qual & (ARGUS_FRAGMENT | 0x1F)) != ARGUS_TYPE_IPV6 ||
+       len * 4 < sizeof(src->hdr) + sizeof(src->icmpv6_flow) || src->ipv6_flow.ip_p != IPPROTO_ICMPV6)
+      return;
+
+   /* Undo the ntohs in ArgusGenerateRecordStruct. This also restores the
+    * original two bytes for NetFlow imports without changing the importer. */
+   dst->icmpv6_flow.id = htons(src->icmpv6_flow.id);
+   if (ArgusIsICMPv6Echo(rec, src)) {
+      dst->hdr.subtype &= ~ARGUS_REVERSE;
+      if (rec->status & ARGUS_FAR_RECORDREVERSE) {
+         /* The wire tuple is in echo-type order; metrics are in report order. */
+         dst->hdr.subtype |= ARGUS_REVERSE;
+         memcpy(dst->ipv6_flow.ip_src, src->ipv6_flow.ip_dst, sizeof(src->ipv6_flow.ip_dst));
+         memcpy(dst->ipv6_flow.ip_dst, src->ipv6_flow.ip_src, sizeof(src->ipv6_flow.ip_src));
+         if ((src->hdr.argus_dsrvl8.qual & ARGUS_MASKLEN) &&
+             len * 4 >= sizeof(src->hdr) + sizeof(src->ipv6_flow)) {
+            dst->ipv6_flow.smask = src->ipv6_flow.dmask;
+            dst->ipv6_flow.dmask = src->ipv6_flow.smask;
+         }
+      }
+   }
+}
+
 struct ArgusV3Record *
 ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char *buf)
 {
@@ -1168,6 +1223,11 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         ((dsr->subtype & ARGUS_LEN_16BITS)  ? dsr->argus_dsrvl16.len :
                                                               dsr->argus_dsrvl8.len));
                   switch (y) {
+                     case ARGUS_FLOW_INDEX:
+                        ArgusCopyWireFlow(rec, dsrptr, len);
+                        dsrptr += len;
+                        break;
+
                      case ARGUS_TRANSPORT_INDEX: {
                         struct ArgusTransportStruct *trans = (struct ArgusTransportStruct *) dsr;
                         struct ArgusV3TransportStruct *dtrans = (struct ArgusV3TransportStruct *) dsrptr;
@@ -2142,19 +2202,26 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 
                      case ARGUS_LABEL_INDEX: {
                         struct ArgusLabelStruct *label  = (struct ArgusLabelStruct *) dsr;
-                        int labelen = 0, slen = 0;
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
+                        int labelen = 0, slen = 0, words = 0;
 
                         if (label->l_un.label != NULL)
                            slen = strlen(label->l_un.label);
+                        if (slen > 254 * 4)
+                           slen = 254 * 4;
                         
                         if (slen > 0) {
-                           labelen = (label->hdr.argus_dsrvl8.len - 1) * 4;
-                           *dsrptr++ = *(unsigned int *)dsr;
+                           words = (slen + 3) / 4;
+                           labelen = words * 4;
+                           *dsrptr = *(unsigned int *)dsr;
+                           hdr->subtype &= ~ARGUS_LEN_16BITS;
+                           hdr->argus_dsrvl8.len = 1 + words;
+                           dsrptr++;
                            bcopy ((char *)label->l_un.label, (char *)dsrptr, slen);
                            if (labelen > slen)
                               bzero(&((char *)dsrptr)[slen], labelen - slen);
-                           dsrptr += (labelen + 3)/4;
-                           len = 1 + ((labelen + 3)/4);
+                           dsrptr += words;
+                           len = 1 + words;
                         } else
                            len = 0;
                         break;
@@ -2163,6 +2230,7 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 
                      case ARGUS_ENCAPS_INDEX: {
                         struct ArgusEncapsStruct *encaps = (struct ArgusEncapsStruct *) dsr;
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
                         int slen = 0, dlen = 0;
 
                         *dsrptr++ = *(unsigned int *)&encaps->hdr;
@@ -2170,7 +2238,8 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         *dsrptr++ = encaps->dst;
                         len = 3;
 
-                        if ((encaps->slen > 0) || (encaps->dlen > 0)) {
+                        if (((encaps->slen > 0) || (encaps->dlen > 0)) &&
+                            ArgusEncapsWords(encaps->slen, encaps->dlen) <= 255) {
                            slen = (encaps->slen + 3) / 4;
                            dlen = (encaps->dlen + 3) / 4;
 
@@ -2180,6 +2249,8 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (slen > 0) {
                               if (encaps->sbuf != NULL)
                                  bcopy((char *)encaps->sbuf, (char *)dsrptr, encaps->slen);
+                              else
+                                 bzero((char *)dsrptr, encaps->slen);
                               if ((slen * 4) > encaps->slen)
                                  bzero(&((char *)dsrptr)[encaps->slen], (slen * 4) - encaps->slen);
                               dsrptr += slen;
@@ -2188,12 +2259,16 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (dlen > 0) {
                               if (encaps->dbuf != NULL)
                                  bcopy((char *)encaps->dbuf, (char *)dsrptr, encaps->dlen);
+                              else
+                                 bzero((char *)dsrptr, encaps->dlen);
                               if ((dlen * 4) > encaps->dlen)
                                  bzero(&((char *)dsrptr)[encaps->dlen], (dlen * 4) - encaps->dlen);
                               dsrptr += dlen;
                               len += dlen;
                            }
                         }
+                        hdr->subtype &= ~ARGUS_LEN_16BITS;
+                        hdr->argus_dsrvl8.len = len;
                         break;
                      }
                   }
@@ -2327,6 +2402,11 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         ((dsr->subtype & ARGUS_LEN_16BITS)  ? dsr->argus_dsrvl16.len :
                                                               dsr->argus_dsrvl8.len));
                   switch (y) {
+                     case ARGUS_FLOW_INDEX:
+                        ArgusCopyWireFlow(rec, dsrptr, len);
+                        dsrptr += len;
+                        break;
+
                      case ARGUS_TRANSPORT_INDEX:
                         len = ArgusGenerateV5SrcId((struct ArgusTransportStruct *)dsr, dsrptr);
                         dsrptr += len;
@@ -2402,6 +2482,17 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         for (x = 0; x < len; x++)
                            *dsrptr++ = ((unsigned int *)rec->dsrs[y])[x];
                         break;
+
+                     case ARGUS_CONTEXT_INDEX: {
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
+                        int words = (int)(sizeof(struct ArgusContextStruct) / 4);
+                        for (x = 0; x < words; x++)
+                           *dsrptr++ = ((unsigned int *)rec->dsrs[y])[x];
+                        hdr->subtype &= ~ARGUS_LEN_16BITS;
+                        hdr->argus_dsrvl8.len = words;
+                        len = words;
+                        break;
+                     }
 
                      case ARGUS_TIME_INDEX: {
                         struct ArgusMetricStruct *metric = (struct ArgusMetricStruct *) rec->dsrs[ARGUS_METRIC_INDEX];
@@ -3065,19 +3156,26 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 
                      case ARGUS_LABEL_INDEX: {
                         struct ArgusLabelStruct *label  = (struct ArgusLabelStruct *) dsr;
-                        int labelen = 0, slen = 0;
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
+                        int labelen = 0, slen = 0, words = 0;
 
                         if (label->l_un.label != NULL)
                            slen = strlen(label->l_un.label);
+                        if (slen > 254 * 4)
+                           slen = 254 * 4;
                         
                         if (slen > 0) {
-                           labelen = (label->hdr.argus_dsrvl8.len - 1) * 4;
-                           *dsrptr++ = *(unsigned int *)dsr;
+                           words = (slen + 3) / 4;
+                           labelen = words * 4;
+                           *dsrptr = *(unsigned int *)dsr;
+                           hdr->subtype &= ~ARGUS_LEN_16BITS;
+                           hdr->argus_dsrvl8.len = 1 + words;
+                           dsrptr++;
                            bcopy ((char *)label->l_un.label, (char *)dsrptr, slen);
                            if (labelen > slen)
                               bzero(&((char *)dsrptr)[slen], labelen - slen);
-                           dsrptr += (labelen + 3)/4;
-                           len = 1 + ((labelen + 3)/4);
+                           dsrptr += words;
+                           len = 1 + words;
                         } else
                            len = 0;
                         break;
@@ -3086,6 +3184,7 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 
                      case ARGUS_ENCAPS_INDEX: {
                         struct ArgusEncapsStruct *encaps = (struct ArgusEncapsStruct *) dsr;
+                        struct ArgusDSRHeader *hdr = (struct ArgusDSRHeader *) dsrptr;
                         int slen = 0, dlen = 0;
 
                         *dsrptr++ = *(unsigned int *)&encaps->hdr;
@@ -3093,7 +3192,8 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                         *dsrptr++ = encaps->dst;
                         len = 3;
 
-                        if ((encaps->slen > 0) || (encaps->dlen > 0)) {
+                        if (((encaps->slen > 0) || (encaps->dlen > 0)) &&
+                            ArgusEncapsWords(encaps->slen, encaps->dlen) <= 255) {
                            slen = (encaps->slen + 3) / 4;
                            dlen = (encaps->dlen + 3) / 4;
 
@@ -3103,6 +3203,8 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (slen > 0) {
                               if (encaps->sbuf != NULL)
                                  bcopy((char *)encaps->sbuf, (char *)dsrptr, encaps->slen);
+                              else
+                                 bzero((char *)dsrptr, encaps->slen);
                               if ((slen * 4) > encaps->slen)
                                  bzero(&((char *)dsrptr)[encaps->slen], (slen * 4) - encaps->slen);
                               dsrptr += slen;
@@ -3111,12 +3213,16 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
                            if (dlen > 0) {
                               if (encaps->dbuf != NULL)
                                  bcopy((char *)encaps->dbuf, (char *)dsrptr, encaps->dlen);
+                              else
+                                 bzero((char *)dsrptr, encaps->dlen);
                               if ((dlen * 4) > encaps->dlen)
                                  bzero(&((char *)dsrptr)[encaps->dlen], (dlen * 4) - encaps->dlen);
                               dsrptr += dlen;
                               len += dlen;
                            }
                         }
+                        hdr->subtype &= ~ARGUS_LEN_16BITS;
+                        hdr->argus_dsrvl8.len = len;
                         break;
                      }
 
@@ -3216,24 +3322,25 @@ ArgusGenerateV5Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 void
 ArgusCloseOutput(struct ArgusOutputStruct *output)
 {
-#if defined(ARGUS_THREADS)
-   void *retn = NULL;
+   if (output == NULL)
+      return;
 
 #ifdef ARGUSDEBUG
-   if (output->ArgusOutputList != NULL)
-      ArgusDebug (1, "ArgusCloseOutput() scheduling closure after %d records", output->ArgusInputList->count + output->ArgusOutputList->count);
-   else
-      ArgusDebug (1, "ArgusCloseOutput() closing", output->ArgusOutputList->count);
+   ArgusDebug (1, "ArgusCloseOutput() scheduling closure");
 #endif
 
+   MUTEX_LOCK(&output->lock);
    output->status |= ARGUS_SHUTDOWN;
-   if (output != NULL) 
-      pthread_join(output->thread, &retn);
-#else
-   if (output != NULL) {
-      output->status |= ARGUS_SHUTDOWN;
-      ArgusOutputProcess(output);
+   MUTEX_UNLOCK(&output->lock);
+#if defined(ARGUS_THREADS)
+   if (output->ArgusOutputList != NULL) {
+      pthread_mutex_lock(&output->ArgusOutputList->lock);
+      pthread_cond_signal(&output->ArgusOutputList->cond);
+      pthread_mutex_unlock(&output->ArgusOutputList->lock);
    }
+   pthread_join(output->thread, NULL);
+#else
+   ArgusOutputProcess(output);
 #endif /* ARGUS_THREADS */
 
 #ifdef ARGUSDEBUG
@@ -3283,15 +3390,17 @@ ArgusOutputStatusTime(struct ArgusOutputStruct *output)
 }
 
 static int
-__output_is_active(const struct ArgusOutputStruct * const output)
+__output_is_active(struct ArgusOutputStruct *output)
 {
+   int active;
+
    if (output == NULL)
       return 0;
 
-   if (output->status & ARGUS_STOP)
-      return 0;
-
-   return 1;
+   MUTEX_LOCK(&output->lock);
+   active = !(output->status & ARGUS_STOP);
+   MUTEX_UNLOCK(&output->lock);
+   return active;
 }
 
 static int
@@ -3475,6 +3584,7 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
                      const char * const caller)
 {
    struct timeval ArgusUpDate = {0, 50000}, ArgusNextUpdate = {0,0};
+   int active = 1;
    int count;
    void *retn = NULL;
 
@@ -3498,13 +3608,16 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
       output->ListenNotify[0] = output->ListenNotify[1] = -1;
    }
 
-   while (!(output->status & ARGUS_STOP)) {
+   while (active) {
 #else
    {
 #endif
       struct ArgusListStruct *list = NULL;
       struct ArgusRecordStruct *rec = NULL;
 
+      /* A close request means the producer has finished. Drain one full pass
+       * after observing it, before closing clients or exiting the worker. */
+      active = __output_is_active(output);
       if (output && ((list = output->ArgusOutputList) != NULL)) {
          gettimeofday (&output->ArgusGlobalTime, 0L);
 
@@ -3550,13 +3663,15 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
          /* FIXME: Need to generate a Status MAR if live interface */
          /* FIXME: Need to also generate a V3 MAR if there are any v3 clients */
 
-         if ((*portnum != 0) && ArgusOutputStatusTime(output)) {
+         if (active && (*portnum != 0) && ArgusOutputStatusTime(output)) {
             if ((rec = ArgusGenerateStatusMarRecord(output, ARGUS_STATUS, ARGUS_VERSION)) != NULL) 
                ArgusPushBackList(list, (struct ArgusListRecord *)rec, ARGUS_LOCK);
          }
 
-         while (output->ArgusOutputList && !(ArgusListEmpty(output->ArgusOutputList))) {
-            ArgusLoadList(output->ArgusOutputList, output->ArgusInputList);
+         for (;;) {
+            ArgusLoadList(list, output->ArgusInputList);
+            if (ArgusListEmpty(output->ArgusInputList))
+               break;
 
             while ((rec = (struct ArgusRecordStruct *) ArgusPopFrontList(output->ArgusInputList, ARGUS_LOCK)) != NULL) {
                u_int seqnum = 0;
@@ -3695,11 +3810,11 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
                         client = (void *) client->qhdr.nxt;
 
                         if (have_argus_client)
-                           FreeArgusWireFmtBuffer(arg);
+                           ArgusReleaseWireBuffer(arg);
                         if (have_argusv3_client)
-                           FreeArgusWireFmtBuffer(argv3);
+                           ArgusReleaseWireBuffer(argv3);
                         if (have_ciscov5_client)
-                           FreeArgusWireFmtBuffer(v5);
+                           ArgusReleaseWireBuffer(v5);
                      }
                   }
 #if defined(ARGUS_THREADS)
@@ -3727,7 +3842,7 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
 
             for (i = 0; i < output->ArgusClients->count; i++) {
                if ((client->fd != -1) && (client->sock != NULL)) {
-                  if ((output->status & ARGUS_STOP) || (output->status & ARGUS_SHUTDOWN)) {
+                  if (!active) {
 #ifdef ARGUSDEBUG
                      ArgusDebug(1, "%s/%s() draining queue\n", caller, __func__);
 #endif
@@ -3791,7 +3906,8 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
 #endif
 
 #if defined(ARGUS_THREADS)
-         if (ArgusListEmpty(list)) {
+         pthread_mutex_lock(&list->lock);
+         if (ArgusListEmpty(list) && __output_is_active(output)) {
             struct timeval tvp;
             struct timespec tsbuf, *ts = &tsbuf;
 
@@ -3799,14 +3915,13 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
             ts->tv_sec = tvp.tv_sec;
             ts->tv_nsec = tvp.tv_usec * 1000;
             ts->tv_nsec += 20000000;
-            if (ts->tv_nsec > 1000000000) {
+            if (ts->tv_nsec >= 1000000000) {
                ts->tv_sec++;
                ts->tv_nsec -= 1000000000;
             }
-            pthread_mutex_lock(&list->lock);
             pthread_cond_timedwait(&list->cond, &list->lock, ts);
-            pthread_mutex_unlock(&list->lock);
          }
+         pthread_mutex_unlock(&list->lock);
 #endif
 
       } else {
@@ -3819,11 +3934,7 @@ __ArgusOutputProcess(struct ArgusOutputStruct *output,
          nanosleep (ts, NULL);
 #endif
       }
-#if !defined(ARGUS_THREADS)
    }
-#else
-   }
-#endif /* ARGUS_THREADS */
 
    if (output->status & ARGUS_SHUTDOWN) {
       struct ArgusClientData *client;
@@ -5034,6 +5145,8 @@ ArgusDeleteSocket (struct ArgusOutputStruct *output, struct ArgusClientData *cli
 
    if (asock != NULL) {
       DrainArgusSocketQueue(client);
+      if (asock->rec != NULL)
+         ArgusReleaseWireBuffer(asock->rec);
       ArgusDeleteList(asock->ArgusOutputList, ARGUS_OUTPUT_LIST);
 
       close(asock->fd);
@@ -5102,7 +5215,7 @@ ArgusWriteSocket(struct ArgusOutputStruct *output,
 
          tawf = node->datum;
          FreeArgusQueueNode(node);
-         FreeArgusWireFmtBuffer(tawf);
+         ArgusReleaseWireBuffer(tawf);
          i++;
       }
 
@@ -5183,9 +5296,11 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
                                  outputbuf = NULL;
 
                                  awfsasl = NewArgusWireFmtBuffer(NULL, -1, -1);
-                                 if (awfsasl == NULL)
+                                 if (awfsasl == NULL) {
                                     /* no memory, try to keep going */
+                                    ArgusReleaseWireBuffer(awf);
                                     continue;
+                                 }
 #ifdef ARGUSDEBUG
                                  ArgusDebug (7, "ArgusHandleClientData: sasl_encode(0x%x, %d, 0x%x, 0x%x)\n",
                                                             client->sasl_conn, awf->len, &outputbuf, &outputlen);
@@ -5204,7 +5319,7 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
                                      * the entire buffer this time.
                                      */
                                     memcpy(&awfsasl->data.buf[0], outputbuf, outputlen);
-                                    FreeArgusWireFmtBuffer(awf);
+                                    ArgusReleaseWireBuffer(awf);
                                     awf = awfsasl;
                                     awf->len = outputlen;
 
@@ -5242,7 +5357,7 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
 
                         if ((stat (asock->filename, &statbuf)) == 0) {
                            if (statbuf.st_size == 0) {
-                              if (output->format == ARGUS_DATA) {
+                              if (client->format == ARGUS_DATA) {
                                  if (output->ArgusInitMar != NULL)
                                     ArgusFree(output->ArgusInitMar);
                                  output->ArgusInitMar = ArgusGenerateInitialMar(output, client->version);
@@ -5291,7 +5406,7 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
                         asock->length = 0;
 
                         if (asock->rec != NULL) {
-                           FreeArgusWireFmtBuffer(asock->rec);
+                           ArgusReleaseWireBuffer(asock->rec);
                            asock->rec = NULL;
                         }
                         DrainArgusSocketQueue(client);
@@ -5329,7 +5444,7 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
                               asock->rec = NULL;
                               asock->writen = 0;
                               asock->length = 0;
-                              FreeArgusWireFmtBuffer(awf);
+                              ArgusReleaseWireBuffer(awf);
                               DrainArgusSocketQueue(client);
 
                               count = 0;
@@ -5343,7 +5458,7 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
                
                if ((asock->writen > 0) && (asock->writen >= asock->length)) {
                   gettimeofday(&list->outputTime, 0L);
-                  FreeArgusWireFmtBuffer(awf);
+                  ArgusReleaseWireBuffer(awf);
                   asock->rec = NULL;
 
                } else {
@@ -5365,7 +5480,7 @@ ArgusWriteOutSocket(struct ArgusOutputStruct *output,
             close(asock->fd);
             asock->fd = -1;
             if (asock->rec != NULL) {
-               FreeArgusWireFmtBuffer(asock->rec);
+               ArgusReleaseWireBuffer(asock->rec);
                asock->rec = NULL;
                asock->writen = 0;
                asock->length = 0;

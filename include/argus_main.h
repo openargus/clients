@@ -1,5 +1,5 @@
 /*
- * Argus-5.0 Client Software. Tools to read, analyze and manage Argus data.
+ * Argus-5.2 Client Software. Tools to read, analyze and manage Argus data.
  * Copyright (c) 2000-2024 QoSient, LLC
  * All rights reserved.
  *
@@ -67,7 +67,7 @@ extern "C" {
 #define MAJOR_VERSION_5    5
 #define MAJOR_VERSION_6    6
 #define VERSION_MAJOR      MAJOR_VERSION_5
-#define VERSION_MINOR      MINOR_VERSION_0
+#define VERSION_MINOR      MINOR_VERSION_2
 
 #ifndef MAXPATHNAMELEN
 #define MAXPATHNAMELEN          BUFSIZ

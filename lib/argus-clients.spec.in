@@ -6,7 +6,7 @@
 %if %{?srcext:0}%{!?srcext:1}
 %define srcext .gz
 %endif
-Summary: Argus-5.0 Client Software
+Summary: Argus-5.2 Client Software
 Name: argus-clients%{?_workstation:-workstation}
 Version: %ver
 Release: %rel%{dist}.3
@@ -167,6 +167,7 @@ distribution.
 %{_bindir}/raconvert
 %{_bindir}/radecode
 %{_bindir}/radump
+%{_bindir}/radsrs
 %{_bindir}/raevent
 %{_bindir}/rafilteraddr
 %{_bindir}/ragrep
@@ -214,13 +215,6 @@ distribution.
 %{_bindir}/raports
 %{_bindir}/raportsdaily
 %{_bindir}/rascan
-%{_bindir}/rahisto-querysql
-%{_bindir}/rahisto-updatesql
-%{_bindir}/rahisto-delsql
-%{perl_vendorlib}/qosient/rahisto.pm
-%{_unitdir}/rahisto-delsql.timer
-%{_unitdir}/rahisto-delsql.service
-%ghost %{_sysconfdir}/rastream.d/01rahisto-updatesql
 %endif
 
 
@@ -399,4 +393,3 @@ Copyright 2024 QoSient, LLC
 %changelog
 * Tue May 02 2017 eric@qosient.com
 - rebuilt
-

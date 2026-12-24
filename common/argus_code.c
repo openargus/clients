@@ -325,7 +325,71 @@ Argusgen_retblk(int v)
    return b;
 }
 
+#define ARGUS_FILTER_MAX_INSNS   0x10000U
+
 #if defined(ARGUSFORKFILTER)
+
+#define ARGUS_FILTER_ERROR_MAGIC 0xFFFFFFFFU
+
+static int
+argus_filter_write_all(int fd, const void *buf, size_t len)
+{
+   const unsigned char *ptr = (const unsigned char *)buf;
+   size_t written = 0;
+
+   while (written < len) {
+      ssize_t rc = write(fd, ptr + written, len - written);
+      if (rc < 0) {
+         if (errno == EINTR)
+            continue;
+         return -1;
+      }
+      if (rc == 0)
+         return -1;
+      written += (size_t)rc;
+   }
+   return 0;
+}
+
+static int
+argus_filter_read_all(int fd, void *buf, size_t len)
+{
+   unsigned char *ptr = (unsigned char *)buf;
+   size_t total = 0;
+
+   while (total < len) {
+      ssize_t rc = read(fd, ptr + total, len - total);
+      if (rc < 0) {
+         if (errno == EINTR)
+            continue;
+         return -1;
+      }
+      if (rc == 0)
+         return (total == 0) ? 0 : -1;
+      total += (size_t)rc;
+   }
+   return 1;
+}
+
+static void
+argus_filter_close_pipes(struct ArgusParserStruct *parser)
+{
+   int i;
+
+   if (parser == NULL)
+      return;
+
+   for (i = 0; i < 2; i++) {
+      if (parser->ArgusFilterFiledes[i] >= 0) {
+         close(parser->ArgusFilterFiledes[i]);
+         parser->ArgusFilterFiledes[i] = -1;
+      }
+      if (parser->ArgusControlFiledes[i] >= 0) {
+         close(parser->ArgusControlFiledes[i]);
+         parser->ArgusControlFiledes[i] = -1;
+      }
+   }
+}
 
 static void
 deadman(pid_t pid)
@@ -336,6 +400,7 @@ deadman(pid_t pid)
       ArgusDebug (4, "ArgusFilterCompile deadman() %s\n", errormsg);
 #endif
    kill(pid, SIGTERM);
+   (void)waitpid(pid, NULL, 0);
    ArgusLog (LOG_ERR, errormsg);
    exit (1);
 }
@@ -349,8 +414,6 @@ syntax()
 
 #if defined(ARGUSFORKFILTER)
    extern struct ArgusParserStruct *ArgusParser;
-// char response;
-   int len;
 #endif
 
 #if defined(ARGUSDEBUG)
@@ -358,13 +421,14 @@ syntax()
 #endif
 
 #if defined(ARGUSFORKFILTER)
-   if (ArgusParser->ArgusFilterFiledes[1] != -1) {
-      if ((len = write (ArgusParser->ArgusFilterFiledes[1], errormsg, strlen(errormsg))) < 0)
-         ArgusLog (LOG_ERR, "ArgusFilterCompile: write retn %s\n", strerror(errno));
-/*
-      if ((len = read (ArgusParser->ArgusControlFiledes[0], &response, 1)) < 0)
-         ArgusLog (LOG_ERR, "ArgusFilterCompile: read retn %s\n", strerror(errno));
-*/
+   if ((ArgusParser != NULL) && (ArgusParser->ArgusFilterFiledes[1] >= 0)) {
+      unsigned int err_magic = ARGUS_FILTER_ERROR_MAGIC;
+      char response;
+      (void)argus_filter_write_all(ArgusParser->ArgusFilterFiledes[1],
+                                   &err_magic, sizeof(err_magic));
+      if (ArgusParser->ArgusControlFiledes[0] >= 0)
+         (void)read(ArgusParser->ArgusControlFiledes[0], &response, 1);
+      _exit(EXIT_FAILURE);
    } else
 #endif
       ArgusLog (LOG_ERR, errormsg);
@@ -376,20 +440,58 @@ int
 ArgusFilterCompile(struct nff_program *program, char *buf, int optimize)
 {
    extern int argus_n_errors;
-   int retn = -1, len;
+   int retn = -1, len = 0;
+
+   if (program == NULL)
+      return (-1);
+
+   program->bf_len = 0;
+   program->bf_insns = NULL;
 
 #if defined(ARGUSFORKFILTER)
    extern struct ArgusParserStruct *ArgusParser;
-   int width, status = 0;
+   int width, done = 0, child_status = 0;
    char response;
-   pid_t pid;
+   pid_t pid = -1;
 
-   if ((pipe (ArgusParser->ArgusFilterFiledes)) < 0)
-      ArgusLog (LOG_ERR, "pipe %s", strerror(errno));
-   if ((pipe (ArgusParser->ArgusControlFiledes)) < 0)
-      ArgusLog (LOG_ERR, "pipe %s", strerror(errno));
+   if (ArgusParser == NULL)
+      return (-1);
 
-   if ((pid = fork()) == 0) {
+   ArgusParser->ArgusFilterFiledes[0] = -1;
+   ArgusParser->ArgusFilterFiledes[1] = -1;
+   ArgusParser->ArgusControlFiledes[0] = -1;
+   ArgusParser->ArgusControlFiledes[1] = -1;
+
+   if (pipe (ArgusParser->ArgusFilterFiledes) < 0) {
+      ArgusLog (LOG_WARNING, "ArgusFilterCompile: pipe %s", strerror(errno));
+      argus_filter_close_pipes(ArgusParser);
+      return (-1);
+   }
+   if (pipe (ArgusParser->ArgusControlFiledes) < 0) {
+      ArgusLog (LOG_WARNING, "ArgusFilterCompile: pipe %s", strerror(errno));
+      argus_filter_close_pipes(ArgusParser);
+      return (-1);
+   }
+   if ((ArgusParser->ArgusFilterFiledes[0] < 0) ||
+       (ArgusParser->ArgusFilterFiledes[0] >= FD_SETSIZE)) {
+      ArgusLog (LOG_WARNING, "ArgusFilterCompile: pipe fd %d exceeds FD_SETSIZE",
+                ArgusParser->ArgusFilterFiledes[0]);
+      argus_filter_close_pipes(ArgusParser);
+      return (-1);
+   }
+
+   pid = fork();
+   if (pid < 0) {
+      ArgusLog (LOG_WARNING, "ArgusFilterCompile: fork %s", strerror(errno));
+      argus_filter_close_pipes(ArgusParser);
+      return (-1);
+   }
+
+   if (pid == 0) {
+      close(ArgusParser->ArgusFilterFiledes[0]);
+      ArgusParser->ArgusFilterFiledes[0] = -1;
+      close(ArgusParser->ArgusControlFiledes[1]);
+      ArgusParser->ArgusControlFiledes[1] = -1;
 #endif
       snaplen = 150;
 
@@ -417,7 +519,19 @@ ArgusFilterCompile(struct nff_program *program, char *buf, int optimize)
 
       if (!(root == NULL || (root->s.code == (NFF_RET|NFF_K) && root->s.data.k == 0))) {
          program->bf_insns = Argusicode_to_fcode(root, &len);
-         program->bf_len = len;
+         if ((program->bf_insns == NULL) || (len < 0) ||
+             ((unsigned int)len > ARGUS_FILTER_MAX_INSNS)) {
+            free(program->bf_insns);
+            program->bf_insns = NULL;
+            program->bf_len = 0;
+            freechunks();
+#if defined(ARGUSFORKFILTER)
+            syntax();
+#else
+            return (-1);
+#endif
+         }
+         program->bf_len = (unsigned int)len;
          freechunks();
 
       } else 
@@ -427,25 +541,25 @@ ArgusFilterCompile(struct nff_program *program, char *buf, int optimize)
 
 #if defined(ARGUSFORKFILTER)
 
-      if ((len = write (ArgusParser->ArgusFilterFiledes[1], &program->bf_len, sizeof(program->bf_len))) < 0)
-         ArgusLog (LOG_ERR, "ArgusFilterCompile: write retn %s\n", strerror(errno));
+      if (argus_filter_write_all(ArgusParser->ArgusFilterFiledes[1],
+                                 &program->bf_len, sizeof(program->bf_len)) < 0)
+         _exit(EXIT_FAILURE);
 #if defined(ARGUSDEBUG)
-      ArgusDebug (4, "ArgusFilterCompile () wrote %d bytes of program header length %d", len,
-                       (program->bf_len * sizeof(*program->bf_insns)));
+      ArgusDebug (4, "ArgusFilterCompile () wrote %zu bytes of program header length %zu",
+                       sizeof(program->bf_len),
+                       (size_t)program->bf_len * sizeof(*program->bf_insns));
 #endif
       if (program->bf_len > 0) {
-         if ((len = write (ArgusParser->ArgusFilterFiledes[1], program->bf_insns, program->bf_len * sizeof(*program->bf_insns))) < 0)
-            ArgusLog (LOG_ERR, "ArgusFilterCompile: read retn %s", strerror(errno));
-#if defined(ARGUSDEBUG)
-         ArgusDebug (4, "ArgusFilterCompile () wrote %d bytes of program body", len);
-#endif
+         if (argus_filter_write_all(ArgusParser->ArgusFilterFiledes[1],
+                                    program->bf_insns,
+                                    (size_t)program->bf_len * sizeof(*program->bf_insns)) < 0)
+            _exit(EXIT_FAILURE);
       }
 
 #if defined(ARGUSDEBUG)
       ArgusDebug (4, "ArgusFilterCompile () waiting for response from requestor");
 #endif
-      if ((len = read (ArgusParser->ArgusControlFiledes[0], &response, 1)) < 0)
-         ArgusLog (LOG_ERR, "ArgusFilterCompile: read retn %s\n", strerror(errno));
+      (void)read(ArgusParser->ArgusControlFiledes[0], &response, 1);
 
 #if defined(ARGUSDEBUG)
       ArgusDebug (4, "ArgusFilterCompile () received response");
@@ -456,6 +570,11 @@ ArgusFilterCompile(struct nff_program *program, char *buf, int optimize)
       struct timeval wait, now, then;
       float deltatime = 0.0;
       fd_set readmask;
+
+      close(ArgusParser->ArgusFilterFiledes[1]);
+      ArgusParser->ArgusFilterFiledes[1] = -1;
+      close(ArgusParser->ArgusControlFiledes[0]);
+      ArgusParser->ArgusControlFiledes[0] = -1;
 
       gettimeofday(&now, NULL);
       then = now;
@@ -471,61 +590,66 @@ ArgusFilterCompile(struct nff_program *program, char *buf, int optimize)
       ArgusDebug (4, "ArgusFilterCompile () waiting for filter process %d on pipe %d\n", pid, ArgusParser->ArgusFilterFiledes[0]);
 #endif
 
-      while (((deltatime = RaDeltaFloatTime(&now, &then)) <= ArgusParser->RaFilterTimeout) && 
-             (select (width, &readmask, NULL, NULL, &wait) >= 0)) {
-         if (FD_ISSET (ArgusParser->ArgusFilterFiledes[0], &readmask)) {
-            if ((len = read (ArgusParser->ArgusFilterFiledes[0], &program->bf_len, sizeof(program->bf_len))) > 0) {
-               if (!(strstr ((char *)&program->bf_len, "ERR"))) {
+      while ((deltatime = RaDeltaFloatTime(&now, &then)) <= ArgusParser->RaFilterTimeout) {
+         int sel = select (width, &readmask, NULL, NULL, &wait);
+         if (sel < 0) {
+            if (errno == EINTR) {
+               gettimeofday(&now, NULL);
+               FD_ZERO (&readmask);
+               FD_SET (ArgusParser->ArgusFilterFiledes[0], &readmask);
+               wait.tv_sec  = 0;
+               wait.tv_usec = 100000;
+               continue;
+            }
+            break;
+         }
+
+         if ((sel > 0) && FD_ISSET (ArgusParser->ArgusFilterFiledes[0], &readmask)) {
+            unsigned int hdr_len = 0;
+            int rc = argus_filter_read_all(ArgusParser->ArgusFilterFiledes[0],
+                                           &hdr_len, sizeof(hdr_len));
+            if (rc > 0) {
+               if ((hdr_len != ARGUS_FILTER_ERROR_MAGIC) &&
+                   (hdr_len <= ARGUS_FILTER_MAX_INSNS)) {
 #if defined(ARGUSDEBUG)
-                  ArgusDebug (4, "ArgusFilterCompile () read filter length %d\n", program->bf_len);
+                  ArgusDebug (4, "ArgusFilterCompile () read filter length %u\n", hdr_len);
 #endif
-                  if (program->bf_len > 0) {
-                     if ((program->bf_insns = (void *) calloc (program->bf_len, sizeof(*program->bf_insns))) != NULL) {
-                        if ((len = read (ArgusParser->ArgusFilterFiledes[0], program->bf_insns, (program->bf_len * sizeof(*program->bf_insns)))) > 0) {
-#if defined(ARGUSDEBUG)
-                           ArgusDebug (4, "ArgusFilterCompile () read filter body %d\n", len);
-#endif
+                  if (hdr_len > 0) {
+                     if ((program->bf_insns = (void *) calloc (hdr_len, sizeof(*program->bf_insns))) != NULL) {
+                        if (argus_filter_read_all(ArgusParser->ArgusFilterFiledes[0],
+                                                  program->bf_insns,
+                                                  (size_t)hdr_len * sizeof(*program->bf_insns)) > 0) {
+                           program->bf_len = hdr_len;
                            retn = 0;
-                           status++;
+                        } else {
+                           free(program->bf_insns);
+                           program->bf_insns = NULL;
                         }
                      } else
                         ArgusLog(LOG_ERR, "ArgusFilterCompile: calloc error %s\n", strerror(errno));
                   } else {
-                     status++;
-#if defined(ARGUSDEBUG)
-                     ArgusDebug (4, "ArgusFilterCompile () no filter body %d\n", len);
-#endif
+                     program->bf_len = 0;
+                     retn = 0;
                   }
-
-               } else {
-                  status++;
-#if defined(ARGUSDEBUG)
-                  ArgusDebug (4, "ArgusFilterCompile () received Error from compiler\n");
-#endif
                }
+               done = 1;
+            } else if (rc == 0) {
+               done = 1;
+            } else {
+               done = 1;
             }
          }
 
-         if (!status) {
-            len = waitpid(pid, &status, WNOHANG);
-            if ((len == pid)  || (len == -1)) {
-#if defined(ARGUSDEBUG)
-               ArgusDebug (4, "ArgusFilterCompile () filter process %d terminated\n", pid);
-
-               if (WIFEXITED(status)) {
-                  ArgusDebug (4, "ArgusFilterCompile () child %d exited %d\n", pid, WEXITSTATUS(status));
-               } else 
-               if (WIFSIGNALED(status)) {
-                  ArgusDebug (4, "ArgusFilterCompile () child %d signaled %d\n", pid, WTERMSIG(status));
-               } else {
-                  ArgusDebug (4, "ArgusFilterCompile () filter process %d terminated\n", pid);
-                  return (-1);
-               }
-#endif
-               if (len == -1)
-                  return (-1);
+         if (!done) {
+            pid_t wpid = waitpid(pid, &child_status, WNOHANG);
+            if (wpid == pid) {
+               pid = -1;
+               goto cleanup;
+            } else if ((wpid < 0) && (errno != EINTR)) {
+               goto cleanup;
             }
 
+            FD_ZERO (&readmask);
             FD_SET (ArgusParser->ArgusFilterFiledes[0], &readmask);
             width = ArgusParser->ArgusFilterFiledes[0] + 1;
 
@@ -535,27 +659,31 @@ ArgusFilterCompile(struct nff_program *program, char *buf, int optimize)
             gettimeofday(&now, NULL);
 
          } else {
-            if ((len = write (ArgusParser->ArgusControlFiledes[1], "OK", 1)) < 0)
-               ArgusLog (LOG_ERR, "ArgusFilterCompile: write retn %s\n", strerror(errno));
-
-// now block and wait for the child to be done
-            len = waitpid(pid, &status, 0);
+            (void)write (ArgusParser->ArgusControlFiledes[1], "OK", 1);
+            while (waitpid(pid, &child_status, 0) < 0) {
+               if (errno != EINTR)
+                  break;
+            }
+            pid = -1;
             break;
          }
       }
 
-      if (deltatime >= ArgusParser->RaFilterTimeout)
+      if ((pid > 0) && (deltatime >= ArgusParser->RaFilterTimeout)) {
+         argus_filter_close_pipes(ArgusParser);
          deadman(pid);
+      }
    }
 
-   close(ArgusParser->ArgusFilterFiledes[0]);
-   close(ArgusParser->ArgusFilterFiledes[1]);
-   close(ArgusParser->ArgusControlFiledes[0]);
-   close(ArgusParser->ArgusControlFiledes[1]);
-   ArgusParser->ArgusFilterFiledes[0] = 0;
-   ArgusParser->ArgusFilterFiledes[1] = 0;
-   ArgusParser->ArgusControlFiledes[0] = 0;
-   ArgusParser->ArgusControlFiledes[1] = 0;
+cleanup:
+   if (pid > 0) {
+      kill(pid, SIGTERM);
+      while (waitpid(pid, &child_status, 0) < 0) {
+         if (errno != EINTR)
+            break;
+      }
+   }
+   argus_filter_close_pipes(ArgusParser);
 #endif /* ARGUSFORKFILTER */
 
 #if defined(ARGUSDEBUG)
@@ -1092,6 +1220,42 @@ Argusgen_gre(unsigned int proto)
    return(b1);
 }
  
+
+static struct ablock *
+Argusgen_prp_mac(void)
+{
+   /* Canonicalization removes MAC v2 when no LAN packets were counted. */
+   return Argusgen_cmp(ARGUS_MAC_INDEX, offsetof(struct ArgusMacV2Struct, hdr.subtype),
+                       NFF_B, ARGUS_MAC_DSR_V2, Q_EQUAL, Q_DEFAULT);
+}
+
+static struct ablock *
+Argusgen_prp_supervision(void)
+{
+   struct ablock *subtype, *present;
+
+   subtype = Argusgen_cmp(ARGUS_NETWORK_INDEX, offsetof(struct ArgusNetworkStruct, hdr.subtype),
+                          NFF_B, ARGUS_NETWORK_SUBTYPE_PRP, Q_EQUAL, Q_DEFAULT);
+   present = Argusgen_mcmp(ARGUS_NETWORK_INDEX, offsetof(struct ArgusNetworkStruct, net_union.prp.flags),
+                           NFF_W, ARGUS_PRP_SUPERVISION_PRESENT, ARGUS_PRP_SUPERVISION_PRESENT,
+                           Q_EQUAL, Q_DEFAULT);
+   Argusgen_and(subtype, present);
+   return present;
+}
+
+static struct ablock *
+Argusgen_prp_lan(unsigned int flag)
+{
+   struct ablock *src, *dst;
+
+   src = Argusgen_mcmp(ARGUS_MAC_INDEX, offsetof(struct ArgusMacV2Struct, src_prp.flags),
+                       NFF_W, flag, flag, Q_EQUAL, Q_DEFAULT);
+   dst = Argusgen_mcmp(ARGUS_MAC_INDEX, offsetof(struct ArgusMacV2Struct, dst_prp.flags),
+                       NFF_W, flag, flag, Q_EQUAL, Q_DEFAULT);
+   Argusgen_or(src, dst);
+   Argusgen_and(Argusgen_prp_mac(), dst);
+   return dst;
+}
 
 static struct ablock *
 Argusgen_linktype(unsigned int proto)
@@ -1772,6 +1936,19 @@ Argusgen_proto_abbrev(int proto)
 
       case Q_MPLS:
          b1 = Argusgen_mpls(Q_DEFAULT);
+         break;
+
+      case Q_PRP:
+         b1 = Argusgen_prp_supervision();
+         Argusgen_or(Argusgen_prp_mac(), b1);
+         break;
+
+      case Q_PRP_LAN_A:
+         b1 = Argusgen_prp_lan(ARGUS_MAC_PRP_LAN_A);
+         break;
+
+      case Q_PRP_LAN_B:
+         b1 = Argusgen_prp_lan(ARGUS_MAC_PRP_LAN_B);
          break;
 
       case Q_VLAN:
@@ -5295,6 +5472,10 @@ Argusgen_scode(char *name, struct qual q)
          break;
 
       case Q_PROTO:
+         if (proto == Q_DEFAULT && strcmp(name, "prp") == 0) {
+            b = Argusgen_prp_supervision();
+            break;
+         }
          real_proto = Arguslookup_proto(name, proto);
          if (real_proto >= 0)
             b = Argusgen_proto(real_proto, proto, dir);

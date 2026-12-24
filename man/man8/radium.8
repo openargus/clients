@@ -4,7 +4,7 @@
 .\" All rights reserved.
 .\"
 .\"
-.TH RADIUM 8 "21 October 2016" "radium 5.0.3"
+.TH RADIUM 8 "December 4, 2026" "radium 5.2.0"
 .SH NAME
 radium \- argus record multiplexor
 .SH SYNOPSIS
@@ -50,6 +50,19 @@ each distribution for a complete description.
 is normally configured from a system \fB/etc/radium.conf\fP configuration file,
 or from a configuration file either in the \fB$RADIUMHOME\fP directory, or specified
 on the command line.
+.SH ENDPOINT LOCALITY
+To apply a site policy before forwarding records, set
+\fBRADIUM_CLASSIFIER_FILE\fP in \fBradium.conf\fP to a \fBralabel.conf\fP
+with \fBRALABEL_LOCALITY=yes\fP and \fBRALABEL_LOCALITY_FILE\fP pointing to
+the site's address-to-score rules. In that locality file,
+\fBRALABEL_LOCALITY_OVERWRITE=no\fP (default) preserves each qualified score,
+including zero. An unscored endpoint defaults to 2 when no rule matches, so
+classified flows carry both scores. Use \fByes\fP to replace scores on endpoints the classifier resolves.
+.PP
+The relay forwards numeric scores. Each downstream reader can select
+\fBRA_LOCALITY_DISPLAY=sensor\fP (default) or \fBsite\fP (historical names) in its own
+\fBrarc\fP for symbolic \fBsloc::%s\fP and \fBdloc::%s\fP output. The v5
+record does not identify which scale produced its scores.
 .SH RADIUM SPECIFIC OPTIONS
 Radium, like all ra based clients, supports
 a number of \fBra options\fP including remote data access, reading

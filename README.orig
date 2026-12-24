@@ -19,7 +19,7 @@
  *
  */
 
-Argus Clients 5.0.0
+Argus Clients 5.2.0
 QoSient, LLC
 argus@qosient.com
 http://qosient.com/argus
@@ -40,9 +40,9 @@ the argus web site at http://qosient.com/argus.
 This directory contains:
    CHANGES      - Description of the changes between major releases
    COPYING      - The GNU General Public License version 3
-   CREDITS      - List of the individuals that have contributed to argus development
-   ChangeLog    - Specific changes within major releases
-   INSTALL      - Instructions for installation
+   CREDITS          - List of the individuals that have contributed to argus development
+   RELEASE_NOTES.md - Specific changes and upgrade notes for releases
+   INSTALL          - Instructions for installation
    MANIFEST     - Contents of this distribution
    Makefile.in  - Makefile template used by ./configure
    README       - This file
