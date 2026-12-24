@@ -15,6 +15,7 @@
 #include "argus_parser.h"
 #include "argus_client.h"
 #include "rasql_common.h"
+#include <argus_db.h>
 #include "rasplit.h"
 
 #define ARGUS_MAX_TABLE_LIST_SIZE	0x10000
@@ -189,54 +190,14 @@ RaSQLQueryTable (MYSQL *RaMySQL, const char **tables,
                  const char **ArgusTableColumnName)
 {
    unsigned int start, stop;
-   char *buf, *sbuf;
    const char *table;
-   struct timeval now;
    int i;
 
    start = ArgusParser->startime_t.tv_sec;
-   stop  = ArgusParser->lasttime_t.tv_sec;
-
-   if ((ArgusInput = (struct ArgusInput *) ArgusCalloc (1, sizeof(struct ArgusInput))) == NULL)
-      ArgusLog(LOG_ERR, "ArgusCalloc error %s", strerror(errno));
-
-   buf = ArgusMalloc(MAXARGUSRECORD);
-   if (buf == NULL)
-      ArgusLog(LOG_ERR, "unable to allocate buf: %s", strerror(errno));
-   *buf = 0;
-
-   sbuf = ArgusMalloc(MAXARGUSRECORD);
-   if (sbuf == NULL)
-      ArgusLog(LOG_ERR, "unable to allocate sbuf: %s", strerror(errno));
-
-   ArgusInput->fd            = -1;
-   ArgusInput->ArgusOriginal = (struct ArgusRecord *)&ArgusInput->ArgusOriginalBuffer;
-   ArgusInput->mode          = ARGUS_DATA_SOURCE;
-   ArgusInput->status       |= ARGUS_DATA_SOURCE;
-   ArgusInput->index         = -1;
-   ArgusInput->ostart        = -1;
-   ArgusInput->ostop         = -1;
-
-#if defined(ARGUS_THREADS)
-   pthread_mutex_init(&ArgusInput->lock, NULL);
-#endif
-
-   ArgusInput->ArgusInitCon.hdr.type  = ARGUS_MAR | argus_version;
-   ArgusInput->ArgusInitCon.hdr.cause = ARGUS_START;
-   ArgusInput->ArgusInitCon.hdr.len   = htons((unsigned short) sizeof(struct ArgusRecord)/4);
-
-   ArgusInput->ArgusInitCon.argus_mar.argusid = (argus_version == ARGUS_VERSION_3)
-                                                ? htonl(ARGUS_V3_COOKIE) : htonl(ARGUS_COOKIE);
-
-   gettimeofday (&now, 0L);
-
-   ArgusInput->ArgusInitCon.argus_mar.now.tv_sec  = now.tv_sec;
-   ArgusInput->ArgusInitCon.argus_mar.now.tv_usec = now.tv_usec;
-
-   ArgusInput->ArgusInitCon.argus_mar.major_version = VERSION_MAJOR;
-   ArgusInput->ArgusInitCon.argus_mar.minor_version = VERSION_MINOR;
-
-   bcopy((char *)&ArgusInput->ArgusInitCon, (char *)&ArgusParser->ArgusInitCon, sizeof (ArgusParser->ArgusInitCon));
+   stop = ArgusParser->lasttime_t.tv_sec;
+   ArgusInput = ArgusDBInput(ArgusParser, argus_version);
+   if (!ArgusInput)
+      ArgusLog(LOG_ERR, "cannot allocate database input");
 
    for (i = 0; ((table = tables[i]) != NULL); i++) {
       if (!(strcmp ("Seconds", table))) {
@@ -247,8 +208,6 @@ RaSQLQueryTable (MYSQL *RaMySQL, const char **tables,
       }
    }
 
-   ArgusFree(buf);
-   ArgusFree(sbuf);
 }
 
 /* The array *columns[] must be allocated to hold ncolumns number of

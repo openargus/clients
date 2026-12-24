@@ -6,7 +6,7 @@
 .\"
 .TH RASQL 1 "December 4, 2026" "rasql 5.2.0"
 .SH NAME
-\fBrasql\fP \- read \fBargus(8)\fP data from mysql database.
+\fBrasql\fP \- read \fBargus(8)\fP data from MySQL or PostgreSQL.
 .SH SYNOPSIS
 .B rasql
 [\fB\-M\fP \fIsql='where clause'\fP] -r mysql://user@host/db/table [\fBraoptions\fP] [\fB--\fP \fIfilter-expression\fP]
@@ -15,11 +15,30 @@
 .LP
 \fBRasql\fP reads
 .BR argus
-data from an argus-client generated mysql database. 
+data from an Argus record table.
 
 The principal function of rasql is to extract the 'record' binary blob
 that is inserted by \fIrasqlinsert.1\fP when adding argus data to a
-mysql table.
+database table.
+.SH POSTGRESQL
+Use \fB\-r postgresql://[user@]host/database/[schema.]table\fP.
+The default schema is \fBargus\fP. Use libpq settings or a password file
+for authentication. Each row must contain a complete network-order
+Argus record in a \fBrecord bytea\fP column. The reader streams the
+results, then applies the usual Argus filters and output options.
+.B \-M sql=
+accepts a trusted PostgreSQL predicate in a read-only transaction.
+Use \fB\-M time 1d\fP with \fB\-t\fP to scan daily table names
+containing strftime directives.
+.PP
+Use \fB\-M archive\fP with \fB\-t\fP only on a trusted local archive
+index made by \fBrasqltimeindex\fP. This opens the indexed files by
+absolute path. An index table contains offsets instead of record data.
+.PP
+.nf
+rasql \-X \-nn \-r postgresql:///traffic/argus.flows \\
+  \-M "sql=dport='445'" \-s sport dport pkts bytes \-\- ip
+.fi
 
 .SH RASQL SPECIFIC OPTIONS
 Rasql, like all ra based clients, supports a number of \fBra options\fP 

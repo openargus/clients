@@ -39,6 +39,7 @@
 
 #include <rasqlinsert.h>
 #include <argus_output.h>
+#include <argus_db.h>
 
 #define RA_IDLE                 0
 #define RA_ACTIVE               1
@@ -73,8 +74,12 @@
 void RaClientSortQueue (struct ArgusSorterStruct *, struct ArgusQueueStruct *, int);
 void ArgusShiftArray (struct ArgusParserStruct *, struct RaBinProcessStruct *, int, int);
 
+#ifdef ARGUS_POSTGRESQL
+struct ArgusPgWriter *RaPgWriter;
+#endif
 #if defined(ARGUS_MYSQL)
 # include "argus_mysql.h"
+#endif
 
 int ArgusScheduleSQLQuery (struct ArgusParserStruct *, struct ArgusAggregatorStruct *, struct ArgusRecordStruct *, char *, int);
 struct ArgusRecordStruct *RaLookupDBCache (struct ArgusParserStruct *, struct ArgusAggregatorStruct *, struct ArgusRecordStruct *, struct ArgusHashStruct *);
@@ -94,6 +99,7 @@ extern long long ArgusTotalSQLWrites;
 
 extern int ArgusSOptionRecord;
 
+#ifdef ARGUS_MYSQL
 extern pthread_mutex_t RaMySQLlock;
 extern MYSQL *RaMySQL;
 
@@ -263,6 +269,12 @@ ArgusProcessData (void *arg)
 
                   } else {
                      input->fd = -1;
+#ifdef ARGUS_POSTGRESQL
+                     if (RaPgWriter) {
+                        fprintf(stderr, "rasqlinsert: cannot read input file %s\n", input->filename);
+                        parser->ArgusExitStatus = 1;
+                     }
+#endif
                      sprintf (sbuf, "ArgusReadConnection '%s': %s", input->filename, strerror(errno));
                      ArgusSetDebugString (sbuf, LOG_ERR, ARGUS_LOCK);
                   }
@@ -836,6 +848,8 @@ ArgusClientInit (struct ArgusParserStruct *parser)
             /* Read and write from the same table(s) */
             if (parser->readDbstr)
                free(parser->readDbstr);
+            if (!parser->writeDbstr)
+               ArgusLog(LOG_ERR, "rewrite requires a database target");
             parser->readDbstr = strdup(parser->writeDbstr);
             ArgusAddFileList (parser, parser->readDbstr, ARGUS_DATA_SOURCE, -1, -1);
 
@@ -1087,6 +1101,14 @@ void
 RaParseComplete (int sig)
 {
 
+#ifdef ARGUS_POSTGRESQL
+   /* Only the data thread may flush bins or use the libpq connection. */
+   if (RaPgWriter && sig > 0) {
+      ArgusParser->RaParseDone = 1;
+      ArgusCloseDown = 1;
+      return;
+   }
+#endif
    if (sig >= 0) {
       if (ArgusParser && !ArgusParser->RaParseCompleting++) {
 #ifdef ARGUSDEBUG
@@ -1243,9 +1265,14 @@ usage ()
 
    fprintf (stdout, "Rasqlinsert Version %s\n", version);
 
+#ifdef ARGUS_POSTGRESQL
+   fprintf(stdout, "usage: %s -r filename -w postgresql://[user@]host/db/[schema.]table\n", ArgusParser->ArgusProgramName);
+#endif
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "usage: %s -w mysql://[user[:pass]@]host[:port]/db/table\n", ArgusParser->ArgusProgramName);
    fprintf (stdout, "usage: %s [-M mode] -w mysql://[user[:pass]@]host[:port]/db/table\n", ArgusParser->ArgusProgramName);
    fprintf (stdout, "usage: %s [-M mode] -r mysql://[user[:pass]@]host[:port]/db/table\n", ArgusParser->ArgusProgramName);
+#endif
    fprintf (stdout, "usage: %s [ra-options] [rasqlinsert-options] [- filter-expression]\n", ArgusParser->ArgusProgramName);
 
    fprintf (stdout, "options: -f <racluster.conf>    read aggregation rules from <racluster.conf>.\n");
@@ -1254,6 +1281,7 @@ usage ()
    fprintf (stdout, "            Available modes:    \n");
    fprintf (stdout, "               cache            maintain flow caches in database table\n");
    fprintf (stdout, "               drop             drop target table before using\n");
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "               mysql_engine=    use specific mysql storage engines\n");
    fprintf (stdout, "                  InnoDB        default\n");
    fprintf (stdout, "                  MyISAM        \n");
@@ -1264,6 +1292,7 @@ usage ()
    fprintf (stdout, "                  NDB           \n");
    fprintf (stdout, "                  CSV           \n");
    fprintf (stdout, "                  Blackhole     \n");
+#endif
    fprintf (stdout, "               curses           turn on curses based interface\n");
    fprintf (stdout, "               nocurses         turn off curses based interface (default)\n");
    fprintf (stdout, "               correct          turn on direction correction (default)\n");
@@ -1276,9 +1305,11 @@ usage ()
    fprintf (stdout, "               norep            do not report aggregation statistics\n");
    fprintf (stdout, "               rmon             convert bi-directional data into rmon in/out data\n");
    fprintf (stdout, "                                \n");
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "         -r <dbUrl>             read argus data from mysql database.\n");
    fprintf (stdout, "         -w <dbUrl>             write argus data to mysql database.\n");
    fprintf (stdout, "             Format:            mysql://[user[:pass]@]host[:port]/db/table\n");
+#endif
    fflush (stdout);
    exit(1);
 }
@@ -1444,6 +1475,14 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
    gettimeofday (&RaCursesStopTime, 0L);
    argus->status |= ARGUS_RECORD_MODIFIED;
 
+#ifdef ARGUS_POSTGRESQL
+   if (RaPgWriter && !agg->mask) {
+      if (ArgusPgWrite(RaPgWriter, argus, 1) < 0)
+         exit(EXIT_FAILURE);
+      return;
+   }
+   if (!RaPgWriter)
+#endif
    if (argus->dsrs[ARGUS_SRCUSERDATA_INDEX] || argus->dsrs[ARGUS_DSTUSERDATA_INDEX]) {
       if ((data = (void *)argus->dsrs[ARGUS_SRCUSERDATA_INDEX]) != NULL) {
          if (data->size > 2048) {
@@ -1533,8 +1572,26 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
                         struct ArgusMetricStruct *metric = (void *)tns->dsrs[ARGUS_METRIC_INDEX];
 
                         if ((metric != NULL) && ((metric->src.pkts + metric->dst.pkts) > 0)) {
+#ifdef ARGUS_POSTGRESQL
+                           if (RaPgWriter && RaSQLCacheDB) {
+                              /* Supply each aligned contribution exactly once. */
+                              agg->rap = RaFlowModelOverRides(agg, tns);
+                              if (!agg->rap)
+                                 agg->rap = agg->drap;
+                              ArgusGenerateNewFlow(agg, tns);
+                              if (ArgusPgWrite(RaPgWriter, tns, 1) < 0)
+                                 exit(EXIT_FAILURE);
+                           } else
+#endif
                            if (ArgusInsertRecord(parser, RaBinProcess, tns, offset, &rec) > 0) {
+#ifdef ARGUS_POSTGRESQL
+                              if (RaPgWriter && rec)
+                                 rec->status |= ARGUS_SQL_INSERT;
+#endif
 #if defined(ARGUS_MYSQL)
+#ifdef ARGUS_POSTGRESQL
+                              if (!RaPgWriter)
+#endif
                               if (rec != NULL) {
                                  struct RaBinStruct *bin = rec->bin;
                                  struct ArgusRecordStruct *cns = NULL;
@@ -1589,6 +1646,14 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
       }
 
    } else {
+#ifdef ARGUS_POSTGRESQL
+      if (RaPgWriter) {
+         if (ArgusPgWrite(RaPgWriter, argus, 1) < 0)
+            exit(EXIT_FAILURE);
+         return;
+      }
+#endif
+#ifdef ARGUS_MYSQL
       char tbuf[1024], *tbl = NULL;
 
 // no key, so we're just inserting the record at the end of the table 
@@ -1607,6 +1672,7 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
             argus->status |= ARGUS_SQL_INSERT;
          ArgusScheduleSQLQuery (ArgusParser, ArgusParser->ArgusAggregator, argus, tbl, ARGUS_STATUS);
       }
+#endif
    }
 
 #if defined(ARGUSDEBUG)
@@ -1991,6 +2057,7 @@ RaProcessEventRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct
 }
 
 
+#ifdef ARGUS_MYSQL
 struct ArgusRecordStruct *
 RaLookupDBCache (struct ArgusParserStruct *parser, struct ArgusAggregatorStruct *agg, struct ArgusRecordStruct *cns, struct ArgusHashStruct *hstruct)
 {
@@ -2123,6 +2190,7 @@ RaLookupDBCache (struct ArgusParserStruct *parser, struct ArgusAggregatorStruct 
 
 
 
+#endif
 int RaSendArgusRecord(struct ArgusRecordStruct *argus) {return 0;}
 
 
@@ -2200,6 +2268,16 @@ ArgusProcessQueue (struct RaBinStruct *bin, struct ArgusQueueStruct *queue, int 
          count = queue->count;
          for (x = 0, z = count; x < z; x++) {
             if ((ns = (void *)ArgusPopQueue(queue, ARGUS_NOLOCK)) != NULL) {
+#ifdef ARGUS_POSTGRESQL
+               if (RaPgWriter) {
+                  if ((ns->status & ARGUS_RECORD_MODIFIED) &&
+                      ArgusPgWrite(RaPgWriter, ns, ns->status & ARGUS_SQL_INSERT) < 0)
+                     exit(EXIT_FAILURE);
+                  ns->status &= ~(ARGUS_RECORD_MODIFIED | ARGUS_SQL_STATUS);
+                  ArgusAddToQueue(queue, &ns->qhdr, ARGUS_NOLOCK);
+                  continue;
+               }
+#endif
 #if defined(ARGUS_MYSQL)
                if (bin->table == NULL) {
                   char *table;

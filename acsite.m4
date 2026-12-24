@@ -951,6 +951,61 @@ ARGUS_MYSQL_MAKEFILE=no
    fi
    ])# AC_CMU_MYSQL
 
+AC_DEFUN([AC_ARGUS_POSTGRESQL], [
+   AC_ARG_WITH([postgresql],
+      [AS_HELP_STRING([--with-postgresql@<:@=DIR@:>@],
+                      [build native PostgreSQL clients using libpq (default auto)])],
+      [], [with_postgresql=auto])
+   AC_ARG_VAR([PG_CONFIG], [path to PostgreSQL pg_config])
+   PG_INCLS=
+   PG_LIBS=
+   PG_OBJECTS=
+   have_postgresql=no
+   AS_IF([test "x$with_postgresql" != xno], [
+      AS_CASE([$with_postgresql],
+         [auto|yes], [AC_PATH_PROG([PG_CONFIG], [pg_config])],
+         [PG_CONFIG="$with_postgresql/bin/pg_config"])
+      AS_IF([test -x "$PG_CONFIG"], [
+         PG_INCLS="-I$($PG_CONFIG --includedir)"
+         PG_LIBS="-L$($PG_CONFIG --libdir) -lpq"
+      ], [test "x$with_postgresql" != xyes && test "x$with_postgresql" != xauto], [
+         PG_INCLS="-I$with_postgresql/include -I$with_postgresql/include/postgresql"
+         PG_LIBS="-L$with_postgresql/lib -lpq"
+      ], [pkg-config --exists libpq 2>/dev/null], [
+         PG_INCLS=$(pkg-config --cflags libpq)
+         PG_LIBS=$(pkg-config --libs libpq)
+      ], [PG_LIBS="-lpq"])
+      save_CPPFLAGS=$CPPFLAGS
+      save_LIBS=$LIBS
+      CPPFLAGS="$CPPFLAGS $PG_INCLS"
+      LIBS="$PG_LIBS $LIBS"
+      AC_MSG_CHECKING([for libpq with single-row queries])
+      AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <libpq-fe.h>]],
+           [[return PQsetSingleRowMode((PGconn *)0);]])],
+           [have_postgresql=yes])
+      AC_MSG_RESULT([$have_postgresql])
+      CPPFLAGS=$save_CPPFLAGS
+      LIBS=$save_LIBS
+      AS_IF([test "$have_postgresql" = yes], [
+         AC_DEFINE([ARGUS_POSTGRESQL], [1], [Build the PostgreSQL record driver])
+         PG_OBJECTS=argus_db_pg.o
+      ], [
+         PG_INCLS=
+         PG_LIBS=
+         AS_IF([test "$with_postgresql" != auto],
+            [AC_MSG_ERROR([PostgreSQL requested but libpq was not found])])
+      ])
+   ])
+   AC_SUBST([PG_INCLS])
+   AC_SUBST([PG_LIBS])
+   AC_SUBST([PG_OBJECTS])
+   AC_SUBST([ARGUS_MYSQL_MAKEFILE])
+   ARGUS_SQL_DIRS="$ARGUS_MYSQL"
+   AS_IF([test "$have_postgresql" = yes && test "$ARGUS_MYSQL_MAKEFILE" = no],
+         [ARGUS_SQL_DIRS=ramysql])
+   AC_SUBST([ARGUS_SQL_DIRS])
+])
+
 dnl
 dnl Find libwrappers
 dnl Look for libwrappers in ..

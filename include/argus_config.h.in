@@ -30,6 +30,9 @@
 /* Description */
 #undef ARGUS_MYSQL
 
+/* Build the PostgreSQL record driver */
+#undef ARGUS_POSTGRESQL
+
 /* Using System Pcre Library */
 #undef ARGUS_PCRE
 

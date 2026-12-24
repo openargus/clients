@@ -45,6 +45,10 @@
 #include <sys/socket.h>
  
 #include "argus_mysql.h"
+#include <argus_db.h>
+#ifdef ARGUS_POSTGRESQL
+static struct ArgusPgIndex *RaPgIndex;
+#endif
 
 #include <rasqltimeindex.h>
 
@@ -122,9 +126,11 @@ struct ArgusInput *ArgusInput = NULL;
 void RaMySQLInit (void);
 
 
+#ifdef ARGUS_MYSQL
 MYSQL_ROW row;
 MYSQL *RaMySQL = NULL;
 MYSQL_RES *mysqlRes;
+#endif
 
 int RaParseCompleteInd = 0;
 
@@ -136,6 +142,14 @@ int RaCheckedTables = 0;
 
 
 void RaArgusInputComplete (struct ArgusInput *input) {
+#ifdef ARGUS_POSTGRESQL
+   if (RaPgIndex) {
+      if (ArgusPgIndexFinish(RaPgIndex, input) < 0)
+         exit(EXIT_FAILURE);
+      return;
+   }
+#endif
+#ifdef ARGUS_MYSQL
    int cnt, retn, fileindex, filestatus;
    char buf[MAXSTRLEN], *endptr = NULL;
    char sbuf[MAXSTRLEN], *sptr = NULL;
@@ -390,16 +404,25 @@ RaArgusInputCompleteDone:
 #ifdef ARGUSDEBUG
    ArgusDebug (2, "RaArgusInputComplete (0x%x): returning\n", input);
 #endif
+#endif
 }
 
 void
 RaParseComplete (int sig)
 {
    if (sig >= 0) {
+#ifdef ARGUS_POSTGRESQL
+      if (RaPgIndex) {
+         ArgusPgIndexClose(RaPgIndex);
+         RaPgIndex = NULL;
+      }
+#endif
+#ifdef ARGUS_MYSQL
       if (RaMySQL) {
          mysql_close(RaMySQL);
          RaMySQL = NULL;
       }
+#endif
       ArgusShutDown(sig);
 
       if (!(RaParseCompleteInd++) && ArgusParser->aflag) {
@@ -432,6 +455,13 @@ parse_arg (int argc, char**argv)
 void
 RaProcessRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
+#ifdef ARGUS_POSTGRESQL
+   if (RaPgIndex) {
+      if (ArgusPgIndexRecord(RaPgIndex, argus) < 0)
+         exit(EXIT_FAILURE);
+      return;
+   }
+#endif
    struct timeval stvbuf, etvbuf, *stvp = &stvbuf, *etvp = &etvbuf;
    struct RaTimeHashTableHeader *hdr;
    struct ArgusHashStruct ArgusHash;
@@ -571,6 +601,7 @@ void ArgusWindowClose(void) {
 }
 
 
+#ifdef ARGUS_MYSQL
 void
 RaMySQLInit ()
 {
@@ -880,6 +911,7 @@ struct RaMySQLProbeTable {
 };
  
 
+#endif
 void
 ArgusClientInit (struct ArgusParserStruct *parser)
 {
@@ -899,6 +931,14 @@ ArgusClientInit (struct ArgusParserStruct *parser)
       if (ArgusParser->Sflag)
          usage();
 
+#ifdef ARGUS_POSTGRESQL
+      if (ArgusPostgresURL(parser->writeDbstr)) {
+         if (!(RaPgIndex = ArgusPgIndexOpen(parser)))
+            exit(EXIT_FAILURE);
+         return;
+      }
+#endif
+#ifdef ARGUS_MYSQL
       if ((parser->ArgusAggregator = ArgusNewAggregator(parser, "sid", ARGUS_RECORD_AGGREGATOR)) == NULL)
          ArgusLog(LOG_ERR, "ArgusClientInit: ArgusNewAggregator error %s", strerror(errno));
 
@@ -1038,6 +1078,9 @@ ArgusClientInit (struct ArgusParserStruct *parser)
 
       if (parser->ArgusInputFileList == NULL) 
          ArgusShutDown(SIGQUIT);
+#else
+      usage();
+#endif
    }
 }
 
@@ -1047,8 +1090,13 @@ usage ()
    extern char version[];
 
    fprintf (stdout, "Rasqltimeindex Version %s\n", version);
+#ifdef ARGUS_POSTGRESQL
+   fprintf(stdout, "usage: %s -r filename -w postgresql://host/db/[schema.]index\n", ArgusParser->ArgusProgramName);
+#endif
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "usage: %s -r filename -w mysql://[user[:pass]@]host[:port]/db\n", ArgusParser->ArgusProgramName);
    fprintf (stdout, "usage: %s -R directory -w mysql://[user[:pass]@]host[:port]/db\n", ArgusParser->ArgusProgramName);
+#endif
 
 #ifdef ARGUSDEBUG
    fprintf (stdout, "options: -D debuglevel                            print debug information.\n");
@@ -1058,7 +1106,9 @@ usage ()
 #endif
    fprintf (stdout, "         -R directory                             read files from complete directory tree.\n");
    fprintf (stdout, "         -v                                       verbose mode\n");
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "         -w mysql://[user[:pass]@]host[:port]/db  write indexes to db database\n");
+#endif
    fflush (stdout);
 
    exit(1);

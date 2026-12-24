@@ -61,7 +61,9 @@ DEFS = @DEFS@
 COMPATLIB = @COMPATLIB@ @LIB_SASL@ @LIB_XDR@ @LIBS@ @V_THREADS@ @V_GEOIPDEP@ @V_PCRE@ @V_FTDEP@ @DNSLIB@ @ZLIB@ @LIBMAXMINDDB_LIBS@
 
 
-MYSQLLIB = @MYSQL_LDFLAGS@ 
+MYSQLLIB = @MYSQL_LDFLAGS@
+MYSQL_COMMON_yes = rasql_common.o
+SQLLIBS = $(MYSQLLIB) @PG_LIBS@
 CURSESLIB = @CURSESLIB@ @V_READLINE@
 
 
@@ -94,12 +96,14 @@ LIB = $(INSTALLLIB)/argus_parse.a $(INSTALLLIB)/argus_common.a $(INSTALLLIB)/arg
 SRC =	rasql.c rascore.c rasrvs.c rasqlinsert.c raclient.c rasqltimeindex.c rasqlcheckconf.c \
 	rastatus.c rasql_common.c
 
-PROGS = $(INSTALLBIN)/rasql $(INSTALLBIN)/rascore $(INSTALLBIN)/rasqlinsert \
-	$(INSTALLBIN)/rasqltimeindex $(INSTALLBIN)/rasqlcheckconf \
+PROGS = $(INSTALLBIN)/rasql $(INSTALLBIN)/rasqlinsert $(INSTALLBIN)/rascore \
+	$(INSTALLBIN)/rasrvs $(INSTALLBIN)/rasqltimeindex $(MYSQL_PROGS_@ARGUS_MYSQL_MAKEFILE@)
+MYSQL_PROGS_yes = \
+	$(INSTALLBIN)/rasqlcheckconf \
 	$(INSTALLBIN)/rastatus $(INSTALLBIN)/rastatus-cpustats \
 	$(INSTALLBIN)/rastatus-diskstats $(INSTALLBIN)/rastatus-loadavg \
 	$(INSTALLBIN)/rastatus-memstats $(INSTALLBIN)/rastatus-dailylogs \
-	$(INSTALLBIN)/rasrvs $(INSTALLBIN)/radbaserollup
+	$(INSTALLBIN)/radbaserollup
 
 SCRIPTS = radbaserollup.pl rastatus-cpustats.pl rastatus-dailylogs.pl \
 	rastatus-diskstats.pl rastatus-loadavg.pl rastatus-memstats.pl
@@ -109,23 +113,26 @@ SCRIPTS = radbaserollup.pl rastatus-cpustats.pl rastatus-dailylogs.pl \
 
 all: $(PROGS)
 
+rasrvs.o rascore.o: rasql_baseline.h
+rasql.o rasqlinsert.o raclient.o rasrvs.o rascore.o rasqltimeindex.o: ../../include/argus_db.h
+
 $(INSTALLBIN)/rascore: rascore.o $(LIB)
-	$(CC) $(CFLAGS) -o $@ rascore.o $(LDFLAGS) $(MYSQLLIB) $(LIB) $(COMPATLIB)
+	$(CC) $(CFLAGS) -o $@ rascore.o $(LDFLAGS) $(LIB) $(SQLLIBS) $(COMPATLIB)
 
 $(INSTALLBIN)/rasrvs: rasrvs.o $(LIB)
-	$(CC) $(CFLAGS) -o $@ rasrvs.o $(LDFLAGS) $(MYSQLLIB) $(LIB) $(COMPATLIB)
+	$(CC) $(CFLAGS) -o $@ rasrvs.o $(LDFLAGS) $(LIB) $(SQLLIBS) $(COMPATLIB)
 
-$(INSTALLBIN)/rasql: rasql.o rasql_common.o $(LIB)
-	$(CC) $(CFLAGS) -o $@ rasql.o rasql_common.o $(LDFLAGS) $(MYSQLLIB) $(LIB) $(COMPATLIB)
+$(INSTALLBIN)/rasql: rasql.o $(MYSQL_COMMON_@ARGUS_MYSQL_MAKEFILE@) $(LIB)
+	$(CC) $(CFLAGS) -o $@ rasql.o $(MYSQL_COMMON_@ARGUS_MYSQL_MAKEFILE@) $(LDFLAGS) $(LIB) $(SQLLIBS) $(COMPATLIB)
 
-$(INSTALLBIN)/rasqlinsert: rasqlinsert.o raclient.o rasql_common.o $(LIB)
-	$(CC) $(CFLAGS) -o $@ $^ @V_PCRE@ $(LDFLAGS) $(MYSQLLIB) $(COMPATLIB) $(CURSESLIB)
+$(INSTALLBIN)/rasqlinsert: rasqlinsert.o raclient.o $(MYSQL_COMMON_@ARGUS_MYSQL_MAKEFILE@) $(LIB)
+	$(CC) $(CFLAGS) -o $@ $^ @V_PCRE@ $(LDFLAGS) $(SQLLIBS) $(COMPATLIB) $(CURSESLIB)
 
-$(INSTALLBIN)/rastatus: rastatus.o raclient.o rasql_common.o $(LIB)
-	$(CC) $(CFLAGS) -o $@ $^ @V_PCRE@ $(LDFLAGS) $(MYSQLLIB) $(COMPATLIB) $(CURSESLIB)
+$(INSTALLBIN)/rastatus: rastatus.o raclient.o $(MYSQL_COMMON_@ARGUS_MYSQL_MAKEFILE@) $(LIB)
+	$(CC) $(CFLAGS) -o $@ $^ @V_PCRE@ $(LDFLAGS) $(SQLLIBS) $(COMPATLIB) $(CURSESLIB)
 
 $(INSTALLBIN)/rasqltimeindex: rasqltimeindex.o $(LIB)
-	$(CC) $(CFLAGS) -o $@ rasqltimeindex.o @V_PCRE@ $(LDFLAGS) $(MYSQLLIB) $(LIB) $(COMPATLIB)
+	$(CC) $(CFLAGS) -o $@ rasqltimeindex.o @V_PCRE@ $(LDFLAGS) $(LIB) $(SQLLIBS) $(COMPATLIB)
 
 $(INSTALLBIN)/rasqlcheckconf: rasqlcheckconf.o $(LIB)
 	$(CC) $(CFLAGS) -o $@ rasqlcheckconf.o $(LDFLAGS) $(MYSQLLIB) $(LIB) $(COMPATLIB)
@@ -164,34 +171,14 @@ CLEANFILES = $(OBJ) $(PROGS)
 
 install: force all
 	mkdir -p -m 755 "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rasql "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rascore "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rasrvs "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rasqlinsert "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rastatus "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rasqltimeindex "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rasqlcheckconf "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rastatus-cpustats "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rastatus-dailylogs "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rastatus-diskstats "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rastatus-loadavg "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/rastatus-memstats "$(DESTDIR)$(BINDIR)"
-	$(INSTALL) $(INSTALLBIN)/radbaserollup "$(DESTDIR)$(BINDIR)"
+	@set -e; for program in $(PROGS); do \
+		$(INSTALL) "$$program" "$(DESTDIR)$(BINDIR)"; \
+	done
 
 uninstall: force all
-	rm -f $(DESTDIR)$(BINDIR)/rasql
-	rm -f $(DESTDIR)$(BINDIR)/rascore
-	rm -f $(DESTDIR)$(BINDIR)/rasrvs
-	rm -f $(DESTDIR)$(BINDIR)/rasqlinsert
-	rm -f $(DESTDIR)$(BINDIR)/rastatus
-	rm -f $(DESTDIR)$(BINDIR)/rasqltimeindex
-	rm -f $(DESTDIR)$(BINDIR)/rasqlcheckconf
-	rm -f $(DESTDIR)$(BINDIR)/rastatus-cpustats
-	rm -f $(DESTDIR)$(BINDIR)/rastatus-dailylogs
-	rm -f $(DESTDIR)$(BINDIR)/rastatus-diskstats
-	rm -f $(DESTDIR)$(BINDIR)/rastatus-loadavg
-	rm -f $(DESTDIR)$(BINDIR)/rastatus-memstats
-	rm -f $(DESTDIR)$(BINDIR)/radbaserollup
+	@set -e; for program in $(PROGS); do \
+		rm -f "$(DESTDIR)$(BINDIR)/$$(basename "$$program")"; \
+	done
 
 clean:
 	rm -f $(CLEANFILES)

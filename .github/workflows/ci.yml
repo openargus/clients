@@ -47,7 +47,8 @@ jobs:
           sudo apt-get install -y \
             bison flex zlib1g-dev libreadline-dev libncurses-dev \
             libmaxminddb-dev libsasl2-dev uuid-dev default-libmysqlclient-dev \
-            python3-dev python3-numpy python3-setuptools swig
+            python3-dev python3-numpy python3-setuptools swig \
+            libpq-dev postgresql postgresql-client
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -64,6 +65,16 @@ jobs:
 
       - name: Build
         run: make -j4
+
+      - name: Round-trip Argus records through PostgreSQL
+        if: runner.os == 'Linux'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d)" PGDATABASE=postgres PGPORT=55432
+          initdb -D "$PGHOST/data" -A trust --no-locale -E UTF8
+          pg_ctl -D "$PGHOST/data" -l "$PGHOST/server.log" -o "-h '' -k $PGHOST -p $PGPORT" -w start
+          trap 'pg_ctl -D "$PGHOST/data" -m fast -w stop' EXIT
+          python3 examples/ramysql/test_postgresql.py
 
       - name: Run radsrs regression
         run: sh examples/radsrs/test_radsrs.sh

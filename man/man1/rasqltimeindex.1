@@ -6,9 +6,21 @@
 .\"
 .TH RASQLTIMEINDEX 1 "December 4, 2026" "rasqltimeindex 5.2.0"
 .SH NAME
-\fBrasqltimeindex\fP \- read \fBargus(8)\fP data from mysql database.
+\fBrasqltimeindex\fP \- index local Argus files in MySQL or PostgreSQL.
 .SH SYNOPSIS
 .B rasqltimeindex -r argus.data.file -w mysql://user@host/db
+.SH POSTGRESQL
+Select a dedicated table in an existing database and schema.
+The index stores absolute paths, sizes, modification times, probe names,
+second ranges and byte offsets for local, uncompressed Argus archives.
+Index whole files without filters. Re-indexing replaces a file's ranges
+in one transaction. Only read trusted indexes on a machine with access
+to the same files.
+.PP
+.nf
+rasqltimeindex \-X \-r /data/flows.argus \-w postgresql:///traffic/argus.ranges
+rasql \-X \-M archive \-t 2024/01/09 \-r postgresql:///traffic/argus.ranges
+.fi
 .SH DESCRIPTION
 .IX  "rasqltimeindex command"  ""  "\fBrasqltimeindex\fP \(em argus data"
 .LP

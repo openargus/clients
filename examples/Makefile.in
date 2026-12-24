@@ -49,7 +49,7 @@ SHELL = /bin/sh
 
 DIRS = ./rabehave ./raconvert ./radecode ./radns ./radump ./radsrs ./raevent ./rafilter ./ragraph ./ragrep ./rahisto \
 	./ralabel ./ramatrix ./rapath ./rapolicy ./raports ./raqsort ./rarpwatch ./raservices ./rastrip \
-	./ratrace ./ratop ./ratimerange ./ratemplate @ARGUS_MYSQL@
+	./ratrace ./ratop ./ratimerange ./ratemplate @ARGUS_SQL_DIRS@
 
 .c.o:
 	$(CC) -c $(CPPFLAGS) $(DEFS) $(CFLAGS) $<

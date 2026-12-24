@@ -41,6 +41,7 @@
 #endif
 
 #include <argus_output.h>
+#include <argus_db.h>
 #include <argus_grep.h>
 #include <racurses.h>
 #include <rabins.h>
@@ -90,11 +91,12 @@ struct RaOutputProcessStruct *RaScoreNewProcess(struct ArgusParserStruct *);
 struct RaOutputProcessStruct *RaAnnualProcess = NULL;
 struct RaOutputProcessStruct *RaMonthlyProcess = NULL;
 struct RaOutputProcessStruct *RaDailyProcess = NULL;
+#include "../ramysql/rasql_baseline.h"
 
 #if defined(ARGUS_MYSQL)
 #include <rasplit.h>
 
-#include "rasql_common.h"
+#include "../ramysql/rasql_common.h"
  
 #include "argus_mysql.h"
 #include <mysqld_error.h>
@@ -442,12 +444,19 @@ ArgusProcessData (void *arg)
          if ((!(parser->status & ARGUS_FILE_LIST_PROCESSED)) && ((file = parser->ArgusInputFileList) != NULL)) {
             while ((file && parser->eNflag) && (!ArgusCloseDown && !done)) {
                if (input == NULL) 
-                  if ((input = ArgusMalloc(sizeof(*input))) == NULL)
+                  if ((input = ArgusCalloc(1, sizeof(*input))) == NULL)
                      ArgusLog(LOG_ERR, "unable to allocate input structure\n");
 
                switch (file->type) {
-#if defined(ARGUS_MYSQL)
+#if defined(ARGUS_MYSQL) || defined(ARGUS_POSTGRESQL)
                   case ARGUS_DBASE_SOURCE: {
+#ifdef ARGUS_POSTGRESQL
+                     if (ArgusPostgresURL(file->filename) &&
+                         ArgusPgRead(parser, file->filename, NULL, NULL) < 0) {
+                        parser->ArgusExitStatus = 1;
+                        ArgusSetDebugString("PostgreSQL read failed", LOG_ERR, ARGUS_LOCK);
+                     }
+#endif
                      break;
                   }
 #endif
@@ -1212,6 +1221,12 @@ ArgusClientInit (struct ArgusParserStruct *parser)
 //             
          struct ArgusFileInput *baseline = NULL;
                
+#ifdef ARGUS_POSTGRESQL
+         if (parser->ArgusBaselineList && ArgusPostgresURL(parser->ArgusBaselineList->filename)) {
+            struct RaOutputProcessStruct **slots[] = {&RaAnnualProcess, &RaMonthlyProcess, &RaDailyProcess};
+            RaPgBaselines(parser, slots, sizeof(slots) / sizeof(slots[0]));
+         } else
+#endif
          if ((baseline = parser->ArgusBaselineList) != NULL) {
             char *optarg = baseline->filename;
 
@@ -5058,6 +5073,8 @@ ArgusReadSQLTables (struct ArgusParserStruct *parser)
          RaSQLQueryTable (RaMySQL, (const char **)RaTables, ArgusAutoId,
                           argus_version,
                           (const char **)&ArgusTableColumnName[0]);
+         if (ArgusModelerQueue->count > 0)
+            RaSQLProcessQueue(ArgusModelerQueue);
 
          parser->RaTasksToDo = RA_ACTIVE;
       }

@@ -6,7 +6,7 @@
 .\"
 .TH RASQLINSERT 1 "December 4, 2026" "rasqlinsert 5.2.0"
 .SH NAME
-\fBrasqlinsert\fP \- write \fBargus(8)\fP data into mysql database tables.
+\fBrasqlinsert\fP \- write \fBargus(8)\fP data into MySQL or PostgreSQL tables.
 .SH SYNOPSIS
 .B rasqlinsert
 [\fBraoptions\fP] [\fB--\fP \fIfilter-expression\fP]
@@ -16,12 +16,12 @@
 .LP
 \fBRasqlinsert\fP writes
 .BR argus
-data into a mysql database. 
+data into a relational database.
 
 The principal function of \fBrasqlinsert\fP  is to insert and update flow data attributes,
-into a MySQL database table. Using the same syntax and strategies for all other 
-ra* programs, \fBrasqlinsert\fP creates databases and database tables, based on 
-the print specification on the either the command-line or the .rarc file.
+into a database table. Using the same syntax and strategies for other
+ra* programs, \fBrasqlinsert\fP creates database tables based on
+the print specification on the command line or in the .rarc file.
 
 The concept is that where a ra* program would print fields to standard out in
 ascii, \fBrasqlinsert\fP will insert those fields into the database as attributes.
@@ -61,6 +61,24 @@ The binary data that \fBrasqlinsert\fP inserts by default is retrieved
 with \fBrasql(1)\fP.
 
 .LP
+.SH POSTGRESQL
+Use \fB\-w postgresql://[user@]host/database/[schema.]table\fP.
+Create the database and schema first. The default schema is
+\fBargus\fP. Use libpq settings or a password file for authentication.
+The writer creates missing tables unless \fB\-M nocreate\fP is given.
+Use \fB\-M drop\fP only to replace an existing target.
+.PP
+Use \fB\-m none\fP for append. A keyed table requires every key field
+in an explicit \fB\-s\fP list. Use \fB\-M cache\fP to merge with
+existing flows in a transaction. The default \fBrecord bytea\fP column
+stores the processed Argus record. The \fB\-s \-record\fP option omits
+it and disables replay, cache and rewrite. Rewrite requires a primary key.
+.PP
+.nf
+rasqlinsert \-X \-n \-r input.argus \-m none \\
+  \-s stime sid inf saddr daddr proto sport dport pkts bytes \\
+  \-w postgresql:///traffic/argus.flows \-\- ip
+.fi
 .SH RASQLINSERT SPECIFIC OPTIONS
 \fBRasqlinsert\fP, like all ra based clients, supports a number of \fBra options\fP 
 including filtering of input argus records through a terminating filter expression. 
@@ -105,7 +123,7 @@ prior to inserting the data into the database:
 Because aggregation can require a lot of memory, \fBrasqlinsert\fP provides an
 option '-M cache' to have \fBrasqlinsert\fP use the database table as the persistent
 cache store for the aggregation.  With this example, the standard 5-tuple fields,
-'saddr daddr proto sport dport' are still used as keys for each entry, but
+\fBsaddr daddr proto sport dport\fP are still used as keys for each entry, but
 \fBrasqlinsert\fP will aggregate data over short spans of time as it reads the data
 from the file, and then commit the data to the database.  If additional data arrives
 that matches that unique flow, \fBrasqlinsert\fP will fetch the entry from the

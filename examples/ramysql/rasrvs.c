@@ -59,6 +59,7 @@
  
 #include "argus_mysql.h"
 #include <mysqld_error.h>
+#endif
 
 int RaPrintCounter = 1;
 int ArgusDebugTree = 0;
@@ -208,8 +209,10 @@ void RaMySQLInit (void);
  */
 static int RaSQLNoCreate = 0;
 
+#ifdef ARGUS_MYSQL
 MYSQL_ROW row;
 MYSQL mysql, *RaMySQL = NULL;
+#endif
 
 struct RaMySQLFileStruct {
    struct ArgusQueueHeader qhdr;
@@ -264,7 +267,10 @@ void
 RaParseComplete (int sig)
 {
    if (!ArgusParser->RaParseCompleting++) {
-      mysql_close(RaMySQL);
+#ifdef ARGUS_MYSQL
+      if (RaMySQL)
+         mysql_close(RaMySQL);
+#endif
    }
 #ifdef ARGUSDEBUG
    ArgusDebug (1, "RaParseComplete done\n");
@@ -1454,6 +1460,7 @@ void ArgusWindowClose(void) {
       mysql://[username[:password]@]hostname[:port]/database/tablename
 */
 
+#ifdef ARGUS_MYSQL
 void
 RaMySQLInit ()
 {
@@ -2153,6 +2160,9 @@ RaSQLProcessQueue (struct ArgusQueueStruct *queue)
 #endif
 }
 
+#endif
+#include "rasql_baseline.h"
+
 void
 ArgusClientInit (struct ArgusParserStruct *parser)
 {
@@ -2162,8 +2172,10 @@ ArgusClientInit (struct ArgusParserStruct *parser)
    char *table = NULL;
 
    if (!(parser->RaInitialized)) {
+#ifdef ARGUS_MYSQL
       char ArgusSQLStatement[MAXSTRLEN];
       MYSQL_RES *mysqlRes;
+#endif
 
       parser->RaInitialized++;
       parser->RaWriteOut = 0;
@@ -2443,6 +2455,20 @@ ArgusClientInit (struct ArgusParserStruct *parser)
 //
 // We need to loadup the baseline files if configured
 //
+#ifdef ARGUS_POSTGRESQL
+      if (ArgusPostgresURL(parser->readDbstr) ||
+          (parser->ArgusBaselineList && ArgusPostgresURL(parser->ArgusBaselineList->filename))) {
+         struct RaOutputProcessStruct **slots[] = {&RaAnnualProcess, &RaMonthlyProcess, &RaDailyProcess};
+         RaPgBaselines(parser, slots, sizeof(slots) / sizeof(slots[0]));
+         if (ArgusPostgresURL(parser->readDbstr)) {
+            if (ArgusPgRead(parser, parser->readDbstr, RaPgScore, NULL) < 0)
+               exit(EXIT_FAILURE);
+            RaParseComplete(0);
+         }
+         return;
+      }
+#endif
+#ifdef ARGUS_MYSQL
       struct ArgusFileInput *baseline = NULL;
 
       if ((baseline = parser->ArgusBaselineList) != NULL) {
@@ -2696,8 +2722,11 @@ ArgusClientInit (struct ArgusParserStruct *parser)
             parser->eNflag = eNflag;
             parser->sNflag = sNflag;
          }
-      }
-
+#else
+      usage();
+#endif
+   }
+#ifdef ARGUS_MYSQL
    if (RaTables != NULL) {
       tableIndex = 0;
       while ((table = RaTables[tableIndex]) != NULL) {
@@ -2713,6 +2742,7 @@ ArgusClientInit (struct ArgusParserStruct *parser)
             RaParseComplete (SIGINT);
       }
    }
+#endif
 }
 
 void
@@ -2721,13 +2751,20 @@ usage ()
    extern char version[];
 
    fprintf (stdout, "RaSql Version %s\n", version);
+#ifdef ARGUS_POSTGRESQL
+   fprintf(stdout, "usage: %s -r postgresql://[user@]host/db/[schema.]table [-M baseline=URL]\n", ArgusParser->ArgusProgramName);
+#endif
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "usage: %s -r mysql://[user[:pass]@]host[:port]/db/table\n", ArgusParser->ArgusProgramName);
    fprintf (stdout, "usage: %s -t timerange -r mysql://[user[:pass]@]host[:port]/db\n", ArgusParser->ArgusProgramName);
+#endif
    fprintf (stdout, "usage: %s [ra-options] [rasql-options] [- filter-expression]\n", ArgusParser->ArgusProgramName);
 
    fprintf (stdout, "options: -M sql='where clause'  pass where clause to database engine.\n");
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "         -r <dbUrl>             read argus data from mysql database.\n");
    fprintf (stdout, "             Format:            mysql://[user[:pass]@]host[:port]/db/table\n");
+#endif
    fflush (stdout);
 
    exit(1);
@@ -2830,6 +2867,7 @@ time_t ArgusTableEndSecs = 0;
 
 #define ARGUS_MAX_TABLE_LIST_SIZE	0x10000
 
+#ifdef ARGUS_MYSQL
 char **
 ArgusCreateSQLTimeTableNames (struct ArgusParserStruct *parser, char *table)
 {
@@ -3235,6 +3273,7 @@ ArgusCreateSQLSaveTable(char *table)
 }
 
 
+#endif
 struct RaOutputProcessStruct *
 RaScoreNewProcess(struct ArgusParserStruct *parser)
 {
@@ -3372,4 +3411,3 @@ ArgusScoreHandleRecord (struct ArgusParserStruct *parser,
 
    return (retn);
 }
-#endif

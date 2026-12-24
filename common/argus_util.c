@@ -78,6 +78,7 @@
 #include <glob.h>
 
 #include <argus_compat.h>
+#include <argus_db.h>
 
 #include <sys/ioctl.h>
 #include <net/if.h>
@@ -532,6 +533,33 @@ static int RaDescend(char *, size_t, size_t);
 time_t timegm (struct tm *);
 #endif
 
+
+/* Recognize database targets even in builds without their driver. Never
+ * pass an unsupported database URL to the local file open path. */
+static int
+ArgusPgTarget(struct ArgusParserStruct *parser, const char *url, int write)
+{
+   if (!ArgusPostgresURL(url)) {
+#ifndef ARGUS_MYSQL
+      if (url && !strncmp(url, "mysql:", 6)) {
+         fprintf(stderr, "%s: MySQL unavailable in this build\n", parser->ArgusProgramName);
+         exit(EXIT_FAILURE);
+      }
+#endif
+      return 0;
+   }
+#ifdef ARGUS_POSTGRESQL
+   const char *name = parser->ArgusProgramName;
+   if (write ? (!strcmp(name, "rasqlinsert") || !strcmp(name, "rasqltimeindex")) :
+       (!strcmp(name, "rasql") || !strcmp(name, "ratop") ||
+        !strcmp(name, "rabehave") || !strcmp(name, "rascore") ||
+        !strcmp(name, "rasrvs")))
+      return 1;
+#endif
+   fprintf(stderr, "%s: PostgreSQL %s unavailable in this build or command\n",
+           parser->ArgusProgramName, write ? "output" : "input");
+   exit(EXIT_FAILURE);
+}
 
 #if defined(HAVE_BACKTRACE)
 #include <execinfo.h>
@@ -1545,6 +1573,12 @@ ArgusParseArgs(struct ArgusParserStruct *parser, int argc, char **argv)
                if ((tzptr = strstr (optarg, "baseline=")) != NULL) {
                   int type = ARGUS_DATA_SOURCE | ARGUS_BASELINE_SOURCE;
                   char *baseline = optarg + 9;
+                  if (ArgusPgTarget(parser, baseline, 0)) {
+                     ArgusAddMode = 0;
+                     if (!ArgusAddBaselineList(parser, baseline, ARGUS_DBASE_SOURCE | ARGUS_BASELINE_SOURCE, -1, -1))
+                        ArgusLog(LOG_ERR, "cannot add PostgreSQL baseline");
+                     parser->ArgusCompareBaseline = 1;
+                  } else
                   if (!(strncmp ("mysql:", baseline, 6))) {
 #if defined(ARGUS_MYSQL)
                      char *topt = baseline + 6;
@@ -1895,6 +1929,13 @@ ArgusParseArgs(struct ArgusParserStruct *parser, int argc, char **argv)
                   optarg += 9;
                }
 
+               if (ArgusPgTarget(parser, optarg, 0)) {
+                  if (!(type & ARGUS_BASELINE_SOURCE)) {
+                     free(parser->readDbstr);
+                     parser->readDbstr = strdup(optarg);
+                  }
+                  type = (type & ARGUS_BASELINE_SOURCE) | ARGUS_DBASE_SOURCE;
+               }
 #if defined(ARGUS_MYSQL)
                if (!(strncmp ("mysql:", optarg, 6))) {
                   char *dbstr = NULL;
@@ -1951,7 +1992,7 @@ ArgusParseArgs(struct ArgusParserStruct *parser, int argc, char **argv)
                   optarg += 6;
                }
 
-                  if ((ptr = strstr(optarg, "::")) != NULL) {
+                  if (!(type & ARGUS_DBASE_SOURCE) && (ptr = strstr(optarg, "::")) != NULL) {
                      char *endptr = NULL;
 
                      *ptr++ = '\0';
@@ -1978,6 +2019,8 @@ ArgusParseArgs(struct ArgusParserStruct *parser, int argc, char **argv)
                      stat(optarg, &((struct ArgusFileInput *) ArgusParser->ArgusInputFileListTail)->statbuf);
                   }
 
+                  if (type & ARGUS_DBASE_SOURCE)
+                     type = ARGUS_DATA_SOURCE;
                   if ((optarg = argv[optind]) != NULL)
                      if (*optarg != '-')
                         optind++;
@@ -2085,7 +2128,7 @@ ArgusParseArgs(struct ArgusParserStruct *parser, int argc, char **argv)
          case 'V': parser->Vflag++; break;
          case 'w':  
             if ((tmparg = optarg) != NULL) {
-               if (!(strncmp ("mysql:", tmparg, 6))) {
+               if (ArgusPgTarget(parser, tmparg, 1) || !strncmp("mysql:", tmparg, 6)) {
                    if (parser->writeDbstr != NULL)
                       free(parser->writeDbstr);
                    parser->writeDbstr = strdup(optarg);
@@ -2510,6 +2553,11 @@ RaParseResourceLine(struct ArgusParserStruct *parser, int linenum, char *optarg,
             char *baseline = optarg;
             char *argv = "ra_baseline";
 
+            if (ArgusPgTarget(parser, baseline, 0)) {
+               if (!ArgusAddBaselineList(parser, baseline, ARGUS_DBASE_SOURCE | ARGUS_BASELINE_SOURCE, -1, -1))
+                  ArgusLog(LOG_ERR, "cannot add PostgreSQL baseline");
+               parser->ArgusCompareBaseline = 1;
+            } else
             if (!(strncmp ("mysql:", baseline, 6))) {
 #if defined(ARGUS_MYSQL)
                char *topt = baseline + 6;
@@ -2849,6 +2897,8 @@ RaParseResourceLine(struct ArgusParserStruct *parser, int linenum, char *optarg,
          }
 
          case RA_DATABASE:
+            if (ArgusPostgresURL(optarg) && !strcmp(parser->ArgusProgramName, "rasql"))
+               ArgusPgTarget(parser, optarg, 0);
             if (parser->readDbstr != NULL)
                free(parser->readDbstr);
             parser->readDbstr = strdup(optarg);
@@ -34063,7 +34113,7 @@ ArgusAddFileList (struct ArgusParserStruct *parser, char *ptr, int type, long lo
    }
 
 #ifdef ARGUSDEBUG
-   ArgusDebug (2, "ArgusAddFileList (0x%x, %s, %d, %d, %d) returning %d\n", parser, ptr, type, ostart, ostop, retn);
+   ArgusDebug (2, "ArgusAddFileList (0x%x, %s, %d, %d, %d) returning %d\n", parser, ArgusPostgresURL(ptr) ? "PostgreSQL" : ptr, type, ostart, ostop, retn);
 #endif
 
    return (retn);
@@ -34155,11 +34205,10 @@ ArgusAddBaselineList (struct ArgusParserStruct *parser, char *ptr, int type, lon
 
    if (ptr) {
       switch(type) {
-#if defined(ARGUS_MYSQL)
          case ARGUS_DBASE_SOURCE:
+         case ARGUS_DBASE_SOURCE | ARGUS_BASELINE_SOURCE:
             str = ptr;
             break;
-#endif
          default: {
             if (strlen(ptr)) {
                wordexp_t p;
@@ -34195,7 +34244,7 @@ ArgusAddBaselineList (struct ArgusParserStruct *parser, char *ptr, int type, lon
    }
 
 #ifdef ARGUSDEBUG
-   ArgusDebug (2, "ArgusAddBaselineList (0x%x, %s, %d, %d, %d) returning %d\n", parser, ptr, type, ostart, ostop, retn);
+   ArgusDebug (2, "ArgusAddBaselineList (0x%x, %s, %d, %d, %d) returning %d\n", parser, ArgusPostgresURL(ptr) ? "PostgreSQL" : ptr, type, ostart, ostop, retn);
 #endif
 
    return (retn);

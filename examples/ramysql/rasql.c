@@ -51,10 +51,14 @@
 
 #include <rabins.h>
 #include <rasplit.h>
+#include <argus_db.h>
+#ifdef ARGUS_MYSQL
 #include "rasql_common.h"
  
 #include "argus_mysql.h"
 #include <mysqld_error.h>
+
+#endif
 
 char *RaDatabase = NULL;
 char **RaTables = NULL;
@@ -173,8 +177,10 @@ void RaMySQLInit (void);
  */
 static int RaSQLNoCreate = 0;
 
+#ifdef ARGUS_MYSQL
 MYSQL_ROW row;
 MYSQL mysql, *RaMySQL = NULL;
+#endif
 
 struct RaMySQLFileStruct {
    struct ArgusQueueHeader qhdr;
@@ -224,7 +230,10 @@ RaParseComplete (int sig)
 {
    if (sig >= 0) {
       if (!ArgusParser->RaParseCompleting++) {
-         mysql_close(RaMySQL);
+#ifdef ARGUS_MYSQL
+         if (RaMySQL)
+            mysql_close(RaMySQL);
+#endif
          ArgusShutDown(sig);
          if ((sig >= 0) && ArgusParser->aflag) {
             printf (" Totalrecords %-8lld  TotalManRecords %-8lld  TotalFarRecords %-8lld TotalPkts %-8lld TotalBytes %-8lld\n",
@@ -234,7 +243,7 @@ RaParseComplete (int sig)
          }
       }
       fflush(stdout);
-      exit(0);
+      exit(ArgusParser->ArgusExitStatus);
    }
 }
 
@@ -441,6 +450,7 @@ void ArgusWindowClose(void) {
       mysql://[username[:password]@]hostname[:port]/database/tablename
 */
 
+#ifdef ARGUS_MYSQL
 void
 RaMySQLInit ()
 {
@@ -1289,6 +1299,8 @@ RaSQLProcessQueue (struct ArgusQueueStruct *queue)
 #endif
 }
 
+#endif
+
 void
 ArgusClientInit (struct ArgusParserStruct *parser)
 {
@@ -1298,8 +1310,10 @@ ArgusClientInit (struct ArgusParserStruct *parser)
    char *table = NULL;
 
    if (!(parser->RaInitialized)) {
+#ifdef ARGUS_MYSQL
       char ArgusSQLStatement[MAXSTRLEN];
       MYSQL_RES *mysqlRes;
+#endif
 
       parser->RaInitialized++;
       parser->RaWriteOut = 0;
@@ -1542,6 +1556,35 @@ ArgusClientInit (struct ArgusParserStruct *parser)
          exit(0);
       }
 
+#ifdef ARGUS_POSTGRESQL
+      if (ArgusPostgresURL(parser->readDbstr)) {
+         for (mode = parser->ArgusModeList; mode; mode = mode->nxt) {
+            if (!strcasecmp(mode->mode, "archive")) {
+               if (ArgusPgArchiveFiles(parser) < 0)
+                  parser->ArgusExitStatus = 1;
+               else if (parser->ArgusInputFileList)
+                  return; /* normal Argus file reader, with validated offsets */
+               RaParseComplete(0);
+               return;
+            }
+         }
+         struct ArgusFileInput *file = parser->ArgusInputFileList;
+         if (!file) { /* RA_DATABASE */
+            if (ArgusPgRead(parser, parser->readDbstr, NULL, NULL) < 0)
+               parser->ArgusExitStatus = 1;
+         }
+         for (; file; file = (void *)file->qhdr.nxt) {
+            int rc = ArgusPgRead(parser, file->filename, NULL, NULL);
+            if (rc < 0)
+               parser->ArgusExitStatus = 1;
+            if (rc)
+               break;
+         }
+         RaParseComplete(0);
+         return;
+      }
+#endif
+#ifdef ARGUS_MYSQL
       RaMySQLInit();
 
       if (parser->tflag) {
@@ -1648,6 +1691,9 @@ ArgusClientInit (struct ArgusParserStruct *parser)
             RaParseComplete (SIGINT);
          }
       }
+#else
+      usage();
+#endif
    }
 }
 
@@ -1657,13 +1703,16 @@ usage ()
    extern char version[];
 
    fprintf (stdout, "RaSql Version %s\n", version);
+#ifdef ARGUS_POSTGRESQL
+   fprintf(stdout, "usage: %s -r postgresql://[user@]host/db/[schema.]table [ra options]\n", ArgusParser->ArgusProgramName);
+#endif
+#ifdef ARGUS_MYSQL
    fprintf (stdout, "usage: %s -r mysql://[user[:pass]@]host[:port]/db/table\n", ArgusParser->ArgusProgramName);
    fprintf (stdout, "usage: %s -t timerange -r mysql://[user[:pass]@]host[:port]/db\n", ArgusParser->ArgusProgramName);
+#endif
    fprintf (stdout, "usage: %s [ra-options] [rasql-options] [- filter-expression]\n", ArgusParser->ArgusProgramName);
 
    fprintf (stdout, "options: -M sql='where clause'  pass where clause to database engine.\n");
-   fprintf (stdout, "         -r <dbUrl>             read argus data from mysql database.\n");
-   fprintf (stdout, "             Format:            mysql://[user[:pass]@]host[:port]/db/table\n");
    fflush (stdout);
 
    exit(1);
@@ -1707,6 +1756,7 @@ argus_nametoaddr(char *name)
 
 
 
+#ifdef ARGUS_MYSQL
 int
 RaProcessSplitOptions(struct ArgusParserStruct *parser, char *str, int len, struct ArgusRecordStruct *ns)
 {
@@ -2023,3 +2073,4 @@ ArgusCreateSQLSaveTable(char *table)
 #endif
    return (retn);
 }
+#endif

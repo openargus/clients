@@ -56,6 +56,7 @@ AC_QOSIENT_READLINE(V_READLINE, V_READLINE_INCLS)
 
 CMU_SASL2(V_INCLS)
 AC_CMU_MYSQL
+AC_ARGUS_POSTGRESQL
 
 AC_CHECK_HEADERS(zlib.h, [AC_CHECK_LIB(z, uncompress, ZLIB="-lz")])
 AC_CHECK_HEADERS(dns_sd.h, [AC_CHECK_LIB(dns_sd, DNSServiceRegister, DNSLIB="-ldns_sd")])
@@ -609,9 +610,10 @@ AS_IF([test "$with_examples" != no],
       ./examples/ralabel/Makefile
    ])
    
+   AS_IF([test -n "$ARGUS_SQL_DIRS"],
+      [AC_CONFIG_FILES([./examples/ramysql/Makefile])])
    AS_IF([test "$ARGUS_MYSQL_MAKEFILE" != no],
       [AC_CONFIG_FILES([
-         ./examples/ramysql/Makefile
          ./examples/rahosts/Makefile
       ])
    ])

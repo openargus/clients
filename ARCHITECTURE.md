@@ -429,7 +429,7 @@ The client then processes command-line options. For an isolated run, use `ra -X 
 
 ### With External Systems
 
-- Databases: MySQL, PostgreSQL via rasql
+- Database clients include rasql and rasqlinsert with MySQL and [PostgreSQL](examples/ramysql/POSTGRESQL.md) drivers.
 - Graphing: gnuplot via ragraph/raplot
 - SIEM: Syslog, CEF output via raconvert
 - Python: Data analysis via Python bindings

@@ -693,6 +693,12 @@ EGREP
 GREP
 PCRE_CONFIG
 FT_CONFIG
+ARGUS_SQL_DIRS
+ARGUS_MYSQL_MAKEFILE
+PG_OBJECTS
+PG_LIBS
+PG_INCLS
+PG_CONFIG
 ARGUS_MYSQL
 MYSQL_INCLS
 MYSQL_LDFLAGS
@@ -784,6 +790,7 @@ with_readline
 with_sasl
 with_staticsasl
 with_mysql
+with_postgresql
 with_libft
 with_libpcre
 with_pcre_config
@@ -808,6 +815,7 @@ CPPFLAGS
 YACC
 YFLAGS
 CPP
+PG_CONFIG
 PKG_CONFIG
 PKG_CONFIG_PATH
 PKG_CONFIG_LIBDIR
@@ -1462,6 +1470,8 @@ Optional Packages:
   --with-sasl=DIR         Compile with libsasl2 in <DIR>
   --with-staticsasl=DIR   Compile with staticly linked libsasl in <DIR>
   --with-mysql=DIR        use mysql in <DIR> yes
+  --with-postgresql[=DIR] build native PostgreSQL clients using libpq (default
+                          auto)
   --with-libft=DIR        Compile with libft in <DIR>
   --with-libpcre=DIR      Compile with libpcre in <DIR>
   --with-pcre-config=PATH Location of PCRE pcre-config (auto)
@@ -1490,6 +1500,7 @@ Some influential environment variables:
               This script will default YFLAGS to the empty string to avoid a
               default value of '-d' given by some make applications.
   CPP         C preprocessor
+  PG_CONFIG   path to PostgreSQL pg_config
   PKG_CONFIG  path to pkg-config utility
   PKG_CONFIG_PATH
               directories to add to pkg-config's search path
@@ -6726,6 +6737,157 @@ printf '%s\n' "#define ARGUS_MYSQL /**/" >>confdefs.h
          echo checking for mysql... no
       fi
    fi
+
+
+
+# Check whether --with-postgresql was given.
+if test ${with_postgresql+y}
+then :
+  withval=$with_postgresql;
+else case e in #(
+  e) with_postgresql=auto ;;
+esac
+fi
+
+
+   PG_INCLS=
+   PG_LIBS=
+   PG_OBJECTS=
+   have_postgresql=no
+   if test "x$with_postgresql" != xno
+then :
+
+      case $with_postgresql in #(
+  auto|yes) :
+    # Extract the first word of "pg_config", so it can be a program name with args.
+set dummy pg_config; ac_word=$2
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_PG_CONFIG+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) case $PG_CONFIG in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_PG_CONFIG="$PG_CONFIG" # Let the user override the test with a path.
+  ;;
+  *)
+  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
+for as_dir in $PATH
+do
+  IFS=$as_save_IFS
+  case $as_dir in #(((
+    '') as_dir=./ ;;
+    */) ;;
+    *) as_dir=$as_dir/ ;;
+  esac
+    for ac_exec_ext in '' $ac_executable_extensions; do
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_PG_CONFIG="$as_dir$ac_word$ac_exec_ext"
+    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
+  done
+IFS=$as_save_IFS
+
+  ;;
+esac ;;
+esac
+fi
+PG_CONFIG=$ac_cv_path_PG_CONFIG
+if test -n "$PG_CONFIG"; then
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $PG_CONFIG" >&5
+printf '%s\n' "$PG_CONFIG" >&6; }
+else
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+fi
+
+ ;; #(
+  *) :
+    PG_CONFIG="$with_postgresql/bin/pg_config" ;;
+esac
+      if test -x "$PG_CONFIG"
+then :
+
+         PG_INCLS="-I$($PG_CONFIG --includedir)"
+         PG_LIBS="-L$($PG_CONFIG --libdir) -lpq"
+
+elif test "x$with_postgresql" != xyes && test "x$with_postgresql" != xauto
+then :
+
+         PG_INCLS="-I$with_postgresql/include -I$with_postgresql/include/postgresql"
+         PG_LIBS="-L$with_postgresql/lib -lpq"
+
+elif pkg-config --exists libpq 2>/dev/null
+then :
+
+         PG_INCLS=$(pkg-config --cflags libpq)
+         PG_LIBS=$(pkg-config --libs libpq)
+
+else case e in #(
+  e) PG_LIBS="-lpq" ;;
+esac
+fi
+      save_CPPFLAGS=$CPPFLAGS
+      save_LIBS=$LIBS
+      CPPFLAGS="$CPPFLAGS $PG_INCLS"
+      LIBS="$PG_LIBS $LIBS"
+      { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for libpq with single-row queries" >&5
+printf %s "checking for libpq with single-row queries... " >&6; }
+      cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+#include <libpq-fe.h>
+int
+main (void)
+{
+return PQsetSingleRowMode((PGconn *)0);
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  have_postgresql=yes
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+      { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $have_postgresql" >&5
+printf '%s\n' "$have_postgresql" >&6; }
+      CPPFLAGS=$save_CPPFLAGS
+      LIBS=$save_LIBS
+      if test "$have_postgresql" = yes
+then :
+
+
+printf '%s\n' "#define ARGUS_POSTGRESQL 1" >>confdefs.h
+
+         PG_OBJECTS=argus_db_pg.o
+
+else case e in #(
+  e)
+         PG_INCLS=
+         PG_LIBS=
+         if test "$with_postgresql" != auto
+then :
+  as_fn_error $? "PostgreSQL requested but libpq was not found" "$LINENO" 5
+fi
+       ;;
+esac
+fi
+
+fi
+
+
+
+
+   ARGUS_SQL_DIRS="$ARGUS_MYSQL"
+   if test "$have_postgresql" = yes && test "$ARGUS_MYSQL_MAKEFILE" = no
+then :
+  ARGUS_SQL_DIRS=ramysql
+fi
+
 
 
        for ac_header in zlib.h
@@ -13367,9 +13529,14 @@ then :
   ac_config_files="$ac_config_files ./examples/Makefile ./examples/rabehave/Makefile ./examples/raconvert/Makefile ./examples/radbase/Makefile ./examples/radecode/Makefile ./examples/radns/Makefile ./examples/radump/Makefile ./examples/radsrs/Makefile ./examples/raevent/Makefile ./examples/rafilter/Makefile ./examples/ragraph/Makefile ./examples/ragrep/Makefile ./examples/rahisto/Makefile ./examples/ralabel/Makefile"
 
 
+   if test -n "$ARGUS_SQL_DIRS"
+then :
+  ac_config_files="$ac_config_files ./examples/ramysql/Makefile"
+
+fi
    if test "$ARGUS_MYSQL_MAKEFILE" != no
 then :
-  ac_config_files="$ac_config_files ./examples/ramysql/Makefile ./examples/rahosts/Makefile"
+  ac_config_files="$ac_config_files ./examples/rahosts/Makefile"
 
 
 fi
