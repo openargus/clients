@@ -1,0 +1,83 @@
+# PostgreSQL development verification
+
+The implementation tested on 2026-12-24 was client revision
+`807bd804f58abe35d8ca1ca3da3ac650d0357eb1` on `carter/postgres`.
+It is based on `4b805f8b`. This report covers the feature worktree.
+The 5.2.0 release checkout and qualification register are unchanged.
+
+Tests ran on macOS 27.3 arm64 with the normal threaded build, PostgreSQL
+19.0 and MySQL 26.10.0. Both test servers used temporary data directories
+and private Unix sockets with TCP disabled. All fixture tests used
+`TZ=UTC` and `-X`. The input was the repository archive
+`pythonlib/test/argus.2024.01.09.out` with SHA-256
+`f3282451d129c5e137a3a1db2b2e6a8107c72a8a78d30a3fcee594c11b95e8ad`.
+No new sensor capture was involved.
+
+## Build and install
+
+All four configure combinations built with make. The dual-driver build
+linked both client libraries into the database clients. The plain `ra`
+executable had neither database dependency.
+
+| MySQL option | PostgreSQL option | Observed |
+| --- | --- | --- |
+| `--without-mysql` | `--with-postgresql` | PostgreSQL suite passed in tree and from a staged installation |
+| `--with-mysql=/opt/homebrew/opt/mysql` | `--with-postgresql` | PostgreSQL suite and live MySQL comparison passed |
+| `--with-mysql=/opt/homebrew/opt/mysql` | `--without-postgresql` | MySQL comparison passed, PostgreSQL input rejected |
+| `--without-mysql` | `--without-postgresql` | Build passed and `ra` rejected PostgreSQL input |
+
+The source distribution was generated using `make dist` in a disposable
+copy. The package inherited the checkout version string. It was used for
+testing only. In the extracted source directory, the following sequence
+tested the installed tools. Both `prefix` and `stage` were absolute
+temporary paths. The staging root also caught the platform Perl path.
+
+```sh
+./configure --with-postgresql --without-mysql --prefix="$prefix"
+make -j5
+make DESTDIR="$stage" install
+ARGUS_BINDIR="$stage$prefix/bin" PGDATABASE=postgres python3 examples/ramysql/test_postgresql.py
+```
+
+## Results
+
+The [integration test](../../examples/ramysql/test_postgresql.py) creates
+and drops its own schema. The [usage guide](../../examples/ramysql/POSTGRESQL.md)
+contains the two-row insert and query. The MySQL comparison used the same
+field list and filter with `mysql://root@localhost/argus/flows` on the
+temporary socket. Comparing `lower(hex(record))` with
+`encode(record,'hex')` ordered by `stime` found identical binary values.
+
+| Check | Expected and observed |
+| --- | --- |
+| SQL predicate plus Argus filter, also under read-only libpq defaults | `58707,445,20208520,24191491187` |
+| Network-order v5 records | Two 824-byte rows with embedded zeros. Replayed output after the start management record matched both database payloads. |
+| v3 output and replay | Both records carried version 3 and preserved packet totals. |
+| Large user data, identity, selective rewrite | All 4096 bytes preserved, ID 512 printed intact, only the selected row lost its two user DSRs. |
+| Key `sid inf saddr daddr` | In-memory aggregation, a cache restart and concurrent writers all yielded 30,986,150 packets and 37,360,782,502 bytes. The decoded record agreed. |
+| Direction and identity | A changed sensor UUID and a changed interface gave three distinct keys. Reversed endpoints under `-m matrix` merged to 40,417,040 packets. |
+| Failure handling | Duplicate key, incompatible schema or prefix, missing payload, corrupt cache row and missing table with `nocreate` were rejected. A failed two-row batch left zero rows. |
+| Table selection | Daily table and `$proto` substitution passed. The reader required a time range for date templates. |
+| Baseline and interactive clients | `rascore` and `rasrvs` read explicit baselines. Terminal runs of `ratop` and `rabehave` displayed both flows. The `:r` command changed to the aggregate table and both exited with status 0. |
+| Local archive index | Ranges [128,920) and [920,1712) survived re-indexing. Reading by day, hour and across midnight matched direct `ra` output. A truncated file was rejected. |
+
+The existing `sh examples/radsrs/test_radsrs.sh` checks and all 16
+`make -C pythonlib test` tests passed with local loopback sockets enabled.
+The modified manual pages passed mandoc error checks.
+
+## Remaining qualification and separate workloads
+
+The Linux CI build now runs the PostgreSQL suite on an ephemeral cluster.
+Linux execution, MariaDB, remote TLS, extended live-stream soak tests,
+site-specific field formats and performance benchmarking remain open.
+The PostgreSQL driver currently uses synchronous libpq operations and
+bounded transactions. No throughput claim is made.
+
+The next database consumers need their own schema work. Configuration
+comparison needs normalized setting names and restart semantics. Status
+reporting needs host identity, metric units and retention rules. Rollups
+and Perl DBI scripts need PostgreSQL time expressions and driver bindings.
+SQL events, DNS and host inventory need individual key and lifecycle
+reviews. Python database dispatch should be tested against the same
+records once it is enabled. The current Python tests cover the existing
+reader API.
