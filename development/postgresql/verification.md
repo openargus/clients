@@ -69,9 +69,9 @@ The modified manual pages passed mandoc error checks.
 
 The Linux CI build now runs the PostgreSQL suite on an ephemeral cluster.
 Linux execution, MariaDB, remote TLS, extended live-stream soak tests,
-site-specific field formats and performance benchmarking remain open.
-The PostgreSQL driver currently uses synchronous libpq operations and
-bounded transactions. No throughput claim is made.
+site-specific field formats and sustained-load testing remain open.
+The [local performance comparison](performance.md) covers file inserts
+and warm reads with both drivers on macOS.
 
 The next database consumers need their own schema work. Configuration
 comparison needs normalized setting names and restart semantics. Status

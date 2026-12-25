@@ -1,7 +1,10 @@
 # PostgreSQL support for Argus clients
 
 The [implementation and test guide](../../examples/ramysql/POSTGRESQL.md)
-covers the commands on the `carter/postgres` branch. See the\n[verification report](verification.md) for results and open coverage. The proposal below
+covers the commands on the `carter/postgres` branch. See the
+[verification report](verification.md) for functional coverage and the
+[local performance comparison](performance.md) for MySQL and PostgreSQL
+insert and read timings. The proposal below
 records the original design and longer-term work, including optional
 bulk loading, native partitioning and other database consumers.
 
