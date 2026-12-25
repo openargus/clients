@@ -1191,16 +1191,20 @@ ArgusProcessTerminator(WINDOW *win, int status, int ch)
                ArgusDeleteFileList(ArgusParser);
                while ((ptr = strtok(str, " ")) != NULL) {
                   int type = ARGUS_DATA_SOURCE;
-                  if (ArgusPostgresURL(ptr)) {
-#ifdef ARGUS_POSTGRESQL
-                     ArgusAddFileList(ArgusParser, ptr, ARGUS_DBASE_SOURCE, -1, -1);
-                     ArgusParser->status &= ~ARGUS_FILE_LIST_PROCESSED;
-#else
-                     ArgusSetDebugString("PostgreSQL unavailable", LOG_ERR, ARGUS_LOCK);
-#endif
+                  char *error = ArgusDBDriverError(ptr);
+                  if (error) {
+                     ArgusSetDebugString(error, LOG_ERR, ARGUS_LOCK);
                      str = NULL;
                      continue;
                   }
+#ifdef ARGUS_POSTGRESQL
+                  if (ArgusPostgresURL(ptr)) {
+                     ArgusAddFileList(ArgusParser, ptr, ARGUS_DBASE_SOURCE, -1, -1);
+                     ArgusParser->status &= ~ARGUS_FILE_LIST_PROCESSED;
+                     str = NULL;
+                     continue;
+                  }
+#endif
 #if defined(ARGUS_MYSQL)
                   if (!(strncmp ("mysql:", ptr, 6))) {
                      if (parser->readDbstr != NULL)
@@ -4651,16 +4655,20 @@ argus_command_string(void)
                   int type = ARGUS_DATA_SOURCE;
                   ArgusParser->Cflag = 0;
 
-                  if (ArgusPostgresURL(ptr)) {
-#ifdef ARGUS_POSTGRESQL
-                     ArgusAddFileList(ArgusParser, ptr, ARGUS_DBASE_SOURCE, -1, -1);
-                     ArgusParser->status &= ~ARGUS_FILE_LIST_PROCESSED;
-#else
-                     ArgusSetDebugString("PostgreSQL unavailable", LOG_ERR, ARGUS_LOCK);
-#endif
+                  char *error = ArgusDBDriverError(ptr);
+                  if (error) {
+                     ArgusSetDebugString(error, LOG_ERR, ARGUS_LOCK);
                      str = NULL;
                      continue;
                   }
+#ifdef ARGUS_POSTGRESQL
+                  if (ArgusPostgresURL(ptr)) {
+                     ArgusAddFileList(ArgusParser, ptr, ARGUS_DBASE_SOURCE, -1, -1);
+                     ArgusParser->status &= ~ARGUS_FILE_LIST_PROCESSED;
+                     str = NULL;
+                     continue;
+                  }
+#endif
 #if defined(ARGUS_MYSQL)
                   if (!(strncmp ("mysql:", ptr, 6))) {
                      if (ArgusParser->readDbstr != NULL)

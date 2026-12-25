@@ -534,30 +534,40 @@ time_t timegm (struct tm *);
 #endif
 
 
-/* Recognize database targets even in builds without their driver. Never
- * pass an unsupported database URL to the local file open path. */
+/* Also used by the interactive :r command. Keep credentials out of errors. */
+char *
+ArgusDBDriverError(const char *url)
+{
+#ifndef ARGUS_MYSQL
+   if (url && !strncmp(url, "mysql:", 6))
+      return "MySQL unavailable in this build (rebuild with --with-mysql)";
+#endif
+#ifndef ARGUS_POSTGRESQL
+   if (ArgusPostgresURL(url))
+      return "PostgreSQL unavailable in this build (rebuild with --with-postgresql)";
+#endif
+   return NULL;
+}
+
+/* Reject missing drivers before a database URI can reach the file path. */
 static int
 ArgusPgTarget(struct ArgusParserStruct *parser, const char *url, int write)
 {
-   if (!ArgusPostgresURL(url)) {
-#ifndef ARGUS_MYSQL
-      if (url && !strncmp(url, "mysql:", 6)) {
-         fprintf(stderr, "%s: MySQL unavailable in this build\n", parser->ArgusProgramName);
-         exit(EXIT_FAILURE);
-      }
-#endif
-      return 0;
-   }
-#ifdef ARGUS_POSTGRESQL
    const char *name = parser->ArgusProgramName;
+   const char *error = ArgusDBDriverError(url);
+   if (error) {
+      fprintf(stderr, "%s: %s\n", name, error);
+      exit(EXIT_FAILURE);
+   }
+   if (!ArgusPostgresURL(url))
+      return 0;
    if (write ? (!strcmp(name, "rasqlinsert") || !strcmp(name, "rasqltimeindex")) :
        (!strcmp(name, "rasql") || !strcmp(name, "ratop") ||
         !strcmp(name, "rabehave") || !strcmp(name, "rascore") ||
         !strcmp(name, "rasrvs")))
       return 1;
-#endif
-   fprintf(stderr, "%s: PostgreSQL %s unavailable in this build or command\n",
-           parser->ArgusProgramName, write ? "output" : "input");
+   fprintf(stderr, "%s: this command does not support PostgreSQL %s\n",
+           name, write ? "output" : "input");
    exit(EXIT_FAILURE);
 }
 
@@ -1276,6 +1286,13 @@ ArgusMainInit (struct ArgusParserStruct *parser, int argc, char **argv)
    }
 
    ArgusParseArgs (parser, argc, argv);
+   /* Validate RA_DATABASE after explicit targets have overridden defaults.
+    * A shared .rarc must not require SQL support in unrelated file readers. */
+   if (parser->readDbstr && !parser->writeDbstr &&
+       (!strncmp(parser->ArgusProgramName, "rasql", 5) ||
+        !strcmp(parser->ArgusProgramName, "rascore") ||
+        !strcmp(parser->ArgusProgramName, "rasrvs")))
+      ArgusPgTarget(parser, parser->readDbstr, 0);
    if (parser->ArgusWfileList == NULL)
       (void) signal (SIGPIPE, (void (*)(int)) RaParseComplete);
 
@@ -2897,8 +2914,6 @@ RaParseResourceLine(struct ArgusParserStruct *parser, int linenum, char *optarg,
          }
 
          case RA_DATABASE:
-            if (ArgusPostgresURL(optarg) && !strcmp(parser->ArgusProgramName, "rasql"))
-               ArgusPgTarget(parser, optarg, 0);
             if (parser->readDbstr != NULL)
                free(parser->readDbstr);
             parser->readDbstr = strdup(optarg);

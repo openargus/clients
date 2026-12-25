@@ -44,7 +44,7 @@ See [man/](man/) for the complete set of client tools and their man pages.
 - zlib development libraries
 - flex and bison (parser generators)
 - C compiler (gcc/clang)
-- Optional: readline, libmaxminddb (GeoIP labeling), MySQL client libraries (`ramysql`/`rasql*` tools), SASL (authenticated `radium` connections)
+- Optional: readline, libmaxminddb (GeoIP labeling), MySQL/MariaDB or PostgreSQL client development files (SQL tools), SASL (authenticated `radium` connections)
 
 **Build from source:**
 
@@ -61,7 +61,10 @@ make
 sudo make install
 ```
 
-See [INSTALL](INSTALL) for detailed installation instructions, including optional MySQL and SASL support.
+`./configure` detects MySQL/MariaDB and PostgreSQL independently. Either
+driver builds `rasql`, `rasqlinsert` and `rasqltimeindex`. See [INSTALL](INSTALL)
+for build options and the [SQL guide](examples/ramysql/POSTGRESQL.md) for
+connection examples.
 
 ### Try the bundled archive
 

@@ -55,8 +55,13 @@ AC_QOSIENT_LEX_AND_YACC(V_LEX, V_YACC, argus_)
 AC_QOSIENT_READLINE(V_READLINE, V_READLINE_INCLS)
 
 CMU_SASL2(V_INCLS)
+PKG_PROG_PKG_CONFIG
 AC_CMU_MYSQL
 AC_ARGUS_POSTGRESQL
+ARGUS_SQL_DIRS=
+AS_IF([test "$ARGUS_MYSQL_MAKEFILE" = yes], [ARGUS_SQL_DIRS="ramysql rahosts"],
+      [test "$have_postgresql" = yes], [ARGUS_SQL_DIRS=ramysql])
+AC_SUBST([ARGUS_SQL_DIRS])
 
 AC_CHECK_HEADERS(zlib.h, [AC_CHECK_LIB(z, uncompress, ZLIB="-lz")])
 AC_CHECK_HEADERS(dns_sd.h, [AC_CHECK_LIB(dns_sd, DNSServiceRegister, DNSLIB="-ldns_sd")])
@@ -464,8 +469,6 @@ V_INCLS_EXAMPLES=`echo $V_INCLS | sed -e 's/\.\./..\/../'`
 
 # from https://www.freedesktop.org/software/systemd/man/daemon.html
 
-PKG_PROG_PKG_CONFIG
-
 if test -d "/usr/lib/systemd"; then
   if test -n "$PKG_CONFIG"; then
   AC_ARG_WITH([systemdsystemunitdir],
@@ -662,6 +665,14 @@ AS_IF([test "$with_examples" != no],
 )
 
 AC_OUTPUT
+
+AC_MSG_NOTICE([SQL drivers: MySQL/MariaDB=$ARGUS_MYSQL_MAKEFILE PostgreSQL=$have_postgresql])
+AS_IF([test "$with_examples" = no],
+      [AC_MSG_NOTICE([Skipping rasql programs because examples are disabled])],
+      [test -z "$ARGUS_SQL_DIRS"],
+      [AC_MSG_NOTICE([Skipping rasql programs because no SQL driver is enabled])],
+      [test "$ARGUS_MYSQL_MAKEFILE" = no],
+      [AC_MSG_NOTICE([Skipping MySQL-only programs including rasqlcheckconf])])
 
 if test -f .devel ; then
 	make depend

@@ -806,150 +806,90 @@ AC_DEFUN([AC_QOSIENT_MEMORY],
     fi])
 
 
-AC_DEFUN([AC_CMU_MYSQL],
-   [AC_ARG_WITH(mysql,
-      [  --with-mysql=DIR        use mysql in <DIR> [yes]],
-      with_mysql="$withval")
+AC_DEFUN([AC_CMU_MYSQL], [
+   AC_ARG_WITH([mysql],
+      [AS_HELP_STRING([--with-mysql@<:@=DIR@:>@],
+                      [build MySQL/MariaDB clients (default auto)])],
+      [], [with_mysql=auto])
+   AC_ARG_VAR([MYSQL_CONFIG], [path to mysql_config or mariadb_config])
+   MYSQL_INCLS=
+   MYSQL_LDFLAGS=
+   ARGUS_MYSQL_MAKEFILE=no
+   AS_IF([test "x$with_mysql" != xno], [
+      AS_CASE([$with_mysql],
+         [auto|yes], [
+            AC_PATH_PROGS([MYSQL_CONFIG], [mysql_config mariadb_config])
+            mysql_prefixes="/usr /usr/local /usr/local/mysql /usr/mysql /opt/homebrew /opt/homebrew/opt/mysql-client /usr/local/opt/mysql-client"
+         ], [
+            mysql_prefixes=$with_mysql
+            MYSQL_CONFIG="$with_mysql/bin/mysql_config"
+            test -x "$MYSQL_CONFIG" || MYSQL_CONFIG="$with_mysql/bin/mariadb_config"
+         ])
 
-MYSQL_INCLS=""
-MYSQL_LDFLAGS=""
-ARGUS_MYSQL=""
-ARGUS_MYSQL_MAKEFILE=no
-
-   if test "$with_mysql" != no; then
-      saved_CPPFLAGS=$CPPFLAGS
-      saved_LDFLAGS=$LDFLAGS
-      saved_LIBS=$LIBS 
-
-      case "$target_cpu" in
-         x86_64)
-            clib="lib64 lib"
-            ;;
-         *)
-            clib="lib"
-            ;;
-      esac
-
-      if test -n "$with_mysql"; then
-         for dir in ${with_mysql}; do 
-            for cdir in $clib; do 
-               if test "$ac_cv_found_mysql" != yes; then 
-                  unset ac_cv_header_mysql_h 
-                  unset ac_cv_lib_mysqlclient_mysql_init 
-                  unset ac_cv_lib_mysqlclient_r_mysql_init
-
-                  if test -d $dir/$cdir/mysql; then
-                     ac_cv_mysql_where_lib=$dir/$cdir/mysql
-                  else
-                     if test -d $dir/$cdir; then
-                        ac_cv_mysql_where_lib=$dir/$cdir
-                     fi
-                  fi
-
-                  if test -f $dir/include/mysql/mysql.h; then
-                     ac_cv_mysql_where_inc=$dir/include/mysql
-                  else 
-                     if test -f $dir/include/mysql.h; then
-                        ac_cv_mysql_where_inc=$dir/include
-                     fi
-                  fi
-
-                  if test -f $ac_cv_mysql_where_inc/mysql.h; then
-                     MYSQL_INCLS="-I$ac_cv_mysql_where_inc"
-                     MYSQL_LDFLAGS="-L$ac_cv_mysql_where_lib"
-                     CPPFLAGS="${saved_CPPFLAGS} ${MYSQL_INCLS}"
-                     LDFLAGS="${saved_LDFLAGS} ${MYSQL_LDFLAGS}"
-
-                     AC_CHECK_HEADER(mysql.h,
-	             AC_CHECK_LIB(mysqlclient_r, mysql_init, ac_cv_found_mysql=yes, 
-	             AC_CHECK_LIB(mysqlclient,   mysql_init, ac_cv_found_mysql=yes, ac_cv_found_mysql=no)),
-		             ac_cv_found_mysql=no)
-
-                     CPPFLAGS="${saved_CPPFLAGS}"
-                     LDFLAGS="${saved_LDFLAGS}"
-                  fi
+      # A helper or header alone is not enough. Check the flags together
+      # without adding a dependency on the client library to ordinary ra.
+      save_CPPFLAGS=$CPPFLAGS
+      save_LIBS=$LIBS
+      argus_check_mysql () {
+         CPPFLAGS="$save_CPPFLAGS $MYSQL_INCLS"
+         LIBS="$MYSQL_LDFLAGS $save_LIBS"
+         AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+            #include <mysql.h>
+            #include <mysqld_error.h>
+         ]], [[mysql_close(mysql_init(0));]])], [ARGUS_MYSQL_MAKEFILE=yes])
+      }
+      AC_MSG_CHECKING([for MySQL or MariaDB client headers and library])
+      AS_IF([test -x "$MYSQL_CONFIG" &&
+             MYSQL_INCLS=$("$MYSQL_CONFIG" --include) &&
+             MYSQL_LDFLAGS=$("$MYSQL_CONFIG" --libs)], [argus_check_mysql])
+      AS_IF([test "$ARGUS_MYSQL_MAKEFILE" = no && test -n "$PKG_CONFIG" &&
+             { test "$with_mysql" = auto || test "$with_mysql" = yes; }], [
+         for module in mysqlclient libmariadb mariadb; do
+            "$PKG_CONFIG" --exists "$module" || continue
+            MYSQL_INCLS=$("$PKG_CONFIG" --cflags "$module")
+            MYSQL_LDFLAGS=$("$PKG_CONFIG" --libs "$module")
+            argus_check_mysql
+            test "$ARGUS_MYSQL_MAKEFILE" = yes && break
+         done
+      ])
+      # Older installations and explicit prefixes may have no metadata.
+      for dir in $mysql_prefixes; do
+         test "$ARGUS_MYSQL_MAKEFILE" = yes && break
+         for inc in "$dir/include/mysql" "$dir/include/mariadb" "$dir/include"; do
+            test -f "$inc/mysql.h" || continue
+            MYSQL_INCLS="-I$inc"
+            mysql_libdirs=
+            for subdir in lib64/mysql lib/mysql lib64 lib; do
+               if test -d "$dir/$subdir"; then
+                  mysql_libdirs="$mysql_libdirs -L$dir/$subdir"
                fi
             done
-         done
-      else
-         for dir in /usr /usr/local /usr/local/mysql /usr/mysql; do 
-            for cdir in $clib; do 
-               if test "$ac_cv_found_mysql" != yes; then 
-                  unset ac_cv_header_mysql_h 
-                  unset ac_cv_lib_mysqlclient_mysql_init 
-                  unset ac_cv_lib_mysqlclient_r_mysql_init
-
-                  if test -d $dir/$cdir/mysql; then
-                     ac_cv_mysql_where_lib=$dir/$cdir/mysql
-                  else
-                     if test -d $dir/$cdir; then
-                        ac_cv_mysql_where_lib=$dir/$cdir
-                     fi
-                  fi
-
-                  if test -f $dir/include/mysql/mysql.h; then
-                     ac_cv_mysql_where_inc=$dir/include/mysql
-                  else 
-                     if test -f $dir/include/mysql.h; then
-                        ac_cv_mysql_where_inc=$dir/include
-                     fi
-                  fi
-
-                  if test -f $ac_cv_mysql_where_inc/mysql.h; then
-                     MYSQL_INCLS="-I$ac_cv_mysql_where_inc"
-                     MYSQL_LDFLAGS="-L$ac_cv_mysql_where_lib"
-                     CPPFLAGS="${saved_CPPFLAGS} ${MYSQL_INCLS}"
-                     LDFLAGS="${saved_LDFLAGS} ${MYSQL_LDFLAGS}"
-
-                     AC_CHECK_HEADER(mysql.h,
-	             AC_CHECK_LIB(mysqlclient_r, mysql_init, ac_cv_found_mysql=yes, 
-	             AC_CHECK_LIB(mysqlclient,   mysql_init, ac_cv_found_mysql=yes, ac_cv_found_mysql=no)),
-		             ac_cv_found_mysql=no)
-
-                     CPPFLAGS="${saved_CPPFLAGS}"
-                     LDFLAGS="${saved_LDFLAGS}"
-                  fi
-               fi
+            for client in mysqlclient mariadb mysqlclient_r; do
+               MYSQL_LDFLAGS="$mysql_libdirs -l$client"
+               argus_check_mysql
+               test "$ARGUS_MYSQL_MAKEFILE" = yes && break 2
             done
          done
-      fi
-
-      if test "$ac_cv_found_mysql" = yes; then
-         LIBS="$saved_LIBS"
-         LDFLAGS="$saved_LDFLAGS"
-         CPPFLAGS="$saved_CPPFLAGS"
-
-         if test "$ac_cv_lib_mysqlclient_r_mysql_init" = yes; then
-            MYSQL_LDFLAGS="$MYSQL_LDFLAGS -lmysqlclient_r"
-         else
-            if test "$ac_cv_lib_mysqlclient_mysql_init" = yes; then
-               MYSQL_LDFLAGS="$MYSQL_LDFLAGS -lmysqlclient"
-            fi
-         fi
-
-         AC_MSG_CHECKING([for my_bool in $ac_cv_mysql_where_inc/mysql.h])
-         AC_EGREP_HEADER(my_bool, $ac_cv_mysql_where_inc/mysql.h,
-            MYSQL_MY_BOOL_AVAILABLE=yes,)
-
-         if test "$MYSQL_BOOL_AVAILABLE" = yes; then
-            AC_DEFINE([HAVE_MYSQL_MY_BOOL],[],
-               [Define if your mysql implimentation defines my_bool type])
-            AC_MSG_RESULT([yes])
-         else
-            AC_MSG_RESULT([no])
-         fi
-
-         ARGUS_MYSQL_MAKEFILE=yes
-         ARGUS_MYSQL="ramysql rahosts"
-         AC_SUBST(MYSQL_LDFLAGS)
-         AC_SUBST(MYSQL_INCLS)
-         AC_SUBST(ARGUS_MYSQL)
-         AC_DEFINE([ARGUS_MYSQL], [], [Description])
-      else
-         echo checking for mysql... no
-      fi
-   fi
-   ])# AC_CMU_MYSQL
+      done
+      AC_MSG_RESULT([$ARGUS_MYSQL_MAKEFILE])
+      AS_IF([test "$ARGUS_MYSQL_MAKEFILE" = yes], [
+         AC_DEFINE([ARGUS_MYSQL], [], [Build the MySQL/MariaDB record driver])
+         AC_CHECK_TYPE([my_bool],
+            [AC_DEFINE([HAVE_MYSQL_MY_BOOL], [], [Define if mysql.h defines my_bool])],
+            [], [[#include <mysql.h>]])
+      ], [
+         MYSQL_INCLS=
+         MYSQL_LDFLAGS=
+         AS_IF([test "$with_mysql" != auto],
+            [AC_MSG_ERROR([MySQL requested but MySQL/MariaDB client headers and library were not found])])
+      ])
+      CPPFLAGS=$save_CPPFLAGS
+      LIBS=$save_LIBS
+   ])
+   AC_SUBST([MYSQL_INCLS])
+   AC_SUBST([MYSQL_LDFLAGS])
+   AC_SUBST([ARGUS_MYSQL_MAKEFILE])
+])
 
 AC_DEFUN([AC_ARGUS_POSTGRESQL], [
    AC_ARG_WITH([postgresql],
@@ -963,26 +903,43 @@ AC_DEFUN([AC_ARGUS_POSTGRESQL], [
    have_postgresql=no
    AS_IF([test "x$with_postgresql" != xno], [
       AS_CASE([$with_postgresql],
-         [auto|yes], [AC_PATH_PROG([PG_CONFIG], [pg_config])],
-         [PG_CONFIG="$with_postgresql/bin/pg_config"])
-      AS_IF([test -x "$PG_CONFIG"], [
-         PG_INCLS="-I$($PG_CONFIG --includedir)"
-         PG_LIBS="-L$($PG_CONFIG --libdir) -lpq"
-      ], [test "x$with_postgresql" != xyes && test "x$with_postgresql" != xauto], [
-         PG_INCLS="-I$with_postgresql/include -I$with_postgresql/include/postgresql"
-         PG_LIBS="-L$with_postgresql/lib -lpq"
-      ], [pkg-config --exists libpq 2>/dev/null], [
-         PG_INCLS=$(pkg-config --cflags libpq)
-         PG_LIBS=$(pkg-config --libs libpq)
-      ], [PG_LIBS="-lpq"])
+         [auto|yes], [
+            AC_PATH_PROG([PG_CONFIG], [pg_config])
+            pg_candidates="config pkg-config default /usr /usr/local /opt/homebrew/opt/libpq /usr/local/opt/libpq"
+         ], [
+            PG_CONFIG="$with_postgresql/bin/pg_config"
+            pg_candidates="config $with_postgresql"
+         ])
       save_CPPFLAGS=$CPPFLAGS
       save_LIBS=$LIBS
-      CPPFLAGS="$CPPFLAGS $PG_INCLS"
-      LIBS="$PG_LIBS $LIBS"
       AC_MSG_CHECKING([for libpq with single-row queries])
-      AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <libpq-fe.h>]],
-           [[return PQsetSingleRowMode((PGconn *)0);]])],
-           [have_postgresql=yes])
+      for dir in $pg_candidates; do
+         case "$dir" in
+            config)
+               test -x "$PG_CONFIG" || continue
+               pg_inc=$("$PG_CONFIG" --includedir) && pg_lib=$("$PG_CONFIG" --libdir) || continue
+               PG_INCLS="-I$pg_inc"
+               PG_LIBS="-L$pg_lib -lpq"
+               ;;
+            pkg-config)
+               test -n "$PKG_CONFIG" && "$PKG_CONFIG" --exists libpq || continue
+               PG_INCLS=$("$PKG_CONFIG" --cflags libpq)
+               PG_LIBS=$("$PKG_CONFIG" --libs libpq)
+               ;;
+            default) PG_INCLS=; PG_LIBS="-lpq" ;;
+            *)
+               test -f "$dir/include/libpq-fe.h" || test -f "$dir/include/postgresql/libpq-fe.h" || continue
+               PG_INCLS="-I$dir/include -I$dir/include/postgresql"
+               PG_LIBS="-L$dir/lib -lpq"
+               test ! -d "$dir/lib64" || PG_LIBS="-L$dir/lib64 $PG_LIBS"
+               ;;
+         esac
+         CPPFLAGS="$save_CPPFLAGS $PG_INCLS"
+         LIBS="$PG_LIBS $save_LIBS"
+         AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <libpq-fe.h>]],
+            [[return PQsetSingleRowMode((PGconn *)0);]])],
+            [have_postgresql=yes; break])
+      done
       AC_MSG_RESULT([$have_postgresql])
       CPPFLAGS=$save_CPPFLAGS
       LIBS=$save_LIBS
@@ -993,17 +950,12 @@ AC_DEFUN([AC_ARGUS_POSTGRESQL], [
          PG_INCLS=
          PG_LIBS=
          AS_IF([test "$with_postgresql" != auto],
-            [AC_MSG_ERROR([PostgreSQL requested but libpq was not found])])
+            [AC_MSG_ERROR([PostgreSQL requested but libpq headers and library with single-row support were not found])])
       ])
    ])
    AC_SUBST([PG_INCLS])
    AC_SUBST([PG_LIBS])
    AC_SUBST([PG_OBJECTS])
-   AC_SUBST([ARGUS_MYSQL_MAKEFILE])
-   ARGUS_SQL_DIRS="$ARGUS_MYSQL"
-   AS_IF([test "$have_postgresql" = yes && test "$ARGUS_MYSQL_MAKEFILE" = no],
-         [ARGUS_SQL_DIRS=ramysql])
-   AC_SUBST([ARGUS_SQL_DIRS])
 ])
 
 dnl

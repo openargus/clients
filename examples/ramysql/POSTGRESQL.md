@@ -1,18 +1,36 @@
 # PostgreSQL record tables
 
-Build the clients from the repository root with libpq headers, a C compiler
-and the normal Argus build dependencies. Configure detects libpq automatically.
-Use the following options to require PostgreSQL and omit MySQL.
+## Selecting drivers
+
+Run `./configure` in a clean source tree. It detects the two client
+libraries independently by compiling and linking against their headers.
+The checks work offline. The final `SQL drivers` line shows what was found.
+Use `--with-mysql` or `--with-postgresql` to require a driver. Configuration
+fails if a required driver is missing. For example, to require PostgreSQL
+and omit MySQL, run
 
 ```sh
 ./configure --with-postgresql --without-mysql
 make -j4
 ```
 
-For both drivers omit `--without-mysql` and enable MySQL as usual.
-`--with-postgresql=DIR` selects a PostgreSQL prefix. `PG_CONFIG` can
-point to a specific pg_config executable. `--without-postgresql` disables
-the driver. Use a fresh build tree when changing drivers.
+| Configure options | SQL commands |
+| --- | --- |
+| `--with-mysql --with-postgresql` | `rasql`, `rasqlinsert` and `rasqltimeindex` accept both URI families. `rasqlcheckconf` uses MySQL. |
+| `--with-mysql --without-postgresql` | All four commands use MySQL/MariaDB. |
+| `--without-mysql --with-postgresql` | The three shared commands use PostgreSQL. |
+| `--without-mysql --without-postgresql` | SQL programs are skipped. File and stream clients still build. |
+
+Configure looks for `mysql_config` or `mariadb_config`, `pg_config`,
+`pkg-config` metadata and standard installation paths. To select an
+installation use `--with-mysql=DIR` or `--with-postgresql=DIR`, or set
+`MYSQL_CONFIG` or `PG_CONFIG` to a specific helper executable.
+
+`bin/rasql -h` shows the URI schemes in that build. Selecting an omitted
+driver reports the missing driver and the configure option on standard
+error, then exits with status 1. These are build-time choices. If a
+linked shared library is removed after installation, the system loader
+can prevent startup. Restore the library or rebuild without the driver.
 
 ## PostgreSQL table URIs
 

@@ -9,6 +9,12 @@
 \fBrasqltimeindex\fP \- index local Argus files in MySQL or PostgreSQL.
 .SH SYNOPSIS
 .B rasqltimeindex -r argus.data.file -w mysql://user@host/db
+.SH DATABASE DRIVERS
+Use
+.B rasqltimeindex \-h
+to see the URI schemes enabled at build time.
+An unavailable driver produces a diagnostic naming the configure option
+and exits with status 1.
 .SH POSTGRESQL
 Select a dedicated table in an existing database and schema.
 The index stores absolute paths, sizes, modification times, probe names,

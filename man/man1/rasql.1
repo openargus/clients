@@ -43,6 +43,11 @@ An Argus filter or print field can also use information stored only
 in the binary record.
 .SH DATABASE URIS
 The URI scheme selects a driver enabled at build time.
+Use
+.B rasql \-h
+to see the supported schemes.
+An unavailable driver produces a diagnostic naming the configure option
+and exits with status 1.
 .SS PostgreSQL
 .nf
 postgres://[user@][host][:port]/database/[schema.]table[?options]

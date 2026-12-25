@@ -66,6 +66,27 @@ jobs:
       - name: Build
         run: make -j4
 
+      - name: Check SQL driver selection and missing-driver diagnostics
+        if: runner.os == 'Linux'
+        run: |
+          python3 examples/ramysql/test_sql_drivers.py --mysql --postgresql
+
+          # Keep objects and installed commands from one configuration out of the next.
+          check_sql_build() (
+            build=$(mktemp -d)
+            git archive HEAD | tar -xf - -C "$build"
+            cd "$build"
+            ./configure "$1" "$2" --without-pythonlib
+            shift 2
+            for dir in common clients examples/ratop examples/rabehave examples/ramysql; do
+              if test -f "$dir/Makefile"; then make -j4 -C "$dir"; fi
+            done
+            python3 examples/ramysql/test_sql_drivers.py "$@"
+          )
+          check_sql_build --with-mysql --without-postgresql --mysql
+          check_sql_build --without-mysql --with-postgresql --postgresql
+          check_sql_build --without-mysql --without-postgresql
+
       - name: Round-trip Argus records through PostgreSQL
         if: runner.os == 'Linux'
         run: |

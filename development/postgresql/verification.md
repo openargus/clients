@@ -129,6 +129,49 @@ left a missing database absent. The dual-driver and PostgreSQL-only builds
 both passed. Read-only checks of both retained `argus_inspect.flows` tables
 returned 10,733 rows each with the dual-driver `rasql`.
 
+## Optional SQL drivers
+
+On 2026-12-25 a clean `b25e3c45` build on macOS 27.3 arm64 found libpq
+19.0 but missed Homebrew MySQL 26.10.0 with plain `./configure`.
+In the resulting PostgreSQL-only build, `rasql -X -F` with a MySQL
+`RA_DATABASE` printed usage. The changes to driver detection and diagnostics
+were tested on the same host with the normal threaded build. No new
+sensor output was involved.
+
+Each row used a fresh source tree, `make -j4` and `make install DESTDIR="$stage"`.
+The [driver checks](../../examples/ramysql/test_sql_drivers.py) ran against
+both `bin` and `--bindir "$stage/usr/local/bin"`. The expected results matched.
+
+| `./configure` options | Test options | SQL programs |
+| --- | --- | --- |
+| Defaults | `--mysql --postgresql` | Both drivers in `rasql`, `rasqlinsert` and `rasqltimeindex`. MySQL only in `rasqlcheckconf`. |
+| `--with-mysql=/opt/homebrew/opt/mysql --without-postgresql` | `--mysql` | All four commands, MySQL only. |
+| `--without-mysql --with-postgresql=/opt/homebrew/opt/postgresql` | `--postgresql` | Three shared commands, PostgreSQL only. |
+| `--without-mysql --without-postgresql` | No options | No SQL programs. Ordinary `ra` remained usable. |
+
+`otool -L` confirmed the selected libraries and no SQL dependencies in
+`ra`. The checks covered help, `-r`, `-w`, `RA_DATABASE`, baseline URIs and
+both PostgreSQL spellings. Missing drivers returned status 1, named the
+configure flag on standard error and omitted the URI. With both drivers
+built, `rasqlcheckconf` reported that it cannot read PostgreSQL.
+
+An additional compiler wrapper rejected links to `-lpq`, the MySQL/MariaDB
+libraries, or both, leaving all headers installed. Automatic detection
+selected the remaining drivers in all three cases. Explicit nonexistent
+prefixes stopped configuration. With both helper programs disabled and
+the Homebrew package metadata on `PKG_CONFIG_PATH`, `pkg-config` found
+both drivers.
+
+Both staged PostgreSQL builds passed the private-server suite above.
+The default build from `make dist` also passed the staged driver checks.
+The packaged and worktree `rasql` each read 10,733 records from both
+retained benchmark tables. The single-driver builds returned the same
+count from their respective databases. These reads used the local sockets,
+`-X -nn -L -1 -M nocreate` and a configuration naming the other driver to
+verify that an explicit `-r` takes precedence. The macOS linker warned that
+the installed libpq targets 27.2 while the clients target 27.0. Execution
+was verified on 27.3 only.
+
 ## Remaining qualification and separate workloads
 
 The Linux CI build now runs the PostgreSQL suite on an ephemeral cluster.

@@ -57,6 +57,11 @@ when the table already holds aggregates that should receive new observations.
 The URI given to
 .B \-w
 selects a driver enabled at build time.
+Use
+.B rasqlinsert \-h
+to see the supported schemes.
+An unavailable driver produces a diagnostic naming the configure option
+and exits with status 1.
 .SS PostgreSQL
 .nf
 postgres://[user@][host][:port]/database/[schema.]table[?options]

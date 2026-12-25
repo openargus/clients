@@ -29,6 +29,7 @@ ArgusDBDisplayName(const char *s)
 }
 
 struct ArgusInput *ArgusDBInput(struct ArgusParserStruct *, int);
+char *ArgusDBDriverError(const char *);
 int ArgusDBEncode(struct ArgusRecordStruct *, int, char *);
 int ArgusDBValidRecord(const void *, size_t);
 
