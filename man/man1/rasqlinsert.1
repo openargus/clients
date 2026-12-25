@@ -59,22 +59,43 @@ The URI given to
 selects a driver enabled at build time.
 .SS PostgreSQL
 .nf
-postgresql://[user@]host[:port]/database/[schema.]table
+postgresql://[user@][host][:port]/database/[schema.]table[?options]
 .fi
 .PP
 The alias
 .B postgres://
 also works.
-Create the database and schema before running
-.BR rasqlinsert .
-The schema defaults to
-.BR argus .
+The database must exist.
+Use a slash between the database and the table, and a dot between
+an optional schema and the table name.
 For example,
+.B postgresql://writer@db:5432/traffic/site.flows
+selects the existing schema
+.B site
+in the database
+.BR traffic .
+Omitting the host uses the libpq connection defaults.
+.PP
+With no schema in the URI,
 .B postgresql:///traffic/flows
-uses the connection defaults and writes to
+writes to
 .B argus.flows
 in the database
 .BR traffic .
+When creating the first table,
+.B rasqlinsert
+creates the default schema
+.B argus
+if it is missing and the role has CREATE on the database.
+For an existing schema, creating a table requires USAGE and CREATE on
+the schema.
+An explicitly named schema must already exist.
+Neither
+.B \-M nocreate
+nor
+.B \-M rewrite
+creates a schema.
+.PP
 Append libpq options after the table, as in
 .BR ?application_name=rasqlinsert .
 Set
@@ -299,12 +320,14 @@ rasqlinsert \-X \-n \-r input.argus \-M cache \e
   \-w postgresql:///traffic/argus.pairs \-\- ip
 .fi
 .PP
-Append to daily PostgreSQL tables using UTC.
+Append to daily PostgreSQL tables in the default schema using UTC.
+Records starting on January 9, 2024 go to
+.BR argus.argus_2024_01_09 .
 .PP
 .nf
 TZ=UTC rasqlinsert \-X \-n \-r input.argus \-m none \-M time 1d \e
   \-s autoid stime saddr daddr proto pkts bytes \e
-  \-w 'postgresql:///traffic/argus.flows_%Y_%m_%d' \-\- ip
+  \-w 'postgresql:///traffic/argus_%Y_%m_%d' \-\- ip
 .fi
 .PP
 Remove the source and destination user data from just the record

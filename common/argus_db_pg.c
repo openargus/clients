@@ -25,6 +25,7 @@ struct PgTarget {
    PGconn *conn;
    struct ArgusParserStruct *parser;
    char schema[PG_NAME_SIZE], pattern[256];
+   int implicit_schema;
    int step;
    char unit;
 };
@@ -86,7 +87,7 @@ connect_target(struct PgTarget *db, struct ArgusParserStruct *parser, const char
 
    db->parser = parser;
    if (!ArgusPostgresURL(url) || !(uri = strdup(url)))
-      return pg_error("expected postgresql://host/database/[schema.]table");
+      return pg_error("expected " ARGUS_PG_URI_SYNTAX);
    options = strchr(uri, '?');
    if (options)
       *options = 0;
@@ -102,8 +103,10 @@ connect_target(struct PgTarget *db, struct ArgusParserStruct *parser, const char
          goto invalid;
       strcpy(db->schema, table);
       table = dot;
-   } else
+   } else {
       strcpy(db->schema, "argus");
+      db->implicit_schema = 1;
+   }
    if (!*table || strchr(table, '.') || strlen(table) >= sizeof(db->pattern))
       goto invalid;
    strcpy(db->pattern, table);
@@ -122,7 +125,7 @@ connect_target(struct PgTarget *db, struct ArgusParserStruct *parser, const char
    return command(db, "SET search_path = pg_catalog");
 invalid:
    free(uri);
-   return pg_error("expected postgresql://host/database/[schema.]table");
+   return pg_error("expected " ARGUS_PG_URI_SYNTAX);
 }
 
 static int
@@ -528,10 +531,31 @@ key_where(struct Query *q, struct ArgusPgWriter *w)
              w->cols[i].field->field, i + 1);
 }
 
+/* Run inside the first table's DDL transaction. Writers creating different
+ * tables need a common lock when the schema is missing. Skip CREATE SCHEMA
+ * entirely for existing schemas so table creators need no database CREATE. */
+static int
+ensure_default_schema(struct PgTarget *db)
+{
+   PGresult *r = PQexec(db->conn,
+      "SELECT pg_advisory_xact_lock(hashtextextended('argus',0)) "
+      "WHERE to_regnamespace('argus') IS NULL");
+   int missing = PQresultStatus(r) == PGRES_TUPLES_OK ? PQntuples(r) : pg_failure(db, r);
+   PQclear(r);
+   if (missing <= 0)
+      return missing;
+   if (command(db, "CREATE SCHEMA IF NOT EXISTS argus") < 0)
+      return pg_error("cannot create default schema \"argus\". Specify an existing "
+                      "schema or ask the database owner to create \"argus\".");
+   return 0;
+}
+
 static int
 create_table(struct ArgusPgWriter *w, const char *name)
 {
    struct Query q = {0};
+   if (w->db.implicit_schema && !w->ntables && ensure_default_schema(&w->db) < 0)
+      return -1;
    append(&q, "CREATE TABLE IF NOT EXISTS %s (", name);
    column_list(&q, w, w->count, 1);
    if (w->record)

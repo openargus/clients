@@ -27,17 +27,19 @@ def sql(statement):
     return run("psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", statement)
 
 
-def target(name):
-    return f"postgresql:///{quote(os.environ['PGDATABASE'], safe='')}/{SCHEMA}.{name}"
+def target(name, schema=SCHEMA):
+    table = f"{schema}.{name}" if schema else name
+    return f"postgresql:///{quote(os.environ['PGDATABASE'], safe='')}/{table}"
 
 
-def writer(name, *opts, src=FIXTURE, mask="none", fields="stime pkts bytes", count=2):
+def writer(name, *opts, src=FIXTURE, mask="none", fields="stime pkts bytes", count=2,
+           schema=SCHEMA):
     return [BIN / "rasqlinsert", "-X", "-nn", "-r", src, "-N", str(count),
-            "-m", *mask.split(), "-s", *fields.split(), *opts, "-w", target(name), "--", "ip"]
+            "-m", *mask.split(), "-s", *fields.split(), *opts, "-w", target(name, schema), "--", "ip"]
 
 
-def read(name, *args, program="rasql", fails=False):
-    return run(BIN / program, "-X", "-nn", "-c,", "-L", "-1", "-r", target(name),
+def read(name, *args, program="rasql", fails=False, schema=SCHEMA):
+    return run(BIN / program, "-X", "-nn", "-c,", "-L", "-1", "-r", target(name, schema),
                *args, fails=fails)
 
 
@@ -47,6 +49,38 @@ def records(data):
         assert 4 <= size <= len(data)
         yield data[:size]
         data = data[size:]
+
+
+def test_default_schema():
+    missing = "SELECT to_regnamespace('argus') IS NULL"
+    if sql(missing) != "t":
+        print("SKIP first use of the default schema (argus already exists)")
+        return
+    pattern = SCHEMA + "_%Y_%m_%d"
+    daily = SCHEMA + "_2024_01_09"
+    flat = SCHEMA + "_flat"
+    try:
+        read(flat, schema=None, fails=True)
+        run(*writer(flat, "-M", "nocreate", schema=None), fails=True)
+        run(BIN / "rasqlinsert", "-X", "-M", "rewrite", "-w", target(flat, None), fails=True)
+        run(*writer(flat, schema="argus"), fails=True)
+        assert sql(missing) == "t"
+
+        # Distinct first tables take distinct table locks in the same schema.
+        commands = [writer(pattern, "-M", "time", "1d", schema=None),
+                    writer(flat, schema=None)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda cmd: run(*cmd), commands))
+        assert sql(f"SELECT count(*) FROM argus.{daily}") == "2"
+        assert sql(f"SELECT count(*) FROM argus.{flat}") == "2"
+        ports = read(pattern, "-M", "time", "1d", "-t", "2024/01/09", "-s", "sport", schema=None)
+        assert sorted(ports.splitlines()) == ["57429", "58707"]
+        run(*writer(flat, "-M", "nocreate", schema=None))
+        assert sql(f"SELECT count(*) FROM argus.{flat}") == "4"
+    finally:
+        sql(f"DROP TABLE IF EXISTS argus.{daily}, argus.{flat}")
+        sql("DROP SCHEMA IF EXISTS argus RESTRICT")
+    print("PASS default schema creation, daily replay, concurrent first use and nocreate")
 
 
 def test(directory):
@@ -191,6 +225,7 @@ if __name__ == "__main__":
         raise SystemExit("Set PGDATABASE to a disposable test database")
     sql(f"CREATE SCHEMA {SCHEMA}")
     try:
+        test_default_schema()
         with tempfile.TemporaryDirectory() as tmp:
             test(Path(tmp))
     finally:

@@ -65,6 +65,31 @@ The existing `sh examples/radsrs/test_radsrs.sh` checks and all 16
 `make -C pythonlib test` tests passed with local loopback sockets enabled.
 The modified manual pages passed mandoc error checks.
 
+## Default schema on first use
+
+On 2026-12-25 a clean build of `5abc16c0` reproduced the missing schema
+error on the same Mac and fixture. With the default schema change, both
+the dual-driver and PostgreSQL-only builds passed the integration suite
+on a private PostgreSQL 19 cluster. No new sensor output was used.
+The following commands used local Eastern time and a fresh `postgres`
+database with no `argus` schema.
+
+```sh
+bin/rasqlinsert -X -n -r pythonlib/test/argus.2024.01.09.out \
+  -m none -M time 1d -s stime sid inf saddr daddr proto sport dport pkts bytes \
+  -w 'postgresql:///postgres/argus_%Y_%m_%d' -- ip
+bin/rasql -X -nn -L -1 -M time 1d -t 2024/01/09 \
+  -r 'postgresql:///postgres/argus_%Y_%m_%d' | wc -l
+```
+
+The writer created `argus.argus_2024_01_09`. Both the pattern and the
+literal table returned the expected 10,733 records, with SQL totals of
+69,679,625 packets and 83,406,785,920 bytes. A role lacking database
+CREATE failed without leaving a schema. After the owner created `argus`
+and granted USAGE and CREATE there, the same role wrote all 10,733 rows
+to a separate table. The regression also covers concurrent creation of
+two different tables, explicit schema names, reads, rewrite and `nocreate`.
+
 ## Remaining qualification and separate workloads
 
 The Linux CI build now runs the PostgreSQL suite on an ephemeral cluster.

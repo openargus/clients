@@ -30,6 +30,8 @@ int ArgusDBEncode(struct ArgusRecordStruct *, int, char *);
 int ArgusDBValidRecord(const void *, size_t);
 
 #ifdef ARGUS_POSTGRESQL
+#define ARGUS_PG_URI_SYNTAX "postgresql://[user@][host][:port]/database/[schema.]table[?options]"
+
 struct ArgusPgWriter;
 typedef int (*ArgusDBConsumer)(struct ArgusParserStruct *, struct ArgusInput *,
                               struct ArgusRecord *, size_t, void *);

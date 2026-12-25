@@ -14,29 +14,43 @@ For both drivers omit `--without-mysql` and enable MySQL as usual.
 point to a specific pg_config executable. `--without-postgresql` disables
 the driver. Use a fresh build tree when changing drivers.
 
+## PostgreSQL table URIs
+
+Both `rasqlinsert -w` and `rasql -r` accept
+`postgresql://[user@][host][:port]/database/[schema.]table[?options]`.
+The alias `postgres://` also works. The last slash separates the database
+from the table. A dot separates a schema from its table.
+
+| URI | Target |
+| --- | --- |
+| `postgresql:///traffic/flows` | Local connection defaults, database `traffic`, table `argus.flows` |
+| `postgresql://writer@db:5432/traffic/site.flows` | Role `writer` on host `db`, port 5432, database `traffic`, table `site.flows` |
+| `postgresql:///postgres/argus_%Y_%m_%d` | With `-M time 1d`, a daily table such as `argus.argus_2024_01_09` in `postgres` |
+
+The database must exist. If you omit the schema, `rasqlinsert` creates
+the default `argus` schema with the first table when needed. This requires
+CREATE on the database. For an existing schema, USAGE and CREATE on that
+schema suffice to create tables. Explicitly named schemas must exist.
+Reads, `-M rewrite` and `-M nocreate` never create a schema.
+
 ## First insert and read
 
-Provision the database and schema separately. The examples use a database
-named `traffic`. The libpq user needs access to the schema, CREATE for new
-tables, and the rights for the requested operations on existing ones.
+The examples use an existing database named `traffic`.
 Use a read-only role for readers. Use `PGHOST`, `PGPORT`, `PGUSER`,
 a service file and a password file as appropriate. Keep passwords out
 of command lines and interactive history. For remote connections configure
 certificate verification with libpq, for example `PGSSLMODE=verify-full`.
 
 ```sh
-psql -X -d traffic -c 'CREATE SCHEMA IF NOT EXISTS argus'
 bin/rasqlinsert -X -n -N 2 -r pythonlib/test/argus.2024.01.09.out \
   -m none -s stime sid inf saddr daddr proto sport dport pkts bytes \
-  -w postgresql:///traffic/argus.flows -- ip
-bin/rasql -X -nn -r postgresql:///traffic/argus.flows \
+  -w postgresql:///traffic/flows -- ip
+bin/rasql -X -nn -r postgresql:///traffic/flows \
   -M "sql=dport='445'" -c, -s sport dport pkts bytes -- src port 58707
 ```
 
-The data row is `58707,445,20208520,24191491187`. The URI ends in
-`/database/[schema.]table`. Both `postgresql://` and `postgres://` work.
-The schema defaults to `argus`. Libpq connection options go after the
-table, for example `?application_name=argus`. The writer quotes identifiers
+The data row is `58707,445,20208520,24191491187`. Libpq connection options
+go after the table, for example `?application_name=argus`. The writer quotes identifiers
 and binds the selected values. A reader streams one binary result at a time.
 Use `-M sql=` only for a trusted PostgreSQL predicate. The SQL runs first.
 Argus applies its time and flow filters to the decoded records. A query
@@ -118,8 +132,10 @@ change. These metadata checks cannot detect every same-size replacement.
 ## Verification
 
 Point libpq at a disposable database in which your role can create schemas.
-The script creates a random schema and drops it on exit. It needs `psql`,
-Python 3 and the repository fixture. `ARGUS_BINDIR` selects installed tools.
+The script creates a random schema and drops it on exit. If `argus` is
+absent it also checks first use and removes its test tables and the empty
+default schema. It needs `psql`, Python 3 and the repository fixture.
+`ARGUS_BINDIR` selects installed tools.
 
 ```sh
 PGDATABASE=argus_test python3 examples/ramysql/test_postgresql.py

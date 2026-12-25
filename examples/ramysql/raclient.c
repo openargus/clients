@@ -1266,7 +1266,7 @@ usage ()
    fprintf (stdout, "Rasqlinsert Version %s\n", version);
 
 #ifdef ARGUS_POSTGRESQL
-   fprintf(stdout, "usage: %s -r filename -w postgresql://[user@]host/db/[schema.]table\n", ArgusParser->ArgusProgramName);
+   fprintf(stdout, "usage: %s -r filename -w " ARGUS_PG_URI_SYNTAX "\n", ArgusParser->ArgusProgramName);
 #endif
 #ifdef ARGUS_MYSQL
    fprintf (stdout, "usage: %s -w mysql://[user[:pass]@]host[:port]/db/table\n", ArgusParser->ArgusProgramName);
