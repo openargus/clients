@@ -45,7 +45,8 @@ include/argus_config.h
 /man/man5/ramanage.conf.5
 
 # LLM maintained /docs folder
-/docs
+/docs/*
+!/docs/locality.md
 
 # configured perl scripts
 /examples/*/*.pl

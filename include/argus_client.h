@@ -1094,6 +1094,7 @@ typedef struct {
 
 extern void ArgusLog (int, char *, ...);
 extern int ArgusExitStatus;
+int ArgusIsICMPv6Echo(const struct ArgusRecordStruct *, const struct ArgusFlow *);
 
 #ifdef ArgusClient
 

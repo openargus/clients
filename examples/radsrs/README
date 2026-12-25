@@ -36,12 +36,23 @@ The raw record and `dsrs` array are authoritative. Canonicalization can
 reorder, normalize, combine, or omit fields, so the `canonical` view is a
 readable supplement rather than a reconstruction source.
 
+`canonical.context.ctime.tv_usec` and the `tv_usec` fields in `canonical.time`
+are fractional **microseconds**. On sensor input the Context DSR uses the
+Time DSR's wire precision; nanoseconds are truncated to whole microseconds
+in the canonical view. Without a Context DSR there is no `canonical.context`.
+
 ## Fidelity
 
 For native V3/V5 Argus records read from a file or a native server, `radsrs`
 serializes `argus->input->ArgusOriginal` during `RaProcessRecord()`. The input
 buffer is reused for the next record, so no raw pointer is retained after that
 callback returns.
+
+`fidelity` describes the raw bytes. `exact_native_v3_v5` means that decoding
+`record.raw_base64` yields the complete, validated original input frame, even
+when the client has shortened a canonical DSR or normalized flow direction.
+The `dsrs` array follows those original bytes; `canonical` shows the decoded
+values after normalization. `unavailable` means there is no raw view.
 
 Legacy V2 and imported formats can arrive as synthesized current-format
 records. They are emitted with a derived fidelity label instead of claiming

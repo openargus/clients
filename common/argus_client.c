@@ -82,6 +82,7 @@
 #endif
  
 #include <netinet/ip_icmp.h>
+#include <netinet/icmp6.h>
 #include <netinet/igmp.h>
 #include <netinet/tcp.h>
 
@@ -468,6 +469,12 @@ ArgusReadStreamSocket (struct ArgusParserStruct *parser, struct ArgusInput *inpu
          }
       }
 
+      /* Only a terminal file EOF makes a buffered partial record truncated. */
+      if (done && input->ArgusReadSocketCnt > 0)
+         fprintf(stderr, "%s: truncated final record at EOF (%d trailing byte%s)\n",
+                 input->filename ? input->filename : "Argus input", input->ArgusReadSocketCnt,
+                 input->ArgusReadSocketCnt == 1 ? "" : "s");
+
    } else {
       switch (input->type & ARGUS_DATA_TYPE) {
          default:
@@ -506,7 +513,7 @@ ArgusReadStreamSocket (struct ArgusParserStruct *parser, struct ArgusInput *inpu
             case ARGUS_DATA_SOURCE: {
                struct ArgusRecordHeader *recv3 = (struct ArgusRecordHeader *) input->ArgusReadPtr;
  
-               while ((ntohs(recv3->len) == 0) && (input->ArgusReadSocketCnt >= sizeof(*recv3))) {
+               while ((input->ArgusReadSocketCnt >= sizeof(*recv3)) && (ntohs(recv3->len) == 0)) {
                   recv3++;
                   input->ArgusReadSocketCnt -= sizeof(*recv3);
                   input->ArgusReadPtr += sizeof(*recv3);
@@ -1683,6 +1690,17 @@ char ArgusCanonLabelBuffer[MAXBUFFERLEN];
 unsigned char ArgusCanonSrcEncapsBuffer[MAXBUFFERLEN];
 unsigned char ArgusCanonDstEncapsBuffer[MAXBUFFERLEN];
 
+int
+ArgusIsICMPv6Echo(const struct ArgusRecordStruct *rec, const struct ArgusFlow *flow)
+{
+   /* NetFlow imports can carry L4_DST_PORT in the identifier slot. */
+   return (rec->hdr.type & 0xF0) == ARGUS_FAR &&
+          (flow->hdr.subtype & 0x3F) == ARGUS_FLOW_CLASSIC5TUPLE &&
+          (flow->hdr.argus_dsrvl8.qual & (ARGUS_FRAGMENT | 0x1F)) == ARGUS_TYPE_IPV6 &&
+          flow->ipv6_flow.ip_p == IPPROTO_ICMPV6 &&
+          (flow->icmpv6_flow.type == ICMP6_ECHO_REQUEST || flow->icmpv6_flow.type == ICMP6_ECHO_REPLY);
+}
+
 struct ArgusRecordStruct *
 ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *input, struct ArgusRecord *argus)
 {
@@ -1792,6 +1810,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
             struct ArgusDSRHeader *dsr = (struct ArgusDSRHeader *) (hdr + 1);
             int dsrlen = hdr->len * 4;
             char *argusend = (char *)argus + dsrlen;
+            int time_in_nanoseconds = 0;
             double seconds = 0.0;
 
             bcopy((char *)hdr, (char *)&retn->hdr, sizeof(*hdr));
@@ -1836,6 +1855,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                   switch (type) {
                      case ARGUS_FLOW_DSR: {
                         struct ArgusFlow *flow = (struct ArgusFlow *) dsr;
+                        unsigned char masked_flow_words = 0;
 
                         bzero ((char *)&canon->flow, sizeof(canon->flow));
                         switch (subtype & 0x3F) {
@@ -1938,9 +1958,9 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                           if (canon->flow.ip_flow.dmask == 0) 
                                              canon->flow.ip_flow.dmask = 32;
                                        } else {
-                                          flow->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
                                           canon->flow.ip_flow.smask = 32;
                                           canon->flow.ip_flow.dmask = 32;
+                                          masked_flow_words = (sizeof(flow->hdr) + sizeof(flow->ip_flow)) / 4;
                                        }
                                     }
                                     break; 
@@ -1989,6 +2009,10 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                              canon->flow.icmpv6_flow.type = flow->icmpv6_flow.type;
                                              canon->flow.icmpv6_flow.code = flow->icmpv6_flow.code;
                                              canon->flow.icmpv6_flow.id   = ntohs(flow->icmpv6_flow.id);
+                                             /* Addresses above are in report order. Remember which
+                                              * endpoint the sensor's unmodified echo type describes. */
+                                             if ((flow->hdr.subtype & ARGUS_REVERSE) && ArgusIsICMPv6Echo(retn, flow))
+                                                retn->status |= ARGUS_FAR_RECORDREVERSE;
                                              break;
 
                                           case IPPROTO_ESP:
@@ -2024,10 +2048,9 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                           canon->flow.ipv6_flow.dmask = 128;
 
                                     } else {
-                                       flow->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
-                                       flow->hdr.argus_dsrvl8.len++; 
                                        canon->flow.ipv6_flow.smask = 128;
                                        canon->flow.ipv6_flow.dmask = 128;
+                                       masked_flow_words = (sizeof(flow->hdr) + sizeof(flow->ipv6_flow)) / 4;
                                     }
                                     break; 
                                  }
@@ -2225,7 +2248,13 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         if (malformed)
                            break;
 
-                        bcopy((char *)&flow->hdr, (char *)&canon->flow.hdr, sizeof(flow->hdr));
+                        canon->flow.hdr = flow->hdr;
+                        /* A compact matrix ends after the addresses. Copies of the
+                         * canonical DSR must also include the synthesized masks. */
+                        if (masked_flow_words) {
+                           canon->flow.hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
+                           canon->flow.hdr.argus_dsrvl8.len = masked_flow_words;
+                        }
 
                         retn->dsrs[ARGUS_FLOW_INDEX] = (struct ArgusDSRHeader*) &canon->flow;
                         retn->dsrindex |= (0x01 << ARGUS_FLOW_INDEX);
@@ -2537,7 +2566,8 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                            }
                         }
 
-                        if (ctime->hdr.argus_dsrvl8.qual == ARGUS_TYPE_UTC_NANOSECONDS) {
+                        time_in_nanoseconds = (ctime->hdr.argus_dsrvl8.qual == ARGUS_TYPE_UTC_NANOSECONDS);
+                        if (time_in_nanoseconds) {
                            ctime->hdr.argus_dsrvl8.qual = ARGUS_TYPE_UTC_MICROSECONDS;
                            ctime->src.start.tv_usec /= 1000;
                            ctime->src.end.tv_usec   /= 1000;
@@ -3310,7 +3340,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                      case ARGUS_JITTER_DSR: {
 #if defined(HAVE_XDR)
                         struct ArgusJitterStruct *jitter = &canon->jitter;
-                        struct ArgusStatsObject *tjit = (struct ArgusStatsObject *) (dsr + 1);
+                        char *tjit = (char *)(dsr + 1);
                         struct ArgusStatObject *stat;
                         char *dsrend = (char *)dsr + cnt;
                         XDR xdrbuf, *xdrs = &xdrbuf;
@@ -3323,6 +3353,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         }
 
                         switch (subtype & (ARGUS_HISTO_EXP | ARGUS_HISTO_LINEAR)) {
+                           case 0: {
+                              /* Plain jitter can carry just the five XDR words per
+                               * group, or pad each group to the native stats size. */
+                              const int compact_stride = 5 * 4;
+                              int compact_len = sizeof(*dsr);
+                              unsigned int bit;
+
+                              for (bit = ARGUS_SRC_ACTIVE_JITTER; bit <= ARGUS_DST_IDLE_JITTER; bit <<= 1) {
+                                 if (qual & bit)
+                                    compact_len += compact_stride;
+                              }
+                              objlen = (cnt == compact_len) ? compact_stride : (int)sizeof(struct ArgusStatsObject);
+                              break;
+                           }
                            case ARGUS_HISTO_EXP:
                               objlen = 24;
                               break;
@@ -3337,13 +3381,13 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                         jitter->hdr = *dsr;
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_SRC_ACTIVE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->src.act;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3360,7 +3404,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3368,20 +3412,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                         } else
                            bzero((char *)&jitter->src.act, sizeof(jitter->src.act));
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_SRC_IDLE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->src.idle;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3397,7 +3441,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3405,20 +3449,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                         } else
                            bzero((char *)&jitter->src.idle, sizeof(jitter->src.idle));
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_DST_ACTIVE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->dst.act;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3434,7 +3478,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3442,20 +3486,20 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                         } else
                            bzero((char *)&jitter->dst.act, sizeof(jitter->dst.act));
 
                         if (dsr->argus_dsrvl8.qual & ARGUS_DST_IDLE_JITTER) {
-                           if ((char *)tjit + objlen > dsrend) {
+                           if (dsrend - tjit < objlen) {
                               malformed = 1;
                               break;
                            }
                            stat = &jitter->dst.idle;
                            bzero((char *)stat, sizeof(*stat));
-                           xdrmem_create(xdrs, (char *)tjit, objlen, XDR_DECODE);
+                           xdrmem_create(xdrs, tjit, objlen, XDR_DECODE);
                            xdr_int(xdrs, &stat->n);
                            xdr_float(xdrs, &stat->minval);
                            xdr_float(xdrs, &stat->meanval);
@@ -3471,7 +3515,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                     stat->fdist[(i*2)]   = (value & 0xF0) >> 4;
                                     stat->fdist[(i*2)+1] = (value & 0x0F);
                                  }
-                                 tjit = (struct ArgusStatsObject *)((char *)tjit + 6*4);
+                                 tjit += objlen;
                                  break;
                               }
                               case ARGUS_HISTO_LINEAR: {
@@ -3479,7 +3523,7 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                               }
 
                               default:
-                                 tjit++;
+                                 tjit += objlen;
                                  break;
                            }
                          } else
@@ -3815,6 +3859,14 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
 
             if (retn != NULL && retn->dsrs[ARGUS_TIME_INDEX] == NULL)
                retn = NULL;
+
+            if (retn != NULL && retn->dsrs[ARGUS_CONTEXT_INDEX] != NULL) {
+               /* Context inherits the wire Time DSR's units, in either DSR order.
+                * Older client rewrites sometimes converted only Time: a Context
+                * fraction too large for microseconds is still nanoseconds. */
+               if (time_in_nanoseconds || canon->context.ctime.tv_usec >= 1000000)
+                  canon->context.ctime.tv_usec /= 1000;
+            }
 
             if (retn != NULL && (char *)dsr == argusend)
                retn->relayValidatedLen = dsrlen;
@@ -5303,6 +5355,30 @@ ArgusSelectRevMaskDefs(struct ArgusRecordStruct *ns)
 }
 
 
+static unsigned char
+ArgusEchoTypeForKey(const struct ArgusRecordStruct *rec, const struct ArgusFlow *flow, int reverse)
+{
+   unsigned char type = flow->icmpv6_flow.type;
+   int report_reversed = (rec->status & ARGUS_FAR_RECORDREVERSE) != 0;
+   if (reverse != report_reversed)
+      return type == ICMP6_ECHO_REQUEST ? ICMP6_ECHO_REPLY : ICMP6_ECHO_REQUEST;
+   return type;
+}
+
+/* Echo type/code and identifier occupy the two port slots, but neither
+ * belongs to an endpoint. Only the type has a request/reply counterpart. */
+static void
+ArgusCopyEchoKeyField(char *key, const struct ArgusRecordStruct *rec, int field, int reverse)
+{
+   const struct ArgusFlow *flow = (const struct ArgusFlow *)rec->dsrs[ARGUS_FLOW_INDEX];
+   if (field == ARGUS_MASK_SPORT) {
+      key[0] = ArgusEchoTypeForKey(rec, flow, reverse);
+      key[1] = flow->icmpv6_flow.code;
+   } else {
+      memcpy(key, &flow->icmpv6_flow.id, sizeof(flow->icmpv6_flow.id));
+   }
+}
+
 struct ArgusHashStruct *
 ArgusGenerateHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusRecordStruct *ns, struct ArgusFlow *flow)
 {
@@ -5436,6 +5512,11 @@ ArgusGenerateHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusRecordSt
                            case ARGUS_MASK_SPORT:
                            case ARGUS_MASK_DPORT: {
                               if (flow != NULL) {
+                                 if (ArgusIsICMPv6Echo(ns, flow)) {
+                                    ArgusCopyEchoKeyField(ptr, ns, i, 0);
+                                    slen = 2;
+                                    break;
+                                 }
                                  switch (flow->hdr.subtype & 0x3F) {
                                     case ARGUS_FLOW_CLASSIC5TUPLE: {
                                        switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
@@ -5626,6 +5707,11 @@ ArgusGenerateReverseHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusR
 
                      case ARGUS_MASK_SPORT:
                      case ARGUS_MASK_DPORT:
+                        if (ArgusIsICMPv6Echo(ns, flow)) {
+                           ArgusCopyEchoKeyField(ptr, ns, i, 1);
+                           slen = 2;
+                           break;
+                        }
                         switch (flow->hdr.subtype & 0x3F) {
                            case ARGUS_FLOW_CLASSIC5TUPLE: {
                               switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
@@ -7393,17 +7479,17 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                              f1->ip_flow.dmask = masklen;
                                              f1->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
                                              break;
+                                          }
 
-                                          case ARGUS_TYPE_IPV6:  
+                                          case ARGUS_TYPE_IPV6: {
                                              masklen = (f1->ipv6_flow.smask > f2->ipv6_flow.smask) ? f2->ipv6_flow.smask : f1->ipv6_flow.smask;
                                              f1->hdr.argus_dsrvl8.qual |= ArgusMergeAddress(&f1->ipv6_flow.ip_src[0], &f2->ipv6_flow.ip_src[0], ARGUS_TYPE_IPV6, ARGUS_SRC, &masklen);
-                                             f1->ip_flow.smask = masklen;
+                                             f1->ipv6_flow.smask = masklen;
                                              masklen = (f1->ipv6_flow.dmask > f2->ipv6_flow.dmask) ? f2->ipv6_flow.dmask : f1->ipv6_flow.dmask;
                                              f1->hdr.argus_dsrvl8.qual |= ArgusMergeAddress(&f1->ipv6_flow.ip_dst[0], &f2->ipv6_flow.ip_dst[0], ARGUS_TYPE_IPV6, ARGUS_DST, &masklen);
-                                             f1->ip_flow.dmask = masklen;
+                                             f1->ipv6_flow.dmask = masklen;
                                              f1->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
                                              break;
-
                                           }
                                        }
                                     }
@@ -7479,7 +7565,13 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                                 f1->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
 
                                                 if (f1->ipv6_flow.ip_p  != f2->ipv6_flow.ip_p)  f1->ipv6_flow.ip_p = 0;
-                                                if (f1->ipv6_flow.sport != f2->ipv6_flow.sport) f1->ipv6_flow.sport = 0;
+                                                if (f1->ipv6_flow.sport != f2->ipv6_flow.sport) {
+                                                   int echo_pair = ArgusIsICMPv6Echo(ns1, f1) && ArgusIsICMPv6Echo(ns2, f2) &&
+                                                      f1->icmpv6_flow.code == f2->icmpv6_flow.code &&
+                                                      ArgusEchoTypeForKey(ns1, f1, 0) == ArgusEchoTypeForKey(ns2, f2, 0);
+                                                   if (!echo_pair)
+                                                      f1->ipv6_flow.sport = 0;
+                                                }
                                                 if (f1->ipv6_flow.dport != f2->ipv6_flow.dport) f1->ipv6_flow.dport = 0;
 
                                              } else {
@@ -7625,13 +7717,6 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                         (t1->src.start.tv_usec >  t2->src.start.tv_usec))) {
                                        t1->src.start = t2->src.start;
                                        t1->hdr.subtype |= ARGUS_TIME_SRC_START;
-                                    } else {
-                                       if ((t1->src.end.tv_sec  <  t2->src.start.tv_sec) ||
-                                          ((t1->src.end.tv_sec  == t2->src.start.tv_sec) &&
-                                           (t1->src.end.tv_usec >  t2->src.start.tv_usec))) {
-                                          t1->src.end = t2->src.start;
-                                          t1->hdr.subtype |= ARGUS_TIME_SRC_END;
-                                       }
                                     }
                                  } else {
                                     t1->src = t2->src;
@@ -7641,22 +7726,12 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                               }
                               if (st2 & (ARGUS_TIME_SRC_START | ARGUS_TIME_SRC_END)) {
                                  if (st1 & (ARGUS_TIME_SRC_START | ARGUS_TIME_SRC_END)) {
-                                    if (t2->src.end.tv_sec) {
-                                       if ((t1->src.end.tv_sec  <  t2->src.end.tv_sec) ||
-                                          ((t1->src.end.tv_sec  == t2->src.end.tv_sec) &&
-                                           (t1->src.end.tv_usec <  t2->src.end.tv_usec))) {
-                                          t1->src.end = t2->src.end;
-                                          t1->hdr.subtype |= ARGUS_TIME_SRC_END;
-                                       }
-                                    } else {
-                                       if ((t1->src.end.tv_sec  <  t2->src.start.tv_sec) ||
-                                          ((t1->src.end.tv_sec  == t2->src.start.tv_sec) &&
-                                           (t1->src.end.tv_usec <  t2->src.start.tv_usec))) {
-                                          t1->src.end = t2->src.end;
-                                          t1->hdr.subtype |= ARGUS_TIME_SRC_END;
-                                       }
+                                    /* A point observation ends at its start. */
+                                    const struct ArgusTime *end = t2->src.end.tv_sec ? &t2->src.end : &t2->src.start;
+                                    if (timercmp(&t1->src.end, end, <)) {
+                                       t1->src.end = *end;
+                                       t1->hdr.subtype |= ARGUS_TIME_SRC_END;
                                     }
-
                                  } else {
                                     t1->src.end = t2->src.end;
                                     t1->hdr.subtype |= st2 & (ARGUS_TIME_SRC_START |
@@ -12418,9 +12493,6 @@ ArgusFetchCreateuSecTime (struct ArgusRecordStruct *ns)
          struct ArgusTime *ctime = &context->ctime;
          sec  = ctime->tv_sec;
          usec = ctime->tv_usec;
-
-         if (usec >= 1000000)
-            usec /= 1000;
       }
    }
 
@@ -18759,50 +18831,33 @@ ArgusSortDstASNum (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *a
    return (retn);
 }
 
+static int
+ArgusSortLocalityScores (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2, int sides)
+{
+   int score1 = ArgusResolveLocality (ArgusParser, argus1, sides);
+   int score2 = ArgusResolveLocality (ArgusParser, argus2, sides);
+   /* ArgusSortRoutine passes the records in reverse order. */
+   int order = (score2 > score1) - (score2 < score1);
+
+   return ArgusReverseSortDir ? -order : order;
+}
+
 int
 ArgusSortLocality (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2)
 {
-   double value = ArgusFetchLocality (argus1) - ArgusFetchLocality (argus2);
-   int retn;
-
-   retn = (value < 0) ? 1 : ((value == 0) ? 0 : -1);
-   retn = ArgusReverseSortDir ? ((retn < 0) ? 1 : ((retn == 0) ? 0 : -1)) : retn;
-
-   return (retn);
+   return ArgusSortLocalityScores (argus1, argus2, ARGUS_SRC_LOCAL | ARGUS_DST_LOCAL);
 }
 
 int
 ArgusSortSrcLocality (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2)
 {
-   struct ArgusNetspatialStruct *nss1 = (void *)argus1->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusNetspatialStruct *nss2 = (void *)argus2->dsrs[ARGUS_LOCAL_INDEX];
-   int retn = 0, sloc1 = 0, sloc2 = 0, value;
-
-   if (nss1 && (nss1->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) sloc1 = nss1->sloc;
-   if (nss2 && (nss2->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) sloc2 = nss2->sloc;
-
-   value = (sloc1 - sloc2);
-   retn = (value < 0) ? 1 : ((value == 0) ? 0 : -1);
-   retn = ArgusReverseSortDir ? ((retn < 0) ? 1 : ((retn == 0) ? 0 : -1)) : retn;
-   
-   return (retn);
+   return ArgusSortLocalityScores (argus1, argus2, ARGUS_SRC_LOCAL);
 }
 
 int
 ArgusSortDstLocality (struct ArgusRecordStruct *argus1, struct ArgusRecordStruct *argus2)
 {
-   struct ArgusNetspatialStruct *nss1 = (void *)argus1->dsrs[ARGUS_LOCAL_INDEX];
-   struct ArgusNetspatialStruct *nss2 = (void *)argus2->dsrs[ARGUS_LOCAL_INDEX];
-   int retn = 0, dloc1 = 0, dloc2 = 0, value;
-
-   if (nss1 && (nss1->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) dloc1 = nss1->dloc;
-   if (nss2 && (nss2->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) dloc2 = nss2->dloc;
-
-   value = (dloc1 - dloc2);
-   retn = (value < 0) ? 1 : ((value == 0) ? 0 : -1);
-   retn = ArgusReverseSortDir ? ((retn < 0) ? 1 : ((retn == 0) ? 0 : -1)) : retn;
-   
-   return (retn);
+   return ArgusSortLocalityScores (argus1, argus2, ARGUS_DST_LOCAL);
 }
 
 int

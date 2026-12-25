@@ -41,6 +41,7 @@
 #endif
 
 #include <argus_output.h>
+#include <argus_db.h>
 #include <argus_grep.h>
 #include <argus_lsof.h>
 #include <racurses.h>
@@ -54,7 +55,16 @@ int RaCursesDeleteProcess (struct ArgusParserStruct *, struct RaCursesProcessStr
 #if defined(ARGUS_MYSQL)
 #include <rasplit.h>
 
-#include "rasql_common.h"
+#include "../ramysql/rasql_common.h"
+
+struct RaOutputProcessStruct {
+   int status, timeout;
+   int value, size;
+   struct ArgusRecordStruct *ns;
+   struct ArgusQueueStruct *queue, *delqueue;
+   struct ArgusHashTable *htable;
+   struct nff_program filter;
+};
  
 #include "argus_mysql.h"
 #include <mysqld_error.h>
@@ -413,8 +423,15 @@ ArgusProcessData (void *arg)
                      ArgusLog(LOG_ERR, "unable to allocate input structure\n");
 
                switch (file->type) {
-#if defined(ARGUS_MYSQL)
+#if defined(ARGUS_MYSQL) || defined(ARGUS_POSTGRESQL)
                   case ARGUS_DBASE_SOURCE: {
+#ifdef ARGUS_POSTGRESQL
+                     if (ArgusPostgresURL(file->filename) &&
+                         ArgusPgRead(parser, file->filename, NULL, NULL) < 0) {
+                        parser->ArgusExitStatus = 1;
+                        ArgusSetDebugString("PostgreSQL read failed", LOG_ERR, ARGUS_LOCK);
+                     }
+#endif
                      break;
                   }
 #endif
@@ -1522,6 +1539,8 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
 
    while (ArgusParser->Pauseflag) {
       struct timespec ts = {0, 15000000};
+      if (parser->RaParseDone)
+         return;
       nanosleep (&ts, NULL);
       ArgusClientTimeout ();
    }
@@ -3925,6 +3944,8 @@ ArgusReadSQLTables (struct ArgusParserStruct *parser)
          RaSQLQueryTable (RaMySQL, (const char **)RaTables, ArgusAutoId,
                           argus_version,
                           (const char **)&ArgusTableColumnName[0]);
+         if (ArgusModelerQueue->count > 0)
+            RaSQLProcessQueue(ArgusModelerQueue);
 
          parser->RaTasksToDo = RA_ACTIVE;
       }

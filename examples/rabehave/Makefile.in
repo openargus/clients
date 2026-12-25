@@ -85,14 +85,23 @@ OBJ =	$(SRC:.c=.o)
 
 LIB = $(INSTALLLIB)/argus_parse.a $(INSTALLLIB)/argus_common.a $(INSTALLLIB)/argus_client.a
 
-SRC = racurses.c raclient.c rasql_common.c
+SRC = racurses.c raclient.c
+MYSQL_OBJ_yes = rasql_common.o
+OBJ += $(MYSQL_OBJ_@ARGUS_MYSQL_MAKEFILE@)
 
 PROGS = $(INSTALLBIN)/rabehave
 
 all: $(PROGS)
 
+racurses.o: $(srcdir)/../../include/racurses_input.h
+racurses.o raclient.o: $(srcdir)/../../include/argus_db.h
+raclient.o: $(srcdir)/../ramysql/rasql_baseline.h
+
+rasql_common.o: $(srcdir)/../ramysql/rasql_common.c $(srcdir)/../ramysql/rasql_common.h
+	$(CC) $(CFLAGS) -c $(srcdir)/../ramysql/rasql_common.c -o $@
+
 $(INSTALLBIN)/rabehave: $(OBJ) $(LIB)
-	$(CC) $(CFLAGS) -o $@ $(OBJ) @V_PCRE@ $(LDFLAGS) $(LIB) $(COMPATLIB) $(CURSESLIB) $(MYSQLLIB)
+	$(CC) $(CFLAGS) -o $@ $(OBJ) @V_PCRE@ $(LDFLAGS) $(LIB) $(COMPATLIB) $(CURSESLIB) $(MYSQLLIB) @PG_LIBS@
 
 CLEANFILES = $(OBJ) $(PROGS)
 

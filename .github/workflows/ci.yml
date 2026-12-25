@@ -30,8 +30,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          # Keep the required check name while hosted Apple Silicon capacity is limited.
+          - os: macos-latest
+            runner: &macos-runner macos-26-intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
 
@@ -42,12 +47,14 @@ jobs:
           sudo apt-get install -y \
             bison flex zlib1g-dev libreadline-dev libncurses-dev \
             libmaxminddb-dev libsasl2-dev uuid-dev default-libmysqlclient-dev \
-            python3-dev python3-numpy python3-setuptools swig
+            python3-dev python3-numpy python3-setuptools swig \
+            libpq-dev postgresql postgresql-client
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install zlib readline libmaxminddb mysql-client python swig
+          # Use the runner's Python. The Linux builds exercise MySQL support.
+          brew install zlib readline libmaxminddb swig
           venv="$RUNNER_TEMP/argus-venv"
           python3 -m venv "$venv"
           "$venv/bin/python" -m pip install numpy setuptools
@@ -58,6 +65,37 @@ jobs:
 
       - name: Build
         run: make -j4
+
+      - name: Check SQL driver selection and missing-driver diagnostics
+        if: runner.os == 'Linux'
+        run: |
+          python3 examples/ramysql/test_sql_drivers.py --mysql --postgresql
+
+          # Keep objects and installed commands from one configuration out of the next.
+          check_sql_build() (
+            build=$(mktemp -d)
+            git archive HEAD | tar -xf - -C "$build"
+            cd "$build"
+            ./configure "$1" "$2" --without-pythonlib
+            shift 2
+            for dir in common clients examples/ratop examples/rabehave examples/ramysql; do
+              if test -f "$dir/Makefile"; then make -j4 -C "$dir"; fi
+            done
+            python3 examples/ramysql/test_sql_drivers.py "$@"
+          )
+          check_sql_build --with-mysql --without-postgresql --mysql
+          check_sql_build --without-mysql --with-postgresql --postgresql
+          check_sql_build --without-mysql --without-postgresql
+
+      - name: Round-trip Argus records through PostgreSQL
+        if: runner.os == 'Linux'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d)" PGDATABASE=postgres PGPORT=55432
+          initdb -D "$PGHOST/data" -A trust --no-locale -E UTF8
+          pg_ctl -D "$PGHOST/data" -l "$PGHOST/server.log" -o "-h '' -k $PGHOST -p $PGPORT" -w start
+          trap 'pg_ctl -D "$PGHOST/data" -m fast -w stop' EXIT
+          ARGUS_TEST_CREATEDB=1 python3 examples/ramysql/test_postgresql.py
 
       - name: Run radsrs regression
         run: sh examples/radsrs/test_radsrs.sh
@@ -96,12 +134,12 @@ jobs:
 
   fuzz-regression:
     name: Fuzz corpus regression
-    runs-on: macos-latest
+    runs-on: *macos-runner
     steps:
       - uses: actions/checkout@v7
 
       - name: Install dependencies
-        run: brew install zlib readline libmaxminddb mysql-client bison flex
+        run: brew install zlib readline libmaxminddb bison flex
 
       - name: Configure
         run: ./configure
@@ -132,15 +170,19 @@ jobs:
 
   security-regression-tests:
     name: Security-review regression tests
-    runs-on: macos-latest
+    runs-on: *macos-runner
     steps:
       - uses: actions/checkout@v7
 
       - name: Install dependencies
-        run: brew install zlib readline libmaxminddb mysql-client bison flex
+        run: brew install zlib readline libmaxminddb bison flex
 
       - name: Configure
-        run: ./configure
+        run: |
+          ./configure
+          # Exercise GNU Readline prompts in the terminal hangup test.
+          grep -q '^#define ARGUS_READLINE ' include/argus_config.h
+          grep -q '^#define HAVE_DECL_RL_EVENT_HOOK 1' include/argus_config.h
 
       - name: Build
         run: make -j4

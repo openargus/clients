@@ -31,6 +31,7 @@
 
 #ifdef HAVE_CONFIG_H
 #include "argus_config.h"
+#include <argus_db.h>
 #endif
 
 #include <sys/time.h>
@@ -193,6 +194,8 @@ void ArgusDrawWindow(struct ArgusWindowStruct *);
 int ArgusFetchWindowData(struct ArgusWindowStruct *);
 
 #if defined(ARGUS_CURSES)
+#include <racurses_input.h>
+
 void RaUpdateHeaderWindow(WINDOW *);
 void RaUpdateDebugWindow(WINDOW *);
 void RaUpdateStatusWindow(WINDOW *);
@@ -383,24 +386,18 @@ ArgusProcessCursesInputInit(WINDOW *win)
 void *
 ArgusProcessCursesInput(void *arg)
 {
-   struct timeval tvbuf, *tvp = &tvbuf;
-   fd_set in;
    int ch;
 
    ArgusProcessCursesInputInit(RaStatusWindow);
 
-   tvp->tv_sec = 0; tvp->tv_usec = 100000;
-
-   while (!ArgusCloseDown) {
-      FD_ZERO(&in); FD_SET(0, &in);
-      while (!ArgusWindowClosing && (select(1, &in, 0, 0, tvp) > 0)) {
+   while (!ArgusCloseDown && !ArgusWindowClosing && !ArgusParser->RaParseDone) {
+      if (RaCursesInputReady(ArgusParser, 100, NULL)) {
          if ((ch = wgetch(RaStatusWindow)) != ERR) {
             RaInputStatus = ArgusProcessCommand (ArgusParser, RaInputStatus, ch);
          } else {
             ArgusProcessError(RaStatusWindow, RaInputStatus, ch);
          }
       }
-      tvp->tv_sec = 0; tvp->tv_usec = 10000;
    }
    pthread_exit (NULL);
 }
@@ -1194,6 +1191,20 @@ ArgusProcessTerminator(WINDOW *win, int status, int ch)
                ArgusDeleteFileList(ArgusParser);
                while ((ptr = strtok(str, " ")) != NULL) {
                   int type = ARGUS_DATA_SOURCE;
+                  char *error = ArgusDBDriverError(ptr);
+                  if (error) {
+                     ArgusSetDebugString(error, LOG_ERR, ARGUS_LOCK);
+                     str = NULL;
+                     continue;
+                  }
+#ifdef ARGUS_POSTGRESQL
+                  if (ArgusPostgresURL(ptr)) {
+                     ArgusAddFileList(ArgusParser, ptr, ARGUS_DBASE_SOURCE, -1, -1);
+                     ArgusParser->status &= ~ARGUS_FILE_LIST_PROCESSED;
+                     str = NULL;
+                     continue;
+                  }
+#endif
 #if defined(ARGUS_MYSQL)
                   if (!(strncmp ("mysql:", ptr, 6))) {
                      if (parser->readDbstr != NULL)
@@ -1677,19 +1688,14 @@ ArgusProcessEscape(WINDOW *win, int status, int ch)
    int retn = status;
 
 #if defined(ARGUS_READLINE)
-   struct timeval tvbuf, *tvp = &tvbuf;
    int eindex = 0;
    int escbuf[16];
-   fd_set in;
 
    bzero(escbuf, sizeof(escbuf));
-   tvp->tv_sec = 0; tvp->tv_usec = 100000;
-   FD_ZERO(&in); FD_SET(0, &in);
-   while ((select(1, &in, 0, 0, tvp) > 0) && (eindex < 2)) {
-      if ((ch = wgetch(RaStatusWindow)) != ERR) {
-         escbuf[eindex++] = ch;
-      }
-      FD_ZERO(&in); FD_SET(0, &in);
+   while (eindex < 2 && RaCursesInputReady(ArgusParser, 100, NULL)) {
+      if ((ch = wgetch(RaStatusWindow)) == ERR)
+         break;
+      escbuf[eindex++] = ch;
    }
 
    if (eindex == 2) {
@@ -2731,7 +2737,7 @@ ArgusProcessCharacter(WINDOW *win, int status, int ch)
                      while (input) {
                         RaCommandIndex = snprintf_append(RaCommandInputStr,
                                                          &len, &remain, " %s",
-                                                         input->filename);
+                                                         ArgusDBDisplayName(input->filename));
                         input = (void *)input->qhdr.nxt;
                      }
                      break;
@@ -2769,13 +2775,14 @@ ArgusProcessCharacter(WINDOW *win, int status, int ch)
                               break;
 #if defined(ARGUS_MYSQL)
                            case ARGUS_DBASE_SOURCE:
-                              snprintf_append(RaCommandInputStr, &len, &remain, "mysql:");
+                              if (!ArgusPostgresURL(input->filename))
+                                 snprintf_append(RaCommandInputStr, &len, &remain, "mysql:");
                               break;
 #endif
                         }
                         RaCommandIndex = snprintf_append(RaCommandInputStr,
                                                          &len, &remain, " %s",
-                                                         input->filename);
+                                                         ArgusDBDisplayName(input->filename));
                         input = (void *)input->qhdr.nxt;
                      }
                      break;
@@ -3631,11 +3638,12 @@ ArgusWindowClose(void)
 int
 argus_getch_function(FILE *file)
 {
-   int retn = wgetch(RaStatusWindow);
-   if (retn  != ERR) {
-      return retn;
-   } else
-      return -1;
+   int ch = wgetch(RaStatusWindow);
+   if (ch == ERR) {
+      RaCursesInputReady(ArgusParser, 0, NULL);
+      return EOF;
+   }
+   return ch;
 }
 
 
@@ -3643,6 +3651,15 @@ int
 argus_readline_timeout(void)
 {
    int retn = 0;
+
+   /* Readline may keep running its event hook at EOF without asking for a key. */
+   RaCursesInputReady(ArgusParser, 0, NULL);
+   if (ArgusParser->RaParseDone) {
+#if defined(HAVE_DECL_RL_DONE) && HAVE_DECL_RL_DONE
+      rl_done = 1;
+#endif
+      return 0;
+   }
 
    if (RaWindowModified == RA_MODIFIED) {
       switch (RaInputStatus) {
@@ -3744,7 +3761,12 @@ argus_getsearch_string(int dir)
 
    ArgusReadlinePoint = 0;
 
-   if ((line = readline(NULL)) != NULL) {
+   line = readline(NULL);
+   if (ArgusParser->RaParseDone) {
+      free(line);
+      return;
+   }
+   if (line != NULL) {
       int linenum = RaWindowCursorY;
       int cursx = RaWindowCursorX, cursy = RaWindowCursorY + RaWindowStartLine;
 
@@ -3837,7 +3859,12 @@ argus_command_string(void)
 
    ArgusReadlinePoint = 0;
 
-   if ((line = readline("")) != NULL) {
+   line = readline("");
+   if (ArgusParser->RaParseDone) {
+      free(line);
+      return;
+   }
+   if (line != NULL) {
       if (strlen(line) > 0) {
          strcpy (RaCommandInputStr, line);
          free(line);
@@ -4628,6 +4655,20 @@ argus_command_string(void)
                   int type = ARGUS_DATA_SOURCE;
                   ArgusParser->Cflag = 0;
 
+                  char *error = ArgusDBDriverError(ptr);
+                  if (error) {
+                     ArgusSetDebugString(error, LOG_ERR, ARGUS_LOCK);
+                     str = NULL;
+                     continue;
+                  }
+#ifdef ARGUS_POSTGRESQL
+                  if (ArgusPostgresURL(ptr)) {
+                     ArgusAddFileList(ArgusParser, ptr, ARGUS_DBASE_SOURCE, -1, -1);
+                     ArgusParser->status &= ~ARGUS_FILE_LIST_PROCESSED;
+                     str = NULL;
+                     continue;
+                  }
+#endif
 #if defined(ARGUS_MYSQL)
                   if (!(strncmp ("mysql:", ptr, 6))) {
                      if (ArgusParser->readDbstr != NULL)
@@ -5204,7 +5245,7 @@ argus_process_command (struct ArgusParserStruct *parser, int status)
             while (input) {
                RaCommandIndex = snprintf_append(RaCommandInputStr,
                                                 &len, &remain, " %s",
-                                                input->filename);
+                                                ArgusDBDisplayName(input->filename));
                 input = (void *) input->qhdr.nxt;
             }
             break;
@@ -5242,13 +5283,14 @@ argus_process_command (struct ArgusParserStruct *parser, int status)
                      break;
 #if defined(ARGUS_MYSQL)
                   case ARGUS_DBASE_SOURCE:
-                     snprintf_append(RaCommandInputStr, &len, &remain, "mysql:");
+                     if (!ArgusPostgresURL(input->filename))
+                        snprintf_append(RaCommandInputStr, &len, &remain, "mysql:");
                      break;
 #endif
                }
                RaCommandIndex = snprintf_append(RaCommandInputStr,
                                                 &len, &remain, "%s",
-                                                input->filename);
+                                                ArgusDBDisplayName(input->filename));
                input = (void *) input->qhdr.nxt;
             }
             break;
@@ -6216,11 +6258,12 @@ ArgusGenerateProgramArgs(struct ArgusParserStruct *parser)
                         break;
 #if defined(ARGUS_MYSQL)
                      case ARGUS_DBASE_SOURCE:
-                        snprintf_append(retn, &len, &remain, "mysql:");
+                        if (!ArgusPostgresURL(file->filename))
+                           snprintf_append(retn, &len, &remain, "mysql:");
                         break;
 #endif
                   }
-                  snprintf_append(retn, &len, &remain, "%s ", file->filename);
+                  snprintf_append(retn, &len, &remain, "%s ", ArgusDBDisplayName(file->filename));
                   file = (void *)file->qhdr.nxt;
                }
             } else {

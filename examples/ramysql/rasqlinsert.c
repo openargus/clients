@@ -34,7 +34,10 @@
 #endif
 
 #include <argus_threads.h>
+#include <argus_db.h>
+#ifdef ARGUS_MYSQL
 #include "rasql_common.h"
+#endif
 #include <time.h>
 
 
@@ -76,7 +79,6 @@ void *ArgusMySQLUpdateProcess (void *);
 void *ArgusMySQLDeleteProcess (void *);
 #endif
 
-#if defined(ARGUS_MYSQL)
 long long ArgusTotalInsertSQLStatements = 0;
 long long ArgusTotalUpdateSQLStatements = 0;
 long long ArgusTotalSelectSQLStatements = 0;
@@ -196,8 +198,10 @@ int RaPort = 0;
 struct ArgusInput *ArgusInput = NULL;
 void RaMySQLInit (int);
 
+#ifdef ARGUS_MYSQL
 MYSQL_ROW row;
 MYSQL *RaMySQL = NULL;
+#endif
 
 
 #define RA_MAXSQLQUERY          3
@@ -262,7 +266,11 @@ struct RaMySQLProbeTable {
 static void *ArgusOutputProcess (void *);
 int ArgusOutputClosed = 0;
 
+#ifdef ARGUS_POSTGRESQL
+extern struct ArgusPgWriter *RaPgWriter;
 #endif
+
+#ifdef ARGUS_MYSQL
 
 /* RasqlInsertSetupRewriteColumns: override the default fields, or those
  * specified with -s/RA_FIELD_SPECIFIER, with column names from the SQL
@@ -317,6 +325,8 @@ RasqlInsertSetupRewriteAgg(struct ArgusParserStruct *parser,
    return 1;
 }
 
+#endif
+
 int
 main(int argc, char **argv)
 {
@@ -347,6 +357,31 @@ main(int argc, char **argv)
 
       pthread_sigmask(SIG_BLOCK, &blocked_signals, NULL);
 
+#ifdef ARGUS_POSTGRESQL
+      if (ArgusPostgresURL(parser->writeDbstr)) {
+         int status;
+         ArgusParseInit(parser, NULL);
+         if (RaSQLRewrite)
+            return ArgusPgRewrite(parser) < 0;
+         RaPgWriter = ArgusPgOpen(parser, argus_version, RaSQLCacheDB, ArgusDropTable);
+         if (!RaPgWriter)
+            return EXIT_FAILURE;
+
+         /* The data thread owns the session until it has flushed its bins.
+          * Its synchronous calls provide backpressure and preserve key order. */
+         parser->RaTasksToDo = 1;
+         if (pthread_create(&RaDataThread, NULL, ArgusProcessData, NULL) != 0) {
+            ArgusPgClose(RaPgWriter);
+            return EXIT_FAILURE;
+         }
+         if (pthread_join(RaDataThread, NULL) != 0)
+            return EXIT_FAILURE;
+         status = ArgusPgClose(RaPgWriter);
+         RaPgWriter = NULL;
+         return status < 0 ? EXIT_FAILURE : RaCursesClose(parser, &attr);
+      }
+#endif
+#ifdef ARGUS_MYSQL
       if (parser->writeDbstr != NULL) {
          if (parser->readDbstr != NULL)
             free(parser->readDbstr);
@@ -467,6 +502,12 @@ main(int argc, char **argv)
 
       mysql_close(RaMySQL);
       ArgusWindowClose();
+#else
+      usage();
+#endif
+#else
+      fprintf(stderr, "rasqlinsert requires a threaded build\n");
+      return EXIT_FAILURE;
 #endif
    }
 
@@ -2372,8 +2413,6 @@ ArgusGenerateSQLQuery (struct ArgusParserStruct *parser, struct ArgusAggregatorS
          char *rbuf = NULL;
 
          struct ArgusMaskStruct *ArgusMaskDefs = ArgusIpV4MaskDefs;
-         struct ArgusRecord *argus = NULL;
-
          int y, len, ind = 0, mind = 0, iind = 0;
          int  nflag, keyField, uflag;
 
@@ -2496,15 +2535,13 @@ ArgusGenerateSQLQuery (struct ArgusParserStruct *parser, struct ArgusAggregatorS
                if (ArgusSOptionRecord || RaSQLRewrite) {
                   int tlen;
 
-                  if ((argus = ArgusGenerateRecord (ns, 0L, rbuf, argus_version)) == NULL)
-                     ArgusLog(LOG_ERR, "ArgusGenerateSQLQuery: ArgusGenerateRecord error %s", strerror(errno));
-#ifdef _LITTLE_ENDIAN
-                  ArgusHtoN(argus);
-#endif
+                  tlen = ArgusDBEncode(ns, argus_version, rbuf);
+                  if (tlen < 0)
+                     ArgusLog(LOG_ERR, "cannot encode SQL record");
 
-                  if ((tlen = ntohs(argus->hdr.len) * 4) < ARGUS_MAXRECORDSIZE) {
+                  if (tlen > 0 && tlen < ARGUS_MAXRECORDSIZE) {
                      if (MUTEX_LOCK(&RaMySQLlock) == 0) {
-                        if ((len = mysql_real_escape_string(RaMySQL, mbuf, (char *)argus, tlen)) <= 0)
+                        if ((len = mysql_real_escape_string(RaMySQL, mbuf, rbuf, tlen)) <= 0)
                            ArgusLog(LOG_ERR, "mysql_real_escape_string error %s", mysql_error(RaMySQL));
                         MUTEX_UNLOCK(&RaMySQLlock);
                      }

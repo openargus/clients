@@ -324,25 +324,66 @@ test_radsrs_raw_and_cocode_hardening(void)
       return 1;
    }
 
-   /* Modified status -> raw record suppressed, fidelity derived_current_format */
+   /* The same modified native input is ineligible for relay, but exact for inspection. */
    rec->status |= ARGUS_RECORD_MODIFIED;
    if (ArgusRadsrsGetRawRecord(rec, &raw, &raw_len) != 0) {
       fprintf(stderr, "FAIL: ArgusRadsrsGetRawRecord exposed stale raw bytes on modified record\n");
       free(input);
       return 1;
    }
-   if (strcmp(ArgusRadsrsRecordFidelity(rec, (const unsigned char *)input->ArgusOriginal, 16),
-              "derived_current_format") != 0) {
-      fprintf(stderr, "FAIL: modified record claimed native fidelity\n");
+   if (!ArgusRadsrsGetInputRecord(rec, &raw, &raw_len) ||
+       raw != (const unsigned char *)input->ArgusOriginalBuffer || raw_len != 16 ||
+       strcmp(ArgusRadsrsRecordFidelity(rec, raw, raw_len), "exact_native_v3_v5") != 0) {
+      fprintf(stderr, "FAIL: modified native input lost its original bytes\n");
+      free(input);
+      return 1;
+   }
+
+   unsigned char copy[16];
+   memcpy(copy, raw, sizeof(copy));
+   if (!strcmp(ArgusRadsrsRecordFidelity(rec, copy, raw_len), "exact_native_v3_v5") ||
+       !strcmp(ArgusRadsrsRecordFidelity(rec, raw, raw_len - 4), "exact_native_v3_v5")) {
+      fprintf(stderr, "FAIL: substituted or partial view claimed original provenance\n");
+      free(input);
+      return 1;
+   }
+
+   input->type = ARGUS_DOMAIN_SOURCE;
+   input->ArgusOriginalBuffer[0] = ARGUS_FAR | ARGUS_VERSION_3;
+   if (!ArgusRadsrsGetInputRecord(rec, &raw, &raw_len) ||
+       strcmp(ArgusRadsrsRecordFidelity(rec, raw, raw_len), "exact_native_v3_v5") != 0) {
+      fprintf(stderr, "FAIL: modified native v3 input lost its original bytes\n");
+      free(input);
+      return 1;
+   }
+   input->ArgusOriginalBuffer[0] = ARGUS_FAR | ARGUS_VERSION_5;
+
+   input->type = ARGUS_V2_DATA_SOURCE; /* Converted v2 can have a v5 header. */
+   if (ArgusRadsrsGetInputRecord(rec, &raw, &raw_len) || raw != NULL || raw_len != 0) {
+      fprintf(stderr, "FAIL: inspector exposed modified converted input\n");
       free(input);
       return 1;
    }
    rec->status &= ~ARGUS_RECORD_MODIFIED;
+   if (!ArgusRadsrsGetInputRecord(rec, &raw, &raw_len) ||
+       strcmp(ArgusRadsrsRecordFidelity(rec, raw, raw_len), "derived_current_format") != 0) {
+      fprintf(stderr, "FAIL: unmodified converted input lost its derived provenance\n");
+      free(input);
+      return 1;
+   }
+   input->type = ARGUS_DATA_SOURCE;
 
    /* relayValidatedLen mismatch -> raw record rejected */
+   rec->status |= ARGUS_RECORD_MODIFIED;
    rec->relayValidatedLen = 12;
+   if (ArgusRadsrsGetInputRecord(rec, &raw, &raw_len) != 0) {
+      fprintf(stderr, "FAIL: inspector accepted mismatched relayValidatedLen\n");
+      free(input);
+      return 1;
+   }
+   rec->status &= ~ARGUS_RECORD_MODIFIED;
    if (ArgusRadsrsGetRawRecord(rec, &raw, &raw_len) != 0) {
-      fprintf(stderr, "FAIL: ArgusRadsrsGetRawRecord accepted mismatched relayValidatedLen\n");
+      fprintf(stderr, "FAIL: relay accepted mismatched relayValidatedLen\n");
       free(input);
       return 1;
    }
@@ -351,8 +392,8 @@ test_radsrs_raw_and_cocode_hardening(void)
    /* Copied/cloned record struct outside input->ArgusGenerateRecordStructBuf -> rejected */
    {
       struct ArgusRecordStruct clone = *rec;
-      if (ArgusRadsrsGetRawRecord(&clone, &raw, &raw_len) != 0) {
-         fprintf(stderr, "FAIL: ArgusRadsrsGetRawRecord accepted borrowed buffer on cloned struct\n");
+      if (ArgusRadsrsGetRawRecord(&clone, &raw, &raw_len) || ArgusRadsrsGetInputRecord(&clone, &raw, &raw_len)) {
+         fprintf(stderr, "FAIL: accepted borrowed input buffer on cloned struct\n");
          free(input);
          return 1;
       }

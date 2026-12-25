@@ -1400,7 +1400,9 @@ RaFindAddress (struct ArgusParserStruct *parser, struct RaAddressStruct *tree, s
                         break;
 
                      case ARGUS_LONGEST_MATCH: 
-                        if ((node->addr.addr[0] >> (32 - (tree->addr.masklen + 1))) & 0x01) {
+                        if (tree->addr.masklen == 32) {
+                           retn = tree;
+                        } else if ((node->addr.addr[0] >> (32 - (tree->addr.masklen + 1))) & 0x01) {
                            if ((retn = RaFindAddress (parser, tree->l, node, mode)) == NULL)
                               retn = tree;
                         } else {
@@ -1552,11 +1554,8 @@ RaInsertAddress (struct ArgusParserStruct *parser, struct ArgusLabelerStruct *la
                   retn = node;
                } else
                if (node->addr.masklen > tree->addr.masklen) {  // if node mask is longer, then we'll insert below, which side?
-                  unsigned int naddr = 0;
                   int nmasklen = (32 - (tree->addr.masklen + 1));
-
-                  if (nmasklen != 0)
-                     naddr = node->addr.addr[0] >> nmasklen;
+                  unsigned int naddr = node->addr.addr[0] >> nmasklen;
 
                   if (naddr & 0x01) {
                      if (tree->l == NULL) {
@@ -1693,8 +1692,7 @@ RaInsertAddress (struct ArgusParserStruct *parser, struct ArgusLabelerStruct *la
                } else {
                   struct RaAddressStruct *ptree = tree->p;
 
-                  if ((32 - (node->addr.masklen + 1)) > 0)
-                     naddr = tree->addr.addr[0] >> (32 - (node->addr.masklen + 1));
+                  naddr = tree->addr.addr[0] >> (32 - (node->addr.masklen + 1));
                   if (node->addr.masklen > 0)
                      nmask = (0xFFFFFFFF << (32 - node->addr.masklen));
                   else
@@ -2843,22 +2841,16 @@ RaLabelAddressLocality(struct RaAddressStruct *addr, int locality)
 {
    char buf[16];
 
-   if (ArgusParser->ArgusLocalLabeler && (ArgusParser->ArgusLocalLabeler->RaLabelLocalityOverwrite)) {
+   /* Keep the score on its prefix. A more specific rule can have a lower
+    * (or zero) score, regardless of the order the prefixes were read. */
+   if (!(addr->status & ARGUS_NODE_HAS_LOCALITY) || addr->locality < locality ||
+       (ArgusParser->ArgusLocalLabeler && ArgusParser->ArgusLocalLabeler->RaLabelLocalityOverwrite)) {
+      addr->status |= ARGUS_NODE_HAS_LOCALITY;
       snprintf (buf, 16, "%d", locality);
       addr->locality = locality;
       if (addr->label != NULL) free (addr->label);
       addr->label = strdup(buf);
-   } else {
-      if (addr->locality < locality) {
-         addr->locality = locality;
-         snprintf (buf, 16, "%d", locality);
-         if (addr->label != NULL) free (addr->label);
-         addr->label = strdup(buf);
-      }
    }
-
-   if (addr->l != NULL) RaLabelAddressLocality(addr->l, locality);
-   if (addr->r != NULL) RaLabelAddressLocality(addr->r, locality);
 }
 
 void
@@ -2871,6 +2863,71 @@ RaLabelAddressAsn(struct RaAddressStruct *addr, int asn) {
 
    if (addr->l != NULL) RaLabelAddressAsn(addr->l, asn);
    if (addr->r != NULL) RaLabelAddressAsn(addr->r, asn);
+}
+
+/* ASPLAIN or ASDOT (two unsigned 16-bit components). */
+static int
+RaParseLocalityAsn(const char *text, uint32_t *asn)
+{
+   char *end;
+   unsigned long high, low;
+
+   if (!isdigit((unsigned char)*text))
+      return 0;
+   errno = 0;
+   high = strtoul(text, &end, 10);
+   if (errno || high > UINT32_MAX)
+      return 0;
+   if (*end == '.') {
+      if (high > UINT16_MAX || !isdigit((unsigned char)end[1]))
+         return 0;
+      low = strtoul(end + 1, &end, 10);
+      if (errno || low > UINT16_MAX)
+         return 0;
+      high = (high << 16) | low;
+   }
+   if (*end)
+      return 0;
+   *asn = (uint32_t)high;
+   return 1;
+}
+
+/* IPv4 uses the existing prefix tree. IPv6 locality's exact-address cache
+ * cannot distinguish overlapping prefixes with the same network address. */
+struct RaIPv6AsnRule {
+   struct ArgusCIDRAddr prefix;
+   uint32_t asn;
+   struct RaIPv6AsnRule *next;
+};
+
+static int
+RaMatchesIPv6AsnPrefix(const struct ArgusCIDRAddr *prefix, const unsigned int *addr)
+{
+   for (int i = 0; i < 4; i++)
+      if ((addr[i] ^ prefix->addr[i]) & prefix->mask[i])
+         return 0;
+   return 1;
+}
+
+static void
+RaAddIPv6Asn(struct ArgusLabelerStruct *labeler, const struct ArgusCIDRAddr *prefix, uint32_t asn)
+{
+   struct RaIPv6AsnRule **link = &labeler->ipv6AsnRules, *rule;
+   while ((rule = *link) != NULL && rule->prefix.masklen >= prefix->masklen) {
+      if (rule->prefix.masklen == prefix->masklen && RaMatchesIPv6AsnPrefix(prefix, rule->prefix.addr)) {
+         if (labeler->RaLabelLocalityOverwrite)
+            rule->asn = asn;
+         return;
+      }
+      link = &rule->next;
+   }
+   rule = ArgusCalloc(1, sizeof(*rule));
+   if (rule == NULL)
+      ArgusLog(LOG_ERR, "%s: out of memory", __func__);
+   rule->prefix = *prefix;
+   rule->asn = asn;
+   rule->next = *link;
+   *link = rule;
 }
 
 void
@@ -2899,6 +2956,7 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
    int retn = 0, locality = -1, have_scidr = 0;
    long long i, step = 0, arange;
    unsigned int masklen = 32;
+   uint32_t asn = 0;
 
    memset(&scidr, 0, sizeof(scidr));
    memset(&dcidr, 0, sizeof(dcidr));
@@ -2932,6 +2990,11 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                } else {
                   if (sptr && ((cidr = RaParseCIDRAddr (parser, sptr)) != NULL)) {
                      bcopy ((char *)cidr, (char *)&scidr, sizeof (*cidr));
+                     /* Short IPv6 hosts such as ::1 also need a full ASN mask. */
+                     if (scidr.type == AF_INET6 && !strchr(sptr, '/')) {
+                        scidr.masklen = 128;
+                        memset(scidr.mask, 0xff, sizeof(scidr.mask));
+                     }
                      have_scidr = 1;
                   }
 
@@ -2957,30 +3020,35 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
             }
 
             case ARGUS_PARSING_LOCALITY: {
-               if (sptr != NULL && *sptr == '-')
+               if (*sptr == '-') {
                   state = ARGUS_PARSING_END_ADDRESS;
-               else {
-               if (sptr != NULL) {
+               } else {
                   char *endptr = NULL;
-                  locality = strtod(sptr, &endptr);
-                  if (strstr(sptr, "//")) {
-                     state = ARGUS_PARSING_DONE;
-                  } else {
-                     if (endptr == sptr) {
-                        state = ARGUS_PARSING_DONE;
-                     } else 
+                  double score = strtod(sptr, &endptr);
+                  state = ARGUS_PARSING_DONE;
+                  if (endptr != sptr && score >= 0 && score <= 255) {
+                     locality = score;
+                     if (!strstr(sptr, "//"))
                         state = ARGUS_PARSING_GROUP;
                   }
-               } else
-                  state = ARGUS_PARSING_DONE;
                }
                break;
             }
 
             case ARGUS_PARSING_GROUP: {
-               if (sptr != NULL) {
-                  if (!strstr(sptr, "//"))
+               state = ARGUS_PARSING_DONE;
+               if (!strstr(sptr, "//")) {
+                  if (strcmp(sptr, "-"))
                      group = sptr;
+                  state = ARGUS_PARSING_ASN;
+               }
+               break;
+            }
+
+            case ARGUS_PARSING_ASN: {
+               if (strncmp(sptr, "//", 2) && !RaParseLocalityAsn(sptr, &asn)) {
+                  free(tstrbuf);
+                  return 1;
                }
                state = ARGUS_PARSING_DONE;
                break;
@@ -2992,12 +3060,17 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
          ptr = NULL;
       }
 
+      if (asn)
+         labeler->prune |= ARGUS_TREE_PRUNE_ASN;
+
 //  OK, so we've got the range of addresses to load up into the tree.      
 //  Lets figure out a good starting point for the netmask.
 
       if (tp != NULL) {
          tp->loc = locality;
       } else if (have_scidr && (scidr.type == AF_INET6)) {
+         if (asn)
+            RaAddIPv6Asn(labeler, &scidr, asn);
          if ((saddr = (struct RaAddressStruct *) ArgusCalloc (1, sizeof(*saddr))) != NULL) {
             bcopy ((char *)&scidr, (char *)&saddr->addr, sizeof (scidr));
             if ((node = RaFindAddress (parser, labeler->ArgusAddrTree[saddr->addr.type], saddr, ARGUS_EXACT_MATCH)) == NULL) {
@@ -3110,8 +3183,6 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                      saddr->addr.str = strdup(tptr);
                   }
 
-                  RaLabelSuperAddresses(saddr);
-
                   if (label != NULL) {
                      labeler->prune |= ARGUS_TREE_PRUNE_LABEL;
                      if (saddr->label) free(saddr->label);
@@ -3122,6 +3193,8 @@ RaInsertLocalityTree (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
                      labeler->prune |= ARGUS_TREE_PRUNE_LOCALITY;
                      RaLabelAddressLocality(saddr, locality);
                   }
+                  if (asn && (!saddr->asn || labeler->RaLabelLocalityOverwrite))
+                     saddr->asn = asn;
                   if (group != NULL) {
                      labeler->prune |= ARGUS_TREE_PRUNE_GROUP;
                      RaLabelAddressGroup(saddr, group);
@@ -3381,15 +3454,14 @@ RaReadLocalityConfig (struct ArgusParserStruct *parser, struct ArgusLabelerStruc
       }
       ArgusGetInterfaceAddresses(parser);
 
-      if (labeler->prune & ARGUS_PRUNE_TREE)  {
+      /* Group-only pruning can discard a more specific score, and pruning
+       * on scores alone can extend a rule across unconfigured addresses. */
+      if ((labeler->prune & ARGUS_PRUNE_TREE) && !(labeler->prune & ARGUS_TREE_PRUNE_LOCALITY)) {
          if (labeler->prune & ARGUS_TREE_PRUNE_GROUP) {
             RaPruneAddressTree(labeler, labeler->ArgusAddrTree[AF_INET], ARGUS_TREE_PRUNE_GROUP, 0);
          } else
          if (labeler->prune & ARGUS_TREE_PRUNE_CCO) {
             RaPruneAddressTree(labeler, labeler->ArgusAddrTree[AF_INET], ARGUS_TREE_PRUNE_CCO, 0);
-         } else
-         if (labeler->prune & ARGUS_TREE_PRUNE_LOCALITY) {
-            RaPruneAddressTree(labeler, labeler->ArgusAddrTree[AF_INET], ARGUS_TREE_PRUNE_LOCALITY, 0);
          } else
          if (labeler->prune & ARGUS_TREE_PRUNE_ASN) {
             RaPruneAddressTree(labeler, labeler->ArgusAddrTree[AF_INET], ARGUS_TREE_PRUNE_ASN, 0);
@@ -3694,6 +3766,11 @@ ArgusDeleteLabeler (struct ArgusParserStruct *parser, struct ArgusLabelerStruct 
       if (labeler->drap !=  NULL)
          ArgusFree (labeler->drap);
 
+#if defined(HAVE_IFADDRS_H) && HAVE_IFADDRS_H
+      if (labeler->interfaceAddrs != NULL)
+         freeifaddrs(labeler->interfaceAddrs);
+#endif
+
       if (labeler->queue !=  NULL)
          ArgusDeleteQueue (labeler->queue);
 
@@ -3714,6 +3791,11 @@ ArgusDeleteLabeler (struct ArgusParserStruct *parser, struct ArgusLabelerStruct 
          ArgusFree(ArgusAddrTree);
       }
 
+      while (labeler->ipv6AsnRules) {
+         struct RaIPv6AsnRule *rule = labeler->ipv6AsnRules;
+         labeler->ipv6AsnRules = rule->next;
+         ArgusFree(rule);
+      }
       ArgusFree(labeler);
    }
 #ifdef ARGUSDEBUG
@@ -5018,260 +5100,125 @@ RaAddressLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argu
 }
 
 
+static void
+RaLabelEndpointAsn(struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus,
+                   unsigned int *addr, int type, int side)
+{
+   struct ArgusLabelerStruct *labeler = parser->ArgusLocalLabeler;
+   struct ArgusAsnStruct *dsr = (void *)argus->dsrs[ARGUS_ASN_INDEX];
+   uint32_t asn = 0;
+
+   if (!labeler || !labeler->ArgusAddrTree)
+      return;
+   if (type == ARGUS_TYPE_IPV4) {
+      struct RaAddressStruct node = {0}, *match;
+      node.addr.type = AF_INET;
+      node.addr.len = 4;
+      node.addr.masklen = 32;
+      node.addr.addr[0] = *addr;
+      match = RaFindAddress(parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_LONGEST_MATCH);
+      while (match && !match->asn)
+         match = match->p;
+      if (match)
+         asn = match->asn;
+   } else {
+      for (struct RaIPv6AsnRule *rule = labeler->ipv6AsnRules; rule; rule = rule->next)
+         if (RaMatchesIPv6AsnPrefix(&rule->prefix, addr)) {
+            asn = rule->asn;
+            break;
+         }
+   }
+   if (!asn)
+      return;
+   if (!dsr) {
+      dsr = ArgusCalloc(1, sizeof(*dsr));
+      if (!dsr)
+         ArgusLog(LOG_ERR, "%s: out of memory", __func__);
+      dsr->hdr.type = ARGUS_ASN_DSR;
+      dsr->hdr.subtype = ARGUS_ASN_LOCAL;
+      dsr->hdr.argus_dsrvl8.len = 3;
+      argus->dsrs[ARGUS_ASN_INDEX] = &dsr->hdr;
+      argus->dsrindex |= 1U << ARGUS_ASN_INDEX;
+   }
+   uint32_t *endpoint = side == ARGUS_SRC_LOCAL ? &dsr->src_as : &dsr->dst_as;
+   if (!*endpoint || labeler->RaLabelLocalityOverwrite)
+      *endpoint = asn;
+}
+
+static void
+RaLabelEndpointLocality(struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus,
+                        unsigned int *addr, int type, int side)
+{
+   struct ArgusLabelerStruct *labeler = parser->ArgusLocalLabeler;
+   struct ArgusNetspatialStruct *local = (void *)argus->dsrs[ARGUS_LOCAL_INDEX];
+   int stored = local && (local->hdr.argus_dsrvl8.qual & side);
+   int score;
+
+   if (labeler && (labeler->prune & ARGUS_TREE_PRUNE_ASN))
+      RaLabelEndpointAsn(parser, argus, addr, type, side);
+   if (stored && (!labeler || !labeler->RaLabelLocalityOverwrite))
+      return;
+   if (type == ARGUS_TYPE_IPV4)
+      score = RaConfiguredIPv4Locality(parser, labeler, *addr);
+   else
+      score = RaFetchAddressLocality(parser, labeler, addr, 128, type, ARGUS_NODE_MATCH);
+   if (score < 0) {
+      if (stored)
+         return;
+      score = ARGUS_LOCALITY_DEFAULT;
+   }
+
+   if (local == NULL) {
+      local = ArgusCalloc(1, sizeof(*local));
+      if (local == NULL)
+         ArgusLog(LOG_ERR, "%s: ArgusCalloc error %s", __func__, strerror(errno));
+      local->hdr.type = ARGUS_LOCAL_DSR;
+      local->hdr.argus_dsrvl8.len = (sizeof(*local) + 3) / 4;
+      argus->dsrs[ARGUS_LOCAL_INDEX] = &local->hdr;
+      argus->dsrindex |= (1U << ARGUS_LOCAL_INDEX);
+   }
+   local->hdr.argus_dsrvl8.qual |= side;
+   if (side == ARGUS_SRC_LOCAL)
+      local->sloc = score;
+   else
+      local->dloc = score;
+}
+
 char *
 RaLocalityLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
-   struct ArgusLabelerStruct *labeler;
-   struct RaAddressStruct *saddr = NULL, *daddr = NULL;
-   char *retn = NULL;
+   struct ArgusFlow *flow = (void *)argus->dsrs[ARGUS_FLOW_INDEX];
+   unsigned int *src, *dst;
+   int type;
 
-   if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-      if (labeler->ArgusAddrTree) {
-         struct ArgusFlow *flow = (struct ArgusFlow *) argus->dsrs[ARGUS_FLOW_INDEX];
-
-         if (flow != NULL) {
-            switch(flow->hdr.subtype & 0x3F) {
-               case ARGUS_FLOW_LAYER_3_MATRIX:
-               case ARGUS_FLOW_CLASSIC5TUPLE: {
-                  switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                     case ARGUS_TYPE_IPV4: {
-                        struct RaAddressStruct node;
-
-                        bzero ((char *)&node, sizeof(node));
- 
-                        node.addr.type = AF_INET;
-                        node.addr.len = 4;
-                        node.addr.addr[0] = flow->ip_flow.ip_src;
-                        node.addr.masklen = 32;
-                        if (labeler->RaLabelLocalityInterfaceIsMe) {
-                           if ((labeler = parser->ArgusLocalLabeler) != NULL)
-                              if ((saddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_SUPER_MATCH)) == NULL)
-                                 saddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_NODE_MATCH);
-                        }
-
-                        if (saddr == NULL)
-                           saddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_LONGEST_MATCH);
-
-                        if (saddr != NULL) {
-                           if (saddr->locality > 0) {
-                              struct ArgusNetspatialStruct *nss = NULL;
-                              if ((nss = (struct ArgusNetspatialStruct *)argus->dsrs[ARGUS_LOCAL_INDEX]) == NULL) {
-                                 nss = (struct ArgusNetspatialStruct *) ArgusCalloc(1, sizeof(*nss));
-                                 nss->hdr.type = ARGUS_LOCAL_DSR;
-                                 nss->hdr.argus_dsrvl8.len = (sizeof(*nss) + 3) / 4;
-
-                                 argus->dsrs[ARGUS_LOCAL_INDEX] = &nss->hdr;
-                                 argus->dsrindex |= (0x1 << ARGUS_LOCAL_INDEX);
-
-                                 nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                                 nss->sloc = saddr->locality;
-
-                              } else {
-                                 if (labeler->RaLabelLocalityOverwrite) {
-                                    nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                                    nss->sloc = saddr->locality;
-                                 } else {
-                                    if (!(nss->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) {
-                                       nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                                       nss->sloc = saddr->locality;
-                                    }
-                                 }
-                              }
-                           }
-                        }
-
-                        node.addr.addr[0] = flow->ip_flow.ip_dst;
-
-                        if (labeler->RaLabelLocalityInterfaceIsMe) {
-                           if ((labeler = parser->ArgusLocalLabeler) != NULL)
-                              if ((daddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_SUPER_MATCH)) == NULL)
-                                 daddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_NODE_MATCH);
-                        }
-
-                        if (daddr == NULL)
-                           daddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_LONGEST_MATCH);
-
-                        if (daddr != NULL) {
-                           if (daddr->locality > 0) {
-                              struct ArgusNetspatialStruct *nss = NULL;
-                              if ((nss = (struct ArgusNetspatialStruct *)argus->dsrs[ARGUS_LOCAL_INDEX]) == NULL) {
-                                 nss = (struct ArgusNetspatialStruct *) ArgusCalloc(1, sizeof(*nss));
-                                 nss->hdr.type = ARGUS_LOCAL_DSR;
-                                 nss->hdr.argus_dsrvl8.len = (sizeof(*nss) + 3) / 4;
-
-                                 argus->dsrs[ARGUS_LOCAL_INDEX] = &nss->hdr;
-                                 argus->dsrindex |= (0x1 << ARGUS_LOCAL_INDEX);
-
-                                 nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                                 nss->dloc = daddr->locality;
-                              } else {
-                                 if (labeler->RaLabelLocalityOverwrite) {
-                                    nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                                    nss->dloc = daddr->locality;
-                                 } else {
-                                    if (!(nss->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) {
-                                       nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                                       nss->dloc = daddr->locality;
-                                    }
-                                 }
-                              }
-                           }
-                        }
-                        break;
-                     }
-                     case ARGUS_TYPE_IPV6: {
-                        struct ArgusNetspatialStruct *nss = NULL;
-                        if ((nss = (struct ArgusNetspatialStruct *)argus->dsrs[ARGUS_LOCAL_INDEX]) == NULL) {
-                           nss = (struct ArgusNetspatialStruct *) ArgusCalloc(1, sizeof(*nss));
-                           nss->hdr.type = ARGUS_LOCAL_DSR;
-                           nss->hdr.argus_dsrvl8.len = (sizeof(*nss) + 3) / 4;
-
-                           argus->dsrs[ARGUS_LOCAL_INDEX] = &nss->hdr;
-                           argus->dsrindex |= (0x1 << ARGUS_LOCAL_INDEX);
-
-                           nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                           nss->sloc = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_src, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-                           nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                           nss->dloc = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_dst, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-
-                        } else {
-                           if (labeler->RaLabelLocalityOverwrite) {
-                              nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                              nss->sloc = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_src, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-                              nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                              nss->dloc = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_dst, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-                           } else {
-                              if (!(nss->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) {
-                                 nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                                 nss->sloc = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_src, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-                              }
-                              if (!(nss->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) {
-                                 nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                                 nss->dloc = RaFetchAddressLocality (parser, labeler, (unsigned int *) &flow->ipv6_flow.ip_dst, 0, ARGUS_TYPE_IPV6, ARGUS_NODE_MATCH);
-                              }
-                           }
-                        }
-                        break;
-                     }
-                     case ARGUS_TYPE_RARP: {
-                        break;
-                     }
-                     case ARGUS_TYPE_ARP: {
-                        break;
-                     }
-                     case ARGUS_TYPE_ISIS: {
-                        break;
-                     }
-                     case ARGUS_TYPE_ETHER: {
-                        break;
-                     }
-                  }
-                  break;
-               }
-
-               case ARGUS_FLOW_ARP: {
-                  void *arpsaddr = NULL;
-                  void *arpdaddr = NULL;
-
-                  switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                     case ARGUS_TYPE_RARP:
-                        break;
-
-                     case ARGUS_TYPE_ARP:
-                        arpsaddr = &flow->arp_flow.arp_spa;
-                        arpdaddr = &flow->arp_flow.arp_tpa;
-
-                        struct RaAddressStruct node;
-
-                        bzero ((char *)&node, sizeof(node));
- 
-                        node.addr.type = AF_INET;
-                        node.addr.len = 4;
-                        node.addr.addr[0] = *(unsigned int *)arpsaddr;
-                        node.addr.masklen = 32;
-                        if (labeler->RaLabelLocalityInterfaceIsMe) {
-                           if ((labeler = parser->ArgusLocalLabeler) != NULL)
-                              if ((saddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_SUPER_MATCH)) == NULL)
-                                 saddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_NODE_MATCH);
-                        }
-
-                        if (saddr == NULL)
-                           saddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_LONGEST_MATCH);
-
-                        if (saddr != NULL) {
-                           if (saddr->locality > 0) {
-                              struct ArgusNetspatialStruct *nss = NULL;
-                              if ((nss = (struct ArgusNetspatialStruct *)argus->dsrs[ARGUS_LOCAL_INDEX]) == NULL) {
-                                 nss = (struct ArgusNetspatialStruct *) ArgusCalloc(1, sizeof(*nss));
-                                 nss->hdr.type = ARGUS_LOCAL_DSR;
-                                 nss->hdr.argus_dsrvl8.len = (sizeof(*nss) + 3) / 4;
-
-                                 argus->dsrs[ARGUS_LOCAL_INDEX] = &nss->hdr;
-                                 argus->dsrindex |= (0x1 << ARGUS_LOCAL_INDEX);
-
-                                 nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                                 nss->sloc = saddr->locality;
-
-                              } else {
-                                 if (labeler->RaLabelLocalityOverwrite) {
-                                    nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                                    nss->sloc = saddr->locality;
-                                 } else {
-                                    if (!(nss->hdr.argus_dsrvl8.qual & ARGUS_SRC_LOCAL)) {
-                                       nss->hdr.argus_dsrvl8.qual |= ARGUS_SRC_LOCAL;
-                                       nss->sloc = saddr->locality;
-                                    }
-                                 }
-                              }
-                           }
-                        }
-
-                        node.addr.addr[0] = *(unsigned int *)arpdaddr;
-
-                        if (labeler->RaLabelLocalityInterfaceIsMe) {
-                           if ((labeler = parser->ArgusLocalLabeler) != NULL)
-                              if ((daddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_SUPER_MATCH)) == NULL)
-                                 daddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_NODE_MATCH);
-                        }
-
-                        if (daddr == NULL)
-                           daddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_LONGEST_MATCH);
-
-                        if (daddr != NULL) {
-                           if (daddr->locality > 0) {
-                              struct ArgusNetspatialStruct *nss = NULL;
-                              if ((nss = (struct ArgusNetspatialStruct *)argus->dsrs[ARGUS_LOCAL_INDEX]) == NULL) {
-                                 nss = (struct ArgusNetspatialStruct *) ArgusCalloc(1, sizeof(*nss));
-                                 nss->hdr.type = ARGUS_LOCAL_DSR;
-                                 nss->hdr.argus_dsrvl8.len = (sizeof(*nss) + 3) / 4;
-
-                                 argus->dsrs[ARGUS_LOCAL_INDEX] = &nss->hdr;
-                                 argus->dsrindex |= (0x1 << ARGUS_LOCAL_INDEX);
-
-                                 nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                                 nss->dloc = daddr->locality;
-                              } else {
-                                 if (labeler->RaLabelLocalityOverwrite) {
-                                    nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                                    nss->dloc = daddr->locality;
-                                 } else {
-                                    if (!(nss->hdr.argus_dsrvl8.qual & ARGUS_DST_LOCAL)) {
-                                       nss->hdr.argus_dsrvl8.qual |= ARGUS_DST_LOCAL;
-                                       nss->dloc = daddr->locality;
-                                    }
-                                 }
-                              }
-                           }
-                        }
-                        break;
-                  }
-               }
-            }
-         }
-      }
+   if (!flow)
+      return NULL;
+   type = flow->hdr.argus_dsrvl8.qual & 0x1F;
+   switch (flow->hdr.subtype & 0x3F) {
+      case ARGUS_FLOW_LAYER_3_MATRIX:
+      case ARGUS_FLOW_CLASSIC5TUPLE:
+         if (type == ARGUS_TYPE_IPV4) {
+            src = &flow->ip_flow.ip_src;
+            dst = &flow->ip_flow.ip_dst;
+         } else if (type == ARGUS_TYPE_IPV6) {
+            src = flow->ipv6_flow.ip_src;
+            dst = flow->ipv6_flow.ip_dst;
+         } else
+            return NULL;
+         break;
+      case ARGUS_FLOW_ARP:
+         if (type != ARGUS_TYPE_ARP)
+            return NULL;
+         type = ARGUS_TYPE_IPV4;
+         src = &flow->arp_flow.arp_spa;
+         dst = &flow->arp_flow.arp_tpa;
+         break;
+      default:
+         return NULL;
    }
-
-   return (retn);
+   RaLabelEndpointLocality(parser, argus, src, type, ARGUS_SRC_LOCAL);
+   RaLabelEndpointLocality(parser, argus, dst, type, ARGUS_DST_LOCAL);
+   return NULL;
 }
 
 
@@ -6278,6 +6225,33 @@ RaLabelSubAddresses(struct RaAddressStruct *raddr)
 #include <net/if_dl.h>
 #endif
 
+int
+RaIsInterfaceAddress(struct ArgusLabelerStruct *labeler, const unsigned int *addr, int type)
+{
+   int found = 0;
+#if defined(HAVE_IFADDRS_H) && HAVE_IFADDRS_H
+   struct ifaddrs *p;
+#ifdef ARGUS_THREADS
+   pthread_mutex_lock(&labeler->queue->lock);
+#endif
+   for (p = labeler->interfaceAddrs; p != NULL; p = p->ifa_next) {
+      const struct sockaddr *sa = (const struct sockaddr *)p->ifa_addr;
+      if (sa == NULL)
+         continue;
+      if (type == ARGUS_TYPE_IPV4 && sa->sa_family == AF_INET)
+         found = *addr == ntohl(((const struct sockaddr_in *)sa)->sin_addr.s_addr);
+      else if (type == ARGUS_TYPE_IPV6 && sa->sa_family == AF_INET6)
+         found = !memcmp(addr, &((const struct sockaddr_in6 *)sa)->sin6_addr, sizeof(struct in6_addr));
+      if (found)
+         break;
+   }
+#ifdef ARGUS_THREADS
+   pthread_mutex_unlock(&labeler->queue->lock);
+#endif
+#endif
+   return found;
+}
+
 void
 ArgusGetInterfaceAddresses(struct ArgusParserStruct *parser)
 {
@@ -6290,89 +6264,28 @@ ArgusGetInterfaceAddresses(struct ArgusParserStruct *parser)
          if ((labeler->ArgusAddrTree = ArgusCalloc(128, sizeof(void *))) == NULL)
             ArgusLog (LOG_ERR, "ArgusGetInterfaceAddresses: ArgusCalloc error %s\n", strerror(errno));
 
-      if (getifaddrs(&ifa) != 0) 
+      if (getifaddrs(&ifa) != 0) {
          ArgusLog (LOG_ERR, "ArgusGetInterfaceAddrs: getifaddrs error %s", strerror(errno));
+         return;
+      }
 
       for (p = ifa; p != NULL; p = p->ifa_next) {
          if (p->ifa_addr != NULL) {
 
 #if defined(ARGUS_SOLARIS)
-            int s, family = p->ifa_addr->ss_family;
+            int family = p->ifa_addr->ss_family;
 #else
-            int s, family = p->ifa_addr->sa_family;
+            int family = p->ifa_addr->sa_family;
 #endif
 
             switch (family) {
-               case AF_INET: {
-                  struct ArgusCIDRAddr *cidr = NULL;
-                  char ip_addr[NI_MAXHOST];
-                  uint32_t tmask, mask = ((struct sockaddr_in *)(p->ifa_netmask))->sin_addr.s_addr;
-                  int i, cidrlen = 0;
-
-                  if ((s = getnameinfo((void *)p->ifa_addr, sizeof(struct sockaddr_in), ip_addr, sizeof(ip_addr), NULL, 0, NI_NUMERICHOST)) != 0)
-                     ArgusLog (LOG_ERR, "ArgusGetInerfaceAddresses: error %s\n", strerror(errno));
-
-                  mask = ntohl(mask);
-                  for (i = 0, tmask = 0xffffffff; i < 32; i++) {
-                     if ((tmask << i) == mask) {
-                        cidrlen = 32 - i;
-                     }
-                  }
-
-                  RaInsertAddressTree (parser, labeler, ip_addr, NULL);
-
-                  if ((cidr = RaParseCIDRAddr (parser, ip_addr)) != NULL) {
-                     struct RaAddressStruct *raddr = NULL;
-                     struct RaAddressStruct node;
-
-                     bzero ((char *)&node, sizeof(node));
-                     bcopy (cidr, &node.addr, sizeof(*cidr));
-                     node.addr.str = NULL;
-
-                     if ((raddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_SUPER_MATCH)) != NULL) {
-                        RaLabelSuperAddresses(raddr);
-                        if (raddr->locality != 5) {
-                           raddr->locality = 5;
-                           if (raddr->label != NULL) free(raddr->label);
-                           raddr->label = strdup("5");
-                        }
-                     }
-                     cidrlen = cidr->masklen;
-                  }
-
-                  if (cidrlen < 32) {
-                     sprintf(&ip_addr[strlen(ip_addr)], "/%d", cidrlen);
-                     RaInsertAddressTree (parser, labeler, ip_addr, NULL);
-
-                     if ((cidr = RaParseCIDRAddr (parser, ip_addr)) != NULL) {
-                        struct RaAddressStruct *raddr = NULL;
-                        struct RaAddressStruct node;
-
-                        bzero ((char *)&node, sizeof(node));
-                        bcopy (cidr, &node.addr, sizeof(*cidr));
-                        if (cidr->str != NULL)
-                           node.addr.str = strdup(cidr->str);
-
-                        if ((raddr = RaFindAddress (parser, labeler->ArgusAddrTree[AF_INET], &node, ARGUS_SUPER_MATCH)) != NULL) {
-                           if (raddr->locality != 4) {
-                              raddr->locality = 4;
-                              if (raddr->label != NULL) free(raddr->label);
-                              raddr->label = strdup("4");
-                           }
-                        }
-                     }
-                  }
-
-#if defined(ARGUSDEBUG)
-                  ArgusDebug (5, "ArgusGetInterfaceAddresses: %-7s: %s", p->ifa_name, ip_addr);
-#endif
-                  break;
-               }
-
-
                case AF_INET6: {
-#if defined(ARGUSDEBUG)
-                  ArgusDebug (5, "ArgusGetInterfaceAddresses: %-7s: family AF_INET6", p->ifa_name);
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+                  /* BSD getifaddrs can embed the scope ID in link-local
+                   * addresses. A Flow DSR contains just the address. */
+                  struct in6_addr *addr = &((struct sockaddr_in6 *)p->ifa_addr)->sin6_addr;
+                  if (IN6_IS_ADDR_LINKLOCAL(addr))
+                     addr->s6_addr[2] = addr->s6_addr[3] = 0;
 #endif
                   break;
                }
@@ -6413,7 +6326,17 @@ ArgusGetInterfaceAddresses(struct ArgusParserStruct *parser)
             }
          }
       }
-      freeifaddrs(ifa);
+      /* Keep interface discovery separate from site-configured prefixes. */
+#ifdef ARGUS_THREADS
+      pthread_mutex_lock(&labeler->queue->lock);
+#endif
+      p = labeler->interfaceAddrs;
+      labeler->interfaceAddrs = ifa;
+#ifdef ARGUS_THREADS
+      pthread_mutex_unlock(&labeler->queue->lock);
+#endif
+      if (p != NULL)
+         freeifaddrs(p);
    }
 #endif
 

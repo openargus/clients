@@ -683,9 +683,6 @@ AWK
 systemdsystemunitdir
 LIBMAXMINDDB_LIBS
 LIBMAXMINDDB_CFLAGS
-PKG_CONFIG_LIBDIR
-PKG_CONFIG_PATH
-PKG_CONFIG
 POW_LIB
 LIBOBJS
 ALLOCA
@@ -693,9 +690,18 @@ EGREP
 GREP
 PCRE_CONFIG
 FT_CONFIG
-ARGUS_MYSQL
-MYSQL_INCLS
+ARGUS_SQL_DIRS
+PG_OBJECTS
+PG_LIBS
+PG_INCLS
+PG_CONFIG
+ARGUS_MYSQL_MAKEFILE
 MYSQL_LDFLAGS
+MYSQL_INCLS
+MYSQL_CONFIG
+PKG_CONFIG_LIBDIR
+PKG_CONFIG_PATH
+PKG_CONFIG
 SASLFLAGS
 LIB_SASL
 CPP
@@ -784,6 +790,7 @@ with_readline
 with_sasl
 with_staticsasl
 with_mysql
+with_postgresql
 with_libft
 with_libpcre
 with_pcre_config
@@ -811,6 +818,8 @@ CPP
 PKG_CONFIG
 PKG_CONFIG_PATH
 PKG_CONFIG_LIBDIR
+MYSQL_CONFIG
+PG_CONFIG
 LIBMAXMINDDB_CFLAGS
 LIBMAXMINDDB_LIBS
 LIBCARES_CFLAGS
@@ -1461,7 +1470,9 @@ Optional Packages:
   --with-readline=DIR     Compile with readline in <DIR>
   --with-sasl=DIR         Compile with libsasl2 in <DIR>
   --with-staticsasl=DIR   Compile with staticly linked libsasl in <DIR>
-  --with-mysql=DIR        use mysql in <DIR> yes
+  --with-mysql[=DIR]      build MySQL/MariaDB clients (default auto)
+  --with-postgresql[=DIR] build native PostgreSQL clients using libpq (default
+                          auto)
   --with-libft=DIR        Compile with libft in <DIR>
   --with-libpcre=DIR      Compile with libpcre in <DIR>
   --with-pcre-config=PATH Location of PCRE pcre-config (auto)
@@ -1495,6 +1506,9 @@ Some influential environment variables:
               directories to add to pkg-config's search path
   PKG_CONFIG_LIBDIR
               path overriding pkg-config's built-in search path
+  MYSQL_CONFIG
+              path to mysql_config or mariadb_config
+  PG_CONFIG   path to PostgreSQL pg_config
   LIBMAXMINDDB_CFLAGS
               C compiler flags for LIBMAXMINDDB, overriding pkg-config
   LIBMAXMINDDB_LIBS
@@ -1815,6 +1829,65 @@ fi
 
 } # ac_fn_c_try_cpp
 
+# ac_fn_c_check_type LINENO TYPE VAR INCLUDES
+# -------------------------------------------
+# Tests whether TYPE exists after having included INCLUDES, setting cache
+# variable VAR accordingly.
+ac_fn_c_check_type ()
+{
+  as_lineno=${as_lineno-"$1"} as_lineno_stack=as_lineno_stack=$as_lineno_stack
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $2" >&5
+printf %s "checking for $2... " >&6; }
+if eval test \${$3+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) eval "$3=no"
+  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+$4
+int
+main (void)
+{
+if (sizeof ($2))
+	 return 0;
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+$4
+int
+main (void)
+{
+if (sizeof (($2)))
+	    return 0;
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+
+else case e in #(
+  e) eval "$3=yes" ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext ;;
+esac
+fi
+eval ac_res=\$$3
+	       { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_res" >&5
+printf '%s\n' "$ac_res" >&6; }
+  eval $as_lineno_stack; ${as_lineno_stack:+:} unset as_lineno
+
+} # ac_fn_c_check_type
+
 # ac_fn_c_find_intX_t LINENO BITS VAR
 # -----------------------------------
 # Finds a signed integer type with width BITS, setting cache variable VAR
@@ -1956,65 +2029,6 @@ printf '%s\n' "$ac_res" >&6; }
   eval $as_lineno_stack; ${as_lineno_stack:+:} unset as_lineno
 
 } # ac_fn_c_find_uintX_t
-
-# ac_fn_c_check_type LINENO TYPE VAR INCLUDES
-# -------------------------------------------
-# Tests whether TYPE exists after having included INCLUDES, setting cache
-# variable VAR accordingly.
-ac_fn_c_check_type ()
-{
-  as_lineno=${as_lineno-"$1"} as_lineno_stack=as_lineno_stack=$as_lineno_stack
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $2" >&5
-printf %s "checking for $2... " >&6; }
-if eval test \${$3+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) eval "$3=no"
-  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
-/* end confdefs.h.  */
-$4
-int
-main (void)
-{
-if (sizeof ($2))
-	 return 0;
-  ;
-  return 0;
-}
-_ACEOF
-if ac_fn_c_try_compile "$LINENO"
-then :
-  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
-/* end confdefs.h.  */
-$4
-int
-main (void)
-{
-if (sizeof (($2)))
-	    return 0;
-  ;
-  return 0;
-}
-_ACEOF
-if ac_fn_c_try_compile "$LINENO"
-then :
-
-else case e in #(
-  e) eval "$3=yes" ;;
-esac
-fi
-rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
-fi
-rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext ;;
-esac
-fi
-eval ac_res=\$$3
-	       { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_res" >&5
-printf '%s\n' "$ac_res" >&6; }
-  eval $as_lineno_stack; ${as_lineno_stack:+:} unset as_lineno
-
-} # ac_fn_c_check_type
 
 # ac_fn_c_check_member LINENO AGGR MEMBER VAR INCLUDES
 # ----------------------------------------------------
@@ -5530,8 +5544,17 @@ fi
                 LDFLAGS="${save_LDFLAGS} -L/opt/local/lib"
                 ;;
         darwin*)
-                                CPPFLAGS="${saved_CPPFLAGS} -I/usr/local/include"
-                LDFLAGS="${save_LDFLAGS} -L/usr/local/lib"
+                                ra_readline_prefix=/usr/local
+                if test "$cross_compiling" = no && command -v brew >/dev/null 2>&1; then
+                  ra_brew_readline=$(brew --prefix readline 2>/dev/null)
+                  if test -n "$ra_brew_readline" &&
+                     test -r "$ra_brew_readline/include/readline/readline.h" &&
+                     test -r "$ra_brew_readline/lib/libreadline.dylib"; then
+                    ra_readline_prefix=$ra_brew_readline
+                  fi
+                fi
+                CPPFLAGS="${saved_CPPFLAGS} -I${ra_readline_prefix}/include"
+                LDFLAGS="${saved_LDFLAGS} -L${ra_readline_prefix}/lib"
                 ;;
         esac
      fi
@@ -5694,7 +5717,17 @@ fi
 
 done
 
-     if test "$ac_cv_found_readline" != no; then
+               ra_builtin_input=no
+     case "$target_os" in
+       darwin*)
+         if test "$ac_cv_have_decl_rl_event_hook" != yes || test "$ac_cv_have_decl_rl_done" != yes; then
+           { printf '%s\n' "$as_me:${as_lineno-$LINENO}: GNU Readline hooks unavailable, using built-in curses input" >&5
+printf '%s\n' "$as_me: GNU Readline hooks unavailable, using built-in curses input" >&6;}
+           ra_builtin_input=yes
+         fi
+         ;;
+     esac
+     if test "$ac_cv_found_readline" != no && test "$ra_builtin_input" = no; then
        V_READLINE="${LDFLAGS} -lreadline"
        V_READLINE_INCLS="${CPPFLAGS} $V_READLINE_INCLS"
 
@@ -5705,7 +5738,8 @@ printf '%s\n' "#define ARGUS_READLINE /**/" >>confdefs.h
        LDFLAGS=$saved_LDFLAGS
        CPPFLAGS=$saved_CPPFLAGS
 
-       ac_fn_c_check_header_compile "$LINENO" "editline/readline.h" "ac_cv_header_editline_readline_h" "$ac_includes_default"
+       if test "$ra_builtin_input" = no; then
+         ac_fn_c_check_header_compile "$LINENO" "editline/readline.h" "ac_cv_header_editline_readline_h" "$ac_includes_default"
 if test "x$ac_cv_header_editline_readline_h" = xyes
 then :
   { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for el_init in -ledit" >&5
@@ -5761,12 +5795,11 @@ fi
 
 fi
 
-
-       if test "$ac_cv_found_el_init" = yes; then
+         if test "$ac_cv_found_el_init" = yes; then
 
 printf '%s\n' "#define ARGUS_EDITLINE /**/" >>confdefs.h
 
-            { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for history_init in -ledit" >&5
+           { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for history_init in -ledit" >&5
 printf %s "checking for history_init in -ledit... " >&6; }
 if test ${ac_cv_lib_edit_history_init+y}
 then :
@@ -5817,12 +5850,13 @@ else case e in #(
 esac
 fi
 
-            if test "$ac_cv_found_history_init" != no; then
+           if test "$ac_cv_found_history_init" != no; then
 
 printf '%s\n' "#define ARGUS_HISTORY /**/" >>confdefs.h
 
-            fi
-            V_READLINE="-ledit"
+           fi
+           V_READLINE="-ledit"
+         fi
        fi
      fi
      echo "readline test finished cppflags ${CPPFLAGS} ldflags ${LDFLAGS} "
@@ -6200,17 +6234,30 @@ printf '%s\n' "#define ARGUS_SASL /**/" >>confdefs.h
    CPPFLAGS="$cmu_saved_CPPFLAGS"
    fi
 
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for egrep -e" >&5
-printf %s "checking for egrep -e... " >&6; }
-if test ${ac_cv_path_EGREP_TRADITIONAL+y}
+
+
+
+
+
+
+
+if test "x$ac_cv_env_PKG_CONFIG_set" != "xset"; then
+	if test -n "$ac_tool_prefix"; then
+  # Extract the first word of "${ac_tool_prefix}pkg-config", so it can be a program name with args.
+set dummy ${ac_tool_prefix}pkg-config; ac_word=$2
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_PKG_CONFIG+y}
 then :
   printf %s "(cached) " >&6
 else case e in #(
-  e) if test -z "$EGREP_TRADITIONAL"; then
-  ac_path_EGREP_TRADITIONAL_found=false
-  # Loop through the user's path and test for each of PROGNAME-LIST
+  e) case $PKG_CONFIG in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_PKG_CONFIG="$PKG_CONFIG" # Let the user override the test with a path.
+  ;;
+  *)
   as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
-for as_dir in $PATH$PATH_SEPARATOR/usr/xpg4/bin
+for as_dir in $PATH
 do
   IFS=$as_save_IFS
   case $as_dir in #(((
@@ -6218,61 +6265,48 @@ do
     */) ;;
     *) as_dir=$as_dir/ ;;
   esac
-    for ac_prog in grep ggrep
-   do
     for ac_exec_ext in '' $ac_executable_extensions; do
-      ac_path_EGREP_TRADITIONAL="$as_dir$ac_prog$ac_exec_ext"
-      as_fn_executable_p "$ac_path_EGREP_TRADITIONAL" || continue
-# Check for GNU ac_path_EGREP_TRADITIONAL and select it if it is found.
-  # Check for GNU $ac_path_EGREP_TRADITIONAL
-case `"$ac_path_EGREP_TRADITIONAL" --version 2>&1` in #(
-*GNU*)
-  ac_cv_path_EGREP_TRADITIONAL="$ac_path_EGREP_TRADITIONAL" ac_path_EGREP_TRADITIONAL_found=:;;
-#(
-*)
-  ac_count=0
-  printf %s 0123456789 >"conftest.in"
-  while :
-  do
-    cat "conftest.in" "conftest.in" >"conftest.tmp"
-    mv "conftest.tmp" "conftest.in"
-    cp "conftest.in" "conftest.nl"
-    printf '%s\n' 'EGREP_TRADITIONAL' >> "conftest.nl"
-    "$ac_path_EGREP_TRADITIONAL" -E 'EGR(EP|AC)_TRADITIONAL$' < "conftest.nl" >"conftest.out" 2>/dev/null || break
-    diff "conftest.out" "conftest.nl" >/dev/null 2>&1 || break
-    as_fn_arith $ac_count + 1 && ac_count=$as_val
-    if test $ac_count -gt ${ac_path_EGREP_TRADITIONAL_max-0}; then
-      # Best one so far, save it but keep looking for a better one
-      ac_cv_path_EGREP_TRADITIONAL="$ac_path_EGREP_TRADITIONAL"
-      ac_path_EGREP_TRADITIONAL_max=$ac_count
-    fi
-    # 10*(2^10) chars as input seems more than enough
-    test $ac_count -gt 10 && break
-  done
-  rm -f conftest.in conftest.tmp conftest.nl conftest.out;;
-esac
-
-      $ac_path_EGREP_TRADITIONAL_found && break 3
-    done
-  done
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_PKG_CONFIG="$as_dir$ac_word$ac_exec_ext"
+    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
   done
 IFS=$as_save_IFS
-  if test -z "$ac_cv_path_EGREP_TRADITIONAL"; then
-    :
-  fi
+
+  ;;
+esac ;;
+esac
+fi
+PKG_CONFIG=$ac_cv_path_PKG_CONFIG
+if test -n "$PKG_CONFIG"; then
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $PKG_CONFIG" >&5
+printf '%s\n' "$PKG_CONFIG" >&6; }
 else
-  ac_cv_path_EGREP_TRADITIONAL=$EGREP_TRADITIONAL
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
 fi
 
-    if test "$ac_cv_path_EGREP_TRADITIONAL"
+
+fi
+if test -z "$ac_cv_path_PKG_CONFIG"; then
+  ac_pt_PKG_CONFIG=$PKG_CONFIG
+  # Extract the first word of "pkg-config", so it can be a program name with args.
+set dummy pkg-config; ac_word=$2
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_ac_pt_PKG_CONFIG+y}
 then :
-  ac_cv_path_EGREP_TRADITIONAL="$ac_cv_path_EGREP_TRADITIONAL -E"
+  printf %s "(cached) " >&6
 else case e in #(
-  e) if test -z "$EGREP_TRADITIONAL"; then
-  ac_path_EGREP_TRADITIONAL_found=false
-  # Loop through the user's path and test for each of PROGNAME-LIST
+  e) case $ac_pt_PKG_CONFIG in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_ac_pt_PKG_CONFIG="$ac_pt_PKG_CONFIG" # Let the user override the test with a path.
+  ;;
+  *)
   as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
-for as_dir in $PATH$PATH_SEPARATOR/usr/xpg4/bin
+for as_dir in $PATH
 do
   IFS=$as_save_IFS
   case $as_dir in #(((
@@ -6280,432 +6314,403 @@ do
     */) ;;
     *) as_dir=$as_dir/ ;;
   esac
-    for ac_prog in egrep
-   do
     for ac_exec_ext in '' $ac_executable_extensions; do
-      ac_path_EGREP_TRADITIONAL="$as_dir$ac_prog$ac_exec_ext"
-      as_fn_executable_p "$ac_path_EGREP_TRADITIONAL" || continue
-# Check for GNU ac_path_EGREP_TRADITIONAL and select it if it is found.
-  # Check for GNU $ac_path_EGREP_TRADITIONAL
-case `"$ac_path_EGREP_TRADITIONAL" --version 2>&1` in #(
-*GNU*)
-  ac_cv_path_EGREP_TRADITIONAL="$ac_path_EGREP_TRADITIONAL" ac_path_EGREP_TRADITIONAL_found=:;;
-#(
-*)
-  ac_count=0
-  printf %s 0123456789 >"conftest.in"
-  while :
-  do
-    cat "conftest.in" "conftest.in" >"conftest.tmp"
-    mv "conftest.tmp" "conftest.in"
-    cp "conftest.in" "conftest.nl"
-    printf '%s\n' 'EGREP_TRADITIONAL' >> "conftest.nl"
-    "$ac_path_EGREP_TRADITIONAL" 'EGR(EP|AC)_TRADITIONAL$' < "conftest.nl" >"conftest.out" 2>/dev/null || break
-    diff "conftest.out" "conftest.nl" >/dev/null 2>&1 || break
-    as_fn_arith $ac_count + 1 && ac_count=$as_val
-    if test $ac_count -gt ${ac_path_EGREP_TRADITIONAL_max-0}; then
-      # Best one so far, save it but keep looking for a better one
-      ac_cv_path_EGREP_TRADITIONAL="$ac_path_EGREP_TRADITIONAL"
-      ac_path_EGREP_TRADITIONAL_max=$ac_count
-    fi
-    # 10*(2^10) chars as input seems more than enough
-    test $ac_count -gt 10 && break
-  done
-  rm -f conftest.in conftest.tmp conftest.nl conftest.out;;
-esac
-
-      $ac_path_EGREP_TRADITIONAL_found && break 3
-    done
-  done
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_ac_pt_PKG_CONFIG="$as_dir$ac_word$ac_exec_ext"
+    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
   done
 IFS=$as_save_IFS
-  if test -z "$ac_cv_path_EGREP_TRADITIONAL"; then
-    as_fn_error $? "no acceptable egrep could be found in $PATH$PATH_SEPARATOR/usr/xpg4/bin" "$LINENO" 5
+
+  ;;
+esac ;;
+esac
+fi
+ac_pt_PKG_CONFIG=$ac_cv_path_ac_pt_PKG_CONFIG
+if test -n "$ac_pt_PKG_CONFIG"; then
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_pt_PKG_CONFIG" >&5
+printf '%s\n' "$ac_pt_PKG_CONFIG" >&6; }
+else
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+fi
+
+  if test "x$ac_pt_PKG_CONFIG" = x; then
+    PKG_CONFIG=""
+  else
+    case $cross_compiling:$ac_tool_warned in
+yes:)
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: WARNING: using cross tools not prefixed with host triplet" >&5
+printf '%s\n' "$as_me: WARNING: using cross tools not prefixed with host triplet" >&2;}
+ac_tool_warned=yes ;;
+esac
+    PKG_CONFIG=$ac_pt_PKG_CONFIG
   fi
 else
-  ac_cv_path_EGREP_TRADITIONAL=$EGREP_TRADITIONAL
+  PKG_CONFIG="$ac_cv_path_PKG_CONFIG"
 fi
- ;;
-esac
-fi ;;
-esac
+
 fi
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_path_EGREP_TRADITIONAL" >&5
-printf '%s\n' "$ac_cv_path_EGREP_TRADITIONAL" >&6; }
- EGREP_TRADITIONAL=$ac_cv_path_EGREP_TRADITIONAL
+if test -n "$PKG_CONFIG"; then
+	_pkg_min_version=0.9.0
+	{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking pkg-config is at least version $_pkg_min_version" >&5
+printf %s "checking pkg-config is at least version $_pkg_min_version... " >&6; }
+	if $PKG_CONFIG --atleast-pkgconfig-version $_pkg_min_version; then
+		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf '%s\n' "yes" >&6; }
+	else
+		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+		PKG_CONFIG=""
+	fi
+fi
 
 
 # Check whether --with-mysql was given.
 if test ${with_mysql+y}
 then :
-  withval=$with_mysql; with_mysql="$withval"
+  withval=$with_mysql;
+else case e in #(
+  e) with_mysql=auto ;;
+esac
 fi
 
 
-MYSQL_INCLS=""
-MYSQL_LDFLAGS=""
-ARGUS_MYSQL=""
-ARGUS_MYSQL_MAKEFILE=no
-
-   if test "$with_mysql" != no; then
-      saved_CPPFLAGS=$CPPFLAGS
-      saved_LDFLAGS=$LDFLAGS
-      saved_LIBS=$LIBS
-
-      case "$target_cpu" in
-         x86_64)
-            clib="lib64 lib"
-            ;;
-         *)
-            clib="lib"
-            ;;
-      esac
-
-      if test -n "$with_mysql"; then
-         for dir in ${with_mysql}; do
-            for cdir in $clib; do
-               if test "$ac_cv_found_mysql" != yes; then
-                  unset ac_cv_header_mysql_h
-                  unset ac_cv_lib_mysqlclient_mysql_init
-                  unset ac_cv_lib_mysqlclient_r_mysql_init
-
-                  if test -d $dir/$cdir/mysql; then
-                     ac_cv_mysql_where_lib=$dir/$cdir/mysql
-                  else
-                     if test -d $dir/$cdir; then
-                        ac_cv_mysql_where_lib=$dir/$cdir
-                     fi
-                  fi
-
-                  if test -f $dir/include/mysql/mysql.h; then
-                     ac_cv_mysql_where_inc=$dir/include/mysql
-                  else
-                     if test -f $dir/include/mysql.h; then
-                        ac_cv_mysql_where_inc=$dir/include
-                     fi
-                  fi
-
-                  if test -f $ac_cv_mysql_where_inc/mysql.h; then
-                     MYSQL_INCLS="-I$ac_cv_mysql_where_inc"
-                     MYSQL_LDFLAGS="-L$ac_cv_mysql_where_lib"
-                     CPPFLAGS="${saved_CPPFLAGS} ${MYSQL_INCLS}"
-                     LDFLAGS="${saved_LDFLAGS} ${MYSQL_LDFLAGS}"
-
-                     ac_fn_c_check_header_compile "$LINENO" "mysql.h" "ac_cv_header_mysql_h" "$ac_includes_default"
-if test "x$ac_cv_header_mysql_h" = xyes
+   MYSQL_INCLS=
+   MYSQL_LDFLAGS=
+   ARGUS_MYSQL_MAKEFILE=no
+   if test "x$with_mysql" != xno
 then :
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for mysql_init in -lmysqlclient_r" >&5
-printf %s "checking for mysql_init in -lmysqlclient_r... " >&6; }
-if test ${ac_cv_lib_mysqlclient_r_mysql_init+y}
+
+      case $with_mysql in #(
+  auto|yes) :
+
+            for ac_prog in mysql_config mariadb_config
+do
+  # Extract the first word of "$ac_prog", so it can be a program name with args.
+set dummy $ac_prog; ac_word=$2
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_MYSQL_CONFIG+y}
 then :
   printf %s "(cached) " >&6
 else case e in #(
-  e) ac_check_lib_save_LIBS=$LIBS
-LIBS="-lmysqlclient_r  $LIBS"
-cat confdefs.h - <<_ACEOF >conftest.$ac_ext
-/* end confdefs.h.  */
+  e) case $MYSQL_CONFIG in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_MYSQL_CONFIG="$MYSQL_CONFIG" # Let the user override the test with a path.
+  ;;
+  *)
+  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
+for as_dir in $PATH
+do
+  IFS=$as_save_IFS
+  case $as_dir in #(((
+    '') as_dir=./ ;;
+    */) ;;
+    *) as_dir=$as_dir/ ;;
+  esac
+    for ac_exec_ext in '' $ac_executable_extensions; do
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_MYSQL_CONFIG="$as_dir$ac_word$ac_exec_ext"
+    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
+  done
+IFS=$as_save_IFS
 
-/* Override any GCC internal prototype to avoid an error.
-   Use char because int might match the return type of a GCC
-   builtin and then its argument prototype would still apply.
-   The 'extern "C"' is for builds by C++ compilers;
-   although this is not generally supported in C code supporting it here
-   has little cost and some practical benefit (sr 110532).  */
-#ifdef __cplusplus
-extern "C"
-#endif
-char mysql_init (void);
-int
-main (void)
-{
-return mysql_init ();
-  ;
-  return 0;
-}
-_ACEOF
-if ac_fn_c_try_link "$LINENO"
-then :
-  ac_cv_lib_mysqlclient_r_mysql_init=yes
-else case e in #(
-  e) ac_cv_lib_mysqlclient_r_mysql_init=no ;;
+  ;;
+esac ;;
 esac
 fi
-rm -f core conftest.err conftest.$ac_objext conftest.beam \
-    conftest$ac_exeext conftest.$ac_ext
-LIBS=$ac_check_lib_save_LIBS ;;
-esac
-fi
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_mysqlclient_r_mysql_init" >&5
-printf '%s\n' "$ac_cv_lib_mysqlclient_r_mysql_init" >&6; }
-if test "x$ac_cv_lib_mysqlclient_r_mysql_init" = xyes
-then :
-  ac_cv_found_mysql=yes
-else case e in #(
-  e) { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for mysql_init in -lmysqlclient" >&5
-printf %s "checking for mysql_init in -lmysqlclient... " >&6; }
-if test ${ac_cv_lib_mysqlclient_mysql_init+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) ac_check_lib_save_LIBS=$LIBS
-LIBS="-lmysqlclient  $LIBS"
-cat confdefs.h - <<_ACEOF >conftest.$ac_ext
-/* end confdefs.h.  */
-
-/* Override any GCC internal prototype to avoid an error.
-   Use char because int might match the return type of a GCC
-   builtin and then its argument prototype would still apply.
-   The 'extern "C"' is for builds by C++ compilers;
-   although this is not generally supported in C code supporting it here
-   has little cost and some practical benefit (sr 110532).  */
-#ifdef __cplusplus
-extern "C"
-#endif
-char mysql_init (void);
-int
-main (void)
-{
-return mysql_init ();
-  ;
-  return 0;
-}
-_ACEOF
-if ac_fn_c_try_link "$LINENO"
-then :
-  ac_cv_lib_mysqlclient_mysql_init=yes
-else case e in #(
-  e) ac_cv_lib_mysqlclient_mysql_init=no ;;
-esac
-fi
-rm -f core conftest.err conftest.$ac_objext conftest.beam \
-    conftest$ac_exeext conftest.$ac_ext
-LIBS=$ac_check_lib_save_LIBS ;;
-esac
-fi
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_mysqlclient_mysql_init" >&5
-printf '%s\n' "$ac_cv_lib_mysqlclient_mysql_init" >&6; }
-if test "x$ac_cv_lib_mysqlclient_mysql_init" = xyes
-then :
-  ac_cv_found_mysql=yes
-else case e in #(
-  e) ac_cv_found_mysql=no ;;
-esac
-fi
- ;;
-esac
-fi
-
-else case e in #(
-  e) ac_cv_found_mysql=no ;;
-esac
+MYSQL_CONFIG=$ac_cv_path_MYSQL_CONFIG
+if test -n "$MYSQL_CONFIG"; then
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $MYSQL_CONFIG" >&5
+printf '%s\n' "$MYSQL_CONFIG" >&6; }
+else
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
 fi
 
 
-                     CPPFLAGS="${saved_CPPFLAGS}"
-                     LDFLAGS="${saved_LDFLAGS}"
-                  fi
-               fi
-            done
-         done
-      else
-         for dir in /usr /usr/local /usr/local/mysql /usr/mysql; do
-            for cdir in $clib; do
-               if test "$ac_cv_found_mysql" != yes; then
-                  unset ac_cv_header_mysql_h
-                  unset ac_cv_lib_mysqlclient_mysql_init
-                  unset ac_cv_lib_mysqlclient_r_mysql_init
+  test -n "$MYSQL_CONFIG" && break
+done
 
-                  if test -d $dir/$cdir/mysql; then
-                     ac_cv_mysql_where_lib=$dir/$cdir/mysql
-                  else
-                     if test -d $dir/$cdir; then
-                        ac_cv_mysql_where_lib=$dir/$cdir
-                     fi
-                  fi
+            mysql_prefixes="/usr /usr/local /usr/local/mysql /usr/mysql /opt/homebrew /opt/homebrew/opt/mysql-client /usr/local/opt/mysql-client"
+          ;; #(
+  *) :
 
-                  if test -f $dir/include/mysql/mysql.h; then
-                     ac_cv_mysql_where_inc=$dir/include/mysql
-                  else
-                     if test -f $dir/include/mysql.h; then
-                        ac_cv_mysql_where_inc=$dir/include
-                     fi
-                  fi
-
-                  if test -f $ac_cv_mysql_where_inc/mysql.h; then
-                     MYSQL_INCLS="-I$ac_cv_mysql_where_inc"
-                     MYSQL_LDFLAGS="-L$ac_cv_mysql_where_lib"
-                     CPPFLAGS="${saved_CPPFLAGS} ${MYSQL_INCLS}"
-                     LDFLAGS="${saved_LDFLAGS} ${MYSQL_LDFLAGS}"
-
-                     ac_fn_c_check_header_compile "$LINENO" "mysql.h" "ac_cv_header_mysql_h" "$ac_includes_default"
-if test "x$ac_cv_header_mysql_h" = xyes
-then :
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for mysql_init in -lmysqlclient_r" >&5
-printf %s "checking for mysql_init in -lmysqlclient_r... " >&6; }
-if test ${ac_cv_lib_mysqlclient_r_mysql_init+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) ac_check_lib_save_LIBS=$LIBS
-LIBS="-lmysqlclient_r  $LIBS"
-cat confdefs.h - <<_ACEOF >conftest.$ac_ext
-/* end confdefs.h.  */
-
-/* Override any GCC internal prototype to avoid an error.
-   Use char because int might match the return type of a GCC
-   builtin and then its argument prototype would still apply.
-   The 'extern "C"' is for builds by C++ compilers;
-   although this is not generally supported in C code supporting it here
-   has little cost and some practical benefit (sr 110532).  */
-#ifdef __cplusplus
-extern "C"
-#endif
-char mysql_init (void);
-int
-main (void)
-{
-return mysql_init ();
-  ;
-  return 0;
-}
-_ACEOF
-if ac_fn_c_try_link "$LINENO"
-then :
-  ac_cv_lib_mysqlclient_r_mysql_init=yes
-else case e in #(
-  e) ac_cv_lib_mysqlclient_r_mysql_init=no ;;
+            mysql_prefixes=$with_mysql
+            MYSQL_CONFIG="$with_mysql/bin/mysql_config"
+            test -x "$MYSQL_CONFIG" || MYSQL_CONFIG="$with_mysql/bin/mariadb_config"
+          ;;
 esac
-fi
-rm -f core conftest.err conftest.$ac_objext conftest.beam \
-    conftest$ac_exeext conftest.$ac_ext
-LIBS=$ac_check_lib_save_LIBS ;;
-esac
-fi
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_mysqlclient_r_mysql_init" >&5
-printf '%s\n' "$ac_cv_lib_mysqlclient_r_mysql_init" >&6; }
-if test "x$ac_cv_lib_mysqlclient_r_mysql_init" = xyes
-then :
-  ac_cv_found_mysql=yes
-else case e in #(
-  e) { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for mysql_init in -lmysqlclient" >&5
-printf %s "checking for mysql_init in -lmysqlclient... " >&6; }
-if test ${ac_cv_lib_mysqlclient_mysql_init+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) ac_check_lib_save_LIBS=$LIBS
-LIBS="-lmysqlclient  $LIBS"
-cat confdefs.h - <<_ACEOF >conftest.$ac_ext
-/* end confdefs.h.  */
 
-/* Override any GCC internal prototype to avoid an error.
-   Use char because int might match the return type of a GCC
-   builtin and then its argument prototype would still apply.
-   The 'extern "C"' is for builds by C++ compilers;
-   although this is not generally supported in C code supporting it here
-   has little cost and some practical benefit (sr 110532).  */
-#ifdef __cplusplus
-extern "C"
-#endif
-char mysql_init (void);
-int
-main (void)
-{
-return mysql_init ();
-  ;
-  return 0;
-}
-_ACEOF
-if ac_fn_c_try_link "$LINENO"
-then :
-  ac_cv_lib_mysqlclient_mysql_init=yes
-else case e in #(
-  e) ac_cv_lib_mysqlclient_mysql_init=no ;;
-esac
-fi
-rm -f core conftest.err conftest.$ac_objext conftest.beam \
-    conftest$ac_exeext conftest.$ac_ext
-LIBS=$ac_check_lib_save_LIBS ;;
-esac
-fi
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_mysqlclient_mysql_init" >&5
-printf '%s\n' "$ac_cv_lib_mysqlclient_mysql_init" >&6; }
-if test "x$ac_cv_lib_mysqlclient_mysql_init" = xyes
-then :
-  ac_cv_found_mysql=yes
-else case e in #(
-  e) ac_cv_found_mysql=no ;;
-esac
-fi
- ;;
-esac
-fi
-
-else case e in #(
-  e) ac_cv_found_mysql=no ;;
-esac
-fi
-
-
-                     CPPFLAGS="${saved_CPPFLAGS}"
-                     LDFLAGS="${saved_LDFLAGS}"
-                  fi
-               fi
-            done
-         done
-      fi
-
-      if test "$ac_cv_found_mysql" = yes; then
-         LIBS="$saved_LIBS"
-         LDFLAGS="$saved_LDFLAGS"
-         CPPFLAGS="$saved_CPPFLAGS"
-
-         if test "$ac_cv_lib_mysqlclient_r_mysql_init" = yes; then
-            MYSQL_LDFLAGS="$MYSQL_LDFLAGS -lmysqlclient_r"
-         else
-            if test "$ac_cv_lib_mysqlclient_mysql_init" = yes; then
-               MYSQL_LDFLAGS="$MYSQL_LDFLAGS -lmysqlclient"
-            fi
-         fi
-
-         { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for my_bool in $ac_cv_mysql_where_inc/mysql.h" >&5
-printf %s "checking for my_bool in $ac_cv_mysql_where_inc/mysql.h... " >&6; }
+      # A helper or header alone is not enough. Check the flags together
+      # without adding a dependency on the client library to ordinary ra.
+      save_CPPFLAGS=$CPPFLAGS
+      save_LIBS=$LIBS
+      argus_check_mysql () {
+         CPPFLAGS="$save_CPPFLAGS $MYSQL_INCLS"
+         LIBS="$MYSQL_LDFLAGS $save_LIBS"
          cat confdefs.h - <<_ACEOF >conftest.$ac_ext
 /* end confdefs.h.  */
-#include <$ac_cv_mysql_where_inc/mysql.h>
 
+            #include <mysql.h>
+            #include <mysqld_error.h>
+
+int
+main (void)
+{
+mysql_close(mysql_init(0));
+  ;
+  return 0;
+}
 _ACEOF
-if (eval "$ac_cpp conftest.$ac_ext") 2>&5 |
-  $EGREP_TRADITIONAL "my_bool" >/dev/null 2>&1
+if ac_fn_c_try_link "$LINENO"
 then :
-  MYSQL_MY_BOOL_AVAILABLE=yes
+  ARGUS_MYSQL_MAKEFILE=yes
 fi
-rm -rf conftest*
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+      }
+      { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for MySQL or MariaDB client headers and library" >&5
+printf %s "checking for MySQL or MariaDB client headers and library... " >&6; }
+      if test -x "$MYSQL_CONFIG" &&
+             MYSQL_INCLS=$("$MYSQL_CONFIG" --include) &&
+             MYSQL_LDFLAGS=$("$MYSQL_CONFIG" --libs)
+then :
+  argus_check_mysql
+fi
+      if test "$ARGUS_MYSQL_MAKEFILE" = no && test -n "$PKG_CONFIG" &&
+             { test "$with_mysql" = auto || test "$with_mysql" = yes; }
+then :
 
+         for module in mysqlclient libmariadb mariadb; do
+            "$PKG_CONFIG" --exists "$module" || continue
+            MYSQL_INCLS=$("$PKG_CONFIG" --cflags "$module")
+            MYSQL_LDFLAGS=$("$PKG_CONFIG" --libs "$module")
+            argus_check_mysql
+            test "$ARGUS_MYSQL_MAKEFILE" = yes && break
+         done
 
-         if test "$MYSQL_BOOL_AVAILABLE" = yes; then
-
-printf '%s\n' "#define HAVE_MYSQL_MY_BOOL /**/" >>confdefs.h
-
-            { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
-printf '%s\n' "yes" >&6; }
-         else
-            { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf '%s\n' "no" >&6; }
-         fi
-
-         ARGUS_MYSQL_MAKEFILE=yes
-         ARGUS_MYSQL="ramysql rahosts"
-
-
+fi
+      # Older installations and explicit prefixes may have no metadata.
+      for dir in $mysql_prefixes; do
+         test "$ARGUS_MYSQL_MAKEFILE" = yes && break
+         for inc in "$dir/include/mysql" "$dir/include/mariadb" "$dir/include"; do
+            test -f "$inc/mysql.h" || continue
+            MYSQL_INCLS="-I$inc"
+            mysql_libdirs=
+            for subdir in lib64/mysql lib/mysql lib64 lib; do
+               if test -d "$dir/$subdir"; then
+                  mysql_libdirs="$mysql_libdirs -L$dir/$subdir"
+               fi
+            done
+            for client in mysqlclient mariadb mysqlclient_r; do
+               MYSQL_LDFLAGS="$mysql_libdirs -l$client"
+               argus_check_mysql
+               test "$ARGUS_MYSQL_MAKEFILE" = yes && break 2
+            done
+         done
+      done
+      { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ARGUS_MYSQL_MAKEFILE" >&5
+printf '%s\n' "$ARGUS_MYSQL_MAKEFILE" >&6; }
+      if test "$ARGUS_MYSQL_MAKEFILE" = yes
+then :
 
 
 printf '%s\n' "#define ARGUS_MYSQL /**/" >>confdefs.h
 
-      else
-         echo checking for mysql... no
-      fi
-   fi
+         ac_fn_c_check_type "$LINENO" "my_bool" "ac_cv_type_my_bool" "#include <mysql.h>
+"
+if test "x$ac_cv_type_my_bool" = xyes
+then :
+
+printf '%s\n' "#define HAVE_MYSQL_MY_BOOL /**/" >>confdefs.h
+
+fi
+
+
+else case e in #(
+  e)
+         MYSQL_INCLS=
+         MYSQL_LDFLAGS=
+         if test "$with_mysql" != auto
+then :
+  as_fn_error $? "MySQL requested but MySQL/MariaDB client headers and library were not found" "$LINENO" 5
+fi
+       ;;
+esac
+fi
+      CPPFLAGS=$save_CPPFLAGS
+      LIBS=$save_LIBS
+
+fi
+
+
+
+
+
+
+# Check whether --with-postgresql was given.
+if test ${with_postgresql+y}
+then :
+  withval=$with_postgresql;
+else case e in #(
+  e) with_postgresql=auto ;;
+esac
+fi
+
+
+   PG_INCLS=
+   PG_LIBS=
+   PG_OBJECTS=
+   have_postgresql=no
+   if test "x$with_postgresql" != xno
+then :
+
+      case $with_postgresql in #(
+  auto|yes) :
+
+            # Extract the first word of "pg_config", so it can be a program name with args.
+set dummy pg_config; ac_word=$2
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
+printf %s "checking for $ac_word... " >&6; }
+if test ${ac_cv_path_PG_CONFIG+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) case $PG_CONFIG in
+  [\\/]* | ?:[\\/]*)
+  ac_cv_path_PG_CONFIG="$PG_CONFIG" # Let the user override the test with a path.
+  ;;
+  *)
+  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
+for as_dir in $PATH
+do
+  IFS=$as_save_IFS
+  case $as_dir in #(((
+    '') as_dir=./ ;;
+    */) ;;
+    *) as_dir=$as_dir/ ;;
+  esac
+    for ac_exec_ext in '' $ac_executable_extensions; do
+  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
+    ac_cv_path_PG_CONFIG="$as_dir$ac_word$ac_exec_ext"
+    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
+    break 2
+  fi
+done
+  done
+IFS=$as_save_IFS
+
+  ;;
+esac ;;
+esac
+fi
+PG_CONFIG=$ac_cv_path_PG_CONFIG
+if test -n "$PG_CONFIG"; then
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $PG_CONFIG" >&5
+printf '%s\n' "$PG_CONFIG" >&6; }
+else
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+fi
+
+
+            pg_candidates="config pkg-config default /usr /usr/local /opt/homebrew/opt/libpq /usr/local/opt/libpq"
+          ;; #(
+  *) :
+
+            PG_CONFIG="$with_postgresql/bin/pg_config"
+            pg_candidates="config $with_postgresql"
+          ;;
+esac
+      save_CPPFLAGS=$CPPFLAGS
+      save_LIBS=$LIBS
+      { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for libpq with single-row queries" >&5
+printf %s "checking for libpq with single-row queries... " >&6; }
+      for dir in $pg_candidates; do
+         case "$dir" in
+            config)
+               test -x "$PG_CONFIG" || continue
+               pg_inc=$("$PG_CONFIG" --includedir) && pg_lib=$("$PG_CONFIG" --libdir) || continue
+               PG_INCLS="-I$pg_inc"
+               PG_LIBS="-L$pg_lib -lpq"
+               ;;
+            pkg-config)
+               test -n "$PKG_CONFIG" && "$PKG_CONFIG" --exists libpq || continue
+               PG_INCLS=$("$PKG_CONFIG" --cflags libpq)
+               PG_LIBS=$("$PKG_CONFIG" --libs libpq)
+               ;;
+            default) PG_INCLS=; PG_LIBS="-lpq" ;;
+            *)
+               test -f "$dir/include/libpq-fe.h" || test -f "$dir/include/postgresql/libpq-fe.h" || continue
+               PG_INCLS="-I$dir/include -I$dir/include/postgresql"
+               PG_LIBS="-L$dir/lib -lpq"
+               test ! -d "$dir/lib64" || PG_LIBS="-L$dir/lib64 $PG_LIBS"
+               ;;
+         esac
+         CPPFLAGS="$save_CPPFLAGS $PG_INCLS"
+         LIBS="$PG_LIBS $save_LIBS"
+         cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+#include <libpq-fe.h>
+int
+main (void)
+{
+return PQsetSingleRowMode((PGconn *)0);
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  have_postgresql=yes; break
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+      done
+      { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $have_postgresql" >&5
+printf '%s\n' "$have_postgresql" >&6; }
+      CPPFLAGS=$save_CPPFLAGS
+      LIBS=$save_LIBS
+      if test "$have_postgresql" = yes
+then :
+
+
+printf '%s\n' "#define ARGUS_POSTGRESQL 1" >>confdefs.h
+
+         PG_OBJECTS=argus_db_pg.o
+
+else case e in #(
+  e)
+         PG_INCLS=
+         PG_LIBS=
+         if test "$with_postgresql" != auto
+then :
+  as_fn_error $? "PostgreSQL requested but libpq headers and library with single-row support were not found" "$LINENO" 5
+fi
+       ;;
+esac
+fi
+
+fi
+
+
+
+
+ARGUS_SQL_DIRS=
+if test "$ARGUS_MYSQL_MAKEFILE" = yes
+then :
+  ARGUS_SQL_DIRS="ramysql rahosts"
+elif test "$have_postgresql" = yes
+then :
+  ARGUS_SQL_DIRS=ramysql
+fi
 
 
        for ac_header in zlib.h
@@ -11349,138 +11354,6 @@ fi
 
 
 
-
-
-
-
-
-if test "x$ac_cv_env_PKG_CONFIG_set" != "xset"; then
-	if test -n "$ac_tool_prefix"; then
-  # Extract the first word of "${ac_tool_prefix}pkg-config", so it can be a program name with args.
-set dummy ${ac_tool_prefix}pkg-config; ac_word=$2
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
-printf %s "checking for $ac_word... " >&6; }
-if test ${ac_cv_path_PKG_CONFIG+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) case $PKG_CONFIG in
-  [\\/]* | ?:[\\/]*)
-  ac_cv_path_PKG_CONFIG="$PKG_CONFIG" # Let the user override the test with a path.
-  ;;
-  *)
-  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
-for as_dir in $PATH
-do
-  IFS=$as_save_IFS
-  case $as_dir in #(((
-    '') as_dir=./ ;;
-    */) ;;
-    *) as_dir=$as_dir/ ;;
-  esac
-    for ac_exec_ext in '' $ac_executable_extensions; do
-  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
-    ac_cv_path_PKG_CONFIG="$as_dir$ac_word$ac_exec_ext"
-    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
-    break 2
-  fi
-done
-  done
-IFS=$as_save_IFS
-
-  ;;
-esac ;;
-esac
-fi
-PKG_CONFIG=$ac_cv_path_PKG_CONFIG
-if test -n "$PKG_CONFIG"; then
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $PKG_CONFIG" >&5
-printf '%s\n' "$PKG_CONFIG" >&6; }
-else
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf '%s\n' "no" >&6; }
-fi
-
-
-fi
-if test -z "$ac_cv_path_PKG_CONFIG"; then
-  ac_pt_PKG_CONFIG=$PKG_CONFIG
-  # Extract the first word of "pkg-config", so it can be a program name with args.
-set dummy pkg-config; ac_word=$2
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
-printf %s "checking for $ac_word... " >&6; }
-if test ${ac_cv_path_ac_pt_PKG_CONFIG+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) case $ac_pt_PKG_CONFIG in
-  [\\/]* | ?:[\\/]*)
-  ac_cv_path_ac_pt_PKG_CONFIG="$ac_pt_PKG_CONFIG" # Let the user override the test with a path.
-  ;;
-  *)
-  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
-for as_dir in $PATH
-do
-  IFS=$as_save_IFS
-  case $as_dir in #(((
-    '') as_dir=./ ;;
-    */) ;;
-    *) as_dir=$as_dir/ ;;
-  esac
-    for ac_exec_ext in '' $ac_executable_extensions; do
-  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
-    ac_cv_path_ac_pt_PKG_CONFIG="$as_dir$ac_word$ac_exec_ext"
-    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
-    break 2
-  fi
-done
-  done
-IFS=$as_save_IFS
-
-  ;;
-esac ;;
-esac
-fi
-ac_pt_PKG_CONFIG=$ac_cv_path_ac_pt_PKG_CONFIG
-if test -n "$ac_pt_PKG_CONFIG"; then
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_pt_PKG_CONFIG" >&5
-printf '%s\n' "$ac_pt_PKG_CONFIG" >&6; }
-else
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf '%s\n' "no" >&6; }
-fi
-
-  if test "x$ac_pt_PKG_CONFIG" = x; then
-    PKG_CONFIG=""
-  else
-    case $cross_compiling:$ac_tool_warned in
-yes:)
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: WARNING: using cross tools not prefixed with host triplet" >&5
-printf '%s\n' "$as_me: WARNING: using cross tools not prefixed with host triplet" >&2;}
-ac_tool_warned=yes ;;
-esac
-    PKG_CONFIG=$ac_pt_PKG_CONFIG
-  fi
-else
-  PKG_CONFIG="$ac_cv_path_PKG_CONFIG"
-fi
-
-fi
-if test -n "$PKG_CONFIG"; then
-	_pkg_min_version=0.9.0
-	{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking pkg-config is at least version $_pkg_min_version" >&5
-printf %s "checking pkg-config is at least version $_pkg_min_version... " >&6; }
-	if $PKG_CONFIG --atleast-pkgconfig-version $_pkg_min_version; then
-		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
-printf '%s\n' "yes" >&6; }
-	else
-		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf '%s\n' "no" >&6; }
-		PKG_CONFIG=""
-	fi
-fi
-
-
 # Check whether --with-libmaxminddb was given.
 if test ${with_libmaxminddb+y}
 then :
@@ -11897,139 +11770,6 @@ fi
 V_INCLS_EXAMPLES=`echo $V_INCLS | sed -e 's/\.\./..\/../'`
 
 # from https://www.freedesktop.org/software/systemd/man/daemon.html
-
-
-
-
-
-
-
-
-if test "x$ac_cv_env_PKG_CONFIG_set" != "xset"; then
-	if test -n "$ac_tool_prefix"; then
-  # Extract the first word of "${ac_tool_prefix}pkg-config", so it can be a program name with args.
-set dummy ${ac_tool_prefix}pkg-config; ac_word=$2
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
-printf %s "checking for $ac_word... " >&6; }
-if test ${ac_cv_path_PKG_CONFIG+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) case $PKG_CONFIG in
-  [\\/]* | ?:[\\/]*)
-  ac_cv_path_PKG_CONFIG="$PKG_CONFIG" # Let the user override the test with a path.
-  ;;
-  *)
-  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
-for as_dir in $PATH
-do
-  IFS=$as_save_IFS
-  case $as_dir in #(((
-    '') as_dir=./ ;;
-    */) ;;
-    *) as_dir=$as_dir/ ;;
-  esac
-    for ac_exec_ext in '' $ac_executable_extensions; do
-  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
-    ac_cv_path_PKG_CONFIG="$as_dir$ac_word$ac_exec_ext"
-    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
-    break 2
-  fi
-done
-  done
-IFS=$as_save_IFS
-
-  ;;
-esac ;;
-esac
-fi
-PKG_CONFIG=$ac_cv_path_PKG_CONFIG
-if test -n "$PKG_CONFIG"; then
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $PKG_CONFIG" >&5
-printf '%s\n' "$PKG_CONFIG" >&6; }
-else
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf '%s\n' "no" >&6; }
-fi
-
-
-fi
-if test -z "$ac_cv_path_PKG_CONFIG"; then
-  ac_pt_PKG_CONFIG=$PKG_CONFIG
-  # Extract the first word of "pkg-config", so it can be a program name with args.
-set dummy pkg-config; ac_word=$2
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for $ac_word" >&5
-printf %s "checking for $ac_word... " >&6; }
-if test ${ac_cv_path_ac_pt_PKG_CONFIG+y}
-then :
-  printf %s "(cached) " >&6
-else case e in #(
-  e) case $ac_pt_PKG_CONFIG in
-  [\\/]* | ?:[\\/]*)
-  ac_cv_path_ac_pt_PKG_CONFIG="$ac_pt_PKG_CONFIG" # Let the user override the test with a path.
-  ;;
-  *)
-  as_save_IFS=$IFS; IFS=$PATH_SEPARATOR
-for as_dir in $PATH
-do
-  IFS=$as_save_IFS
-  case $as_dir in #(((
-    '') as_dir=./ ;;
-    */) ;;
-    *) as_dir=$as_dir/ ;;
-  esac
-    for ac_exec_ext in '' $ac_executable_extensions; do
-  if as_fn_executable_p "$as_dir$ac_word$ac_exec_ext"; then
-    ac_cv_path_ac_pt_PKG_CONFIG="$as_dir$ac_word$ac_exec_ext"
-    printf '%s\n' "$as_me:${as_lineno-$LINENO}: found $as_dir$ac_word$ac_exec_ext" >&5
-    break 2
-  fi
-done
-  done
-IFS=$as_save_IFS
-
-  ;;
-esac ;;
-esac
-fi
-ac_pt_PKG_CONFIG=$ac_cv_path_ac_pt_PKG_CONFIG
-if test -n "$ac_pt_PKG_CONFIG"; then
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_pt_PKG_CONFIG" >&5
-printf '%s\n' "$ac_pt_PKG_CONFIG" >&6; }
-else
-  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf '%s\n' "no" >&6; }
-fi
-
-  if test "x$ac_pt_PKG_CONFIG" = x; then
-    PKG_CONFIG=""
-  else
-    case $cross_compiling:$ac_tool_warned in
-yes:)
-{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: WARNING: using cross tools not prefixed with host triplet" >&5
-printf '%s\n' "$as_me: WARNING: using cross tools not prefixed with host triplet" >&2;}
-ac_tool_warned=yes ;;
-esac
-    PKG_CONFIG=$ac_pt_PKG_CONFIG
-  fi
-else
-  PKG_CONFIG="$ac_cv_path_PKG_CONFIG"
-fi
-
-fi
-if test -n "$PKG_CONFIG"; then
-	_pkg_min_version=0.9.0
-	{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking pkg-config is at least version $_pkg_min_version" >&5
-printf %s "checking pkg-config is at least version $_pkg_min_version... " >&6; }
-	if $PKG_CONFIG --atleast-pkgconfig-version $_pkg_min_version; then
-		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
-printf '%s\n' "yes" >&6; }
-	else
-		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf '%s\n' "no" >&6; }
-		PKG_CONFIG=""
-	fi
-fi
 
 if test -d "/usr/lib/systemd"; then
   if test -n "$PKG_CONFIG"; then
@@ -13347,9 +13087,14 @@ then :
   ac_config_files="$ac_config_files ./examples/Makefile ./examples/rabehave/Makefile ./examples/raconvert/Makefile ./examples/radbase/Makefile ./examples/radecode/Makefile ./examples/radns/Makefile ./examples/radump/Makefile ./examples/radsrs/Makefile ./examples/raevent/Makefile ./examples/rafilter/Makefile ./examples/ragraph/Makefile ./examples/ragrep/Makefile ./examples/rahisto/Makefile ./examples/ralabel/Makefile"
 
 
+   if test -n "$ARGUS_SQL_DIRS"
+then :
+  ac_config_files="$ac_config_files ./examples/ramysql/Makefile"
+
+fi
    if test "$ARGUS_MYSQL_MAKEFILE" != no
 then :
-  ac_config_files="$ac_config_files ./examples/ramysql/Makefile ./examples/rahosts/Makefile"
+  ac_config_files="$ac_config_files ./examples/rahosts/Makefile"
 
 
 fi
@@ -14674,6 +14419,22 @@ if test -n "$ac_unrecognized_opts" && test "$enable_option_checking" != no; then
 printf '%s\n' "$as_me: WARNING: unrecognized options: $ac_unrecognized_opts" >&2;}
 fi
 
+
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: SQL drivers: MySQL/MariaDB=$ARGUS_MYSQL_MAKEFILE PostgreSQL=$have_postgresql" >&5
+printf '%s\n' "$as_me: SQL drivers: MySQL/MariaDB=$ARGUS_MYSQL_MAKEFILE PostgreSQL=$have_postgresql" >&6;}
+if test "$with_examples" = no
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: Skipping rasql programs because examples are disabled" >&5
+printf '%s\n' "$as_me: Skipping rasql programs because examples are disabled" >&6;}
+elif test -z "$ARGUS_SQL_DIRS"
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: Skipping rasql programs because no SQL driver is enabled" >&5
+printf '%s\n' "$as_me: Skipping rasql programs because no SQL driver is enabled" >&6;}
+elif test "$ARGUS_MYSQL_MAKEFILE" = no
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: Skipping MySQL-only programs including rasqlcheckconf" >&5
+printf '%s\n' "$as_me: Skipping MySQL-only programs including rasqlcheckconf" >&6;}
+fi
 
 if test -f .devel ; then
 	make depend

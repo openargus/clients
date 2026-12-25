@@ -25,6 +25,23 @@ data from an \fIargus-data\fP source, and selects records that include IP addres
 specified by the \fBaddress.spec\fP file.  This program provides high performance
 address matching for any number of addresses.
 
+.SH ENDPOINT LOCALITY
+Set \fBRALABEL_LOCALITY=yes\fP in the classifier file given to \fB\-f\fP.
+Point \fBRALABEL_LOCALITY_FILE\fP at the site's address-to-score rules.
+The classifier writes both endpoint scores on eligible flows. An unscored side
+defaults to 2 if no rule matches, including when no locality file is supplied.
+By default, the classifier fills only missing endpoints; a stored zero is a score.
+Set \fBRALABEL_LOCALITY_OVERWRITE=yes\fP in the locality file to replace
+existing scores for addresses the classifier can resolve.
+.PP
+To select the names printed for these scores, use \fBRA_LOCALITY_DISPLAY\fP
+in the reader's \fBrarc\fP. For example:
+.nf
+ralabel \-X \-f ralabel.conf \-r input.argus \-w labeled.argus
+ra \-X \-o RA_LOCALITY_DISPLAY=sensor \-r labeled.argus \-s 'sloc,dloc,sloc::%s,dloc::%s'
+.fi
+Use \fBsite\fP for the historical names. Neither display choice changes the scores.
+
 .SH RALABEL ADDRESS SPECIFICATION
 Ralabel, reads a number of standard IANA IP address file formats that
 specific IPv4 addresses, CIDR addresses and IPV4 prefix address specification.

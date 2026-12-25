@@ -27,11 +27,15 @@ int ArgusRadsrsSerializeRecord(const struct ArgusRecordStruct *record,
 void ArgusRadsrsFreeSerializedRecord(char *jsonseq);
 
 /*
- * This view is borrowed from the input buffer and is valid only during the
- * synchronous record callback.  Copy it before retaining it.
+ * Both views borrow the input buffer during the synchronous record callback.
+ * Copy the bytes before retaining them. GetRawRecord withholds modified records
+ * (used by radium); GetInputRecord also exposes their validated native input.
  */
 int ArgusRadsrsGetRawRecord(const struct ArgusRecordStruct *record,
                             const unsigned char **raw, size_t *raw_length);
+int ArgusRadsrsGetInputRecord(const struct ArgusRecordStruct *record,
+                              const unsigned char **raw, size_t *raw_length);
+/* Fidelity describes the supplied raw view, independently of canonical changes. */
 const char *ArgusRadsrsRecordFidelity(const struct ArgusRecordStruct *record,
                                       const unsigned char *raw,
                                       size_t raw_length);

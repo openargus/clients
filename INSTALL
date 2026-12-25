@@ -49,6 +49,28 @@ http://www.gnu.org/software/bison
 
 Please refer to the individual packages for installation instructions.
 
+Optional SQL clients
+
+The default ./configure checks the MySQL/MariaDB and PostgreSQL client
+headers and libraries independently. It prints the enabled drivers at
+the end. A running database server is unnecessary for these checks.
+
+   % ./configure --with-mysql --with-postgresql
+   % ./configure --with-mysql --without-postgresql
+   % ./configure --without-mysql --with-postgresql
+   % ./configure --without-mysql --without-postgresql
+
+Choose one configuration in a clean tree. A driver explicitly requested
+with --with-mysql or --with-postgresql must pass the compile and link
+check. Append =DIR to select a prefix, or set MYSQL_CONFIG or PG_CONFIG
+to the path of the corresponding configuration program.
+
+Either driver enables rasql, rasqlinsert and rasqltimeindex. The URI
+selects a driver. Use -h to see the schemes supported by a command.
+rasqlcheckconf requires MySQL/MariaDB. With neither driver, the build
+skips the SQL programs. Keep the selected shared libraries installed
+on the system where you run the programs.
+
 Some argus-clients use curses to maintain screen formating, such
 as ratop() and rasqlinsert().  For these programs, you should have a
 curses development package installed, such as "ncurses-devel". 
@@ -63,10 +85,11 @@ For other Linux, you may need to install it as
 
   # apt install readline-devel
 
-For some OS's, such as Mac OS X, which does not ship with readline, due to
-licensing issues, installing these packages is optional.  Using Brew to
-install needed packages for compiling argus and argus-clients is recommended.
-That's what we do.
+On macOS, run `brew install readline` before `./configure` to enable GNU
+Readline in ratop and rabehave. Configure checks Homebrew's Readline prefix
+automatically. Use `--with-readline=DIR` for a custom installation. When
+only the macOS SDK's libedit compatibility library is available, both clients
+use their built-in curses input because libedit lacks the prompt hooks.
 
 Argus 5.0 supports the use of uuid's as source id's.  To use uuid's effective,
 argus clients uses libuuid-devel to parse and generate uuid strings.

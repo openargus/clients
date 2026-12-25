@@ -11,17 +11,22 @@
 ## Overview
 
 The Argus clients:
+
 - Read, filter, and print Argus flow data from files or live network connections (`ra`)
 - Aggregate and cluster flow records by arbitrary keys (`racluster`)
 - Summarize and profile network behavior over time (`rabehave`)
 - Split/stream flow-record output into time- or count-based blocks (`rastream`)
 - Distribute flow data to multiple downstream consumers (`radium`)
+- Read endpoint locality scores from the sensor and apply site policy when labeling, sorting, and grouping flows
+- Build Python clients that use the shared Argus decoder for individual records or NumPy batches
 - Archive, label, anonymize, and convert flow data between formats
 - Support real-time analytic pipelines as well as historical forensic analysis
 
 ### Key Tools
 
 - **`ra`** — print and filter Argus flow records
+- **`rasqlinsert` and `rasql`** — store and read binary Argus records in [PostgreSQL or MySQL/MariaDB](examples/ramysql/POSTGRESQL.md)
+- **`radsrs`** — inspect the structure of each flow record, including its data segment records (DSRs) in wire order and their decoded fields. [Record inspector guide](examples/radsrs/README)
 - **`racluster`** — aggregate/cluster flow records by configurable keys
 - **`radium`** — flow-data distribution server (fan-out to multiple clients)
 - **`radump`** — dump Argus records in a low-level, diagnostic format
@@ -40,7 +45,7 @@ See [man/](man/) for the complete set of client tools and their man pages.
 - zlib development libraries
 - flex and bison (parser generators)
 - C compiler (gcc/clang)
-- Optional: readline, libmaxminddb (GeoIP labeling), MySQL client libraries (`ramysql`/`rasql*` tools), SASL (authenticated `radium` connections)
+- Optional: readline, libmaxminddb (GeoIP labeling), MySQL/MariaDB or PostgreSQL client development files (SQL tools), SASL (authenticated `radium` connections)
 
 **Build from source:**
 
@@ -57,7 +62,24 @@ make
 sudo make install
 ```
 
-See [INSTALL](INSTALL) for detailed installation instructions, including optional MySQL and SASL support.
+`./configure` detects MySQL/MariaDB and PostgreSQL independently. Either
+driver builds `rasql`, `rasqlinsert` and `rasqltimeindex`. See [INSTALL](INSTALL)
+for build options and the [SQL guide](examples/ramysql/POSTGRESQL.md) for
+connection examples.
+
+### Try the bundled archive
+
+From the repository root after building, run:
+
+```sh
+bin/ra -X -n -L-1 -r pythonlib/test/argus.2024.01.09.out -s saddr,daddr,spkts,dpkts -- ip or ipv6 | head
+```
+
+The columns show the two endpoints and their directional packet counts. With the Python extension installed, inspect individual records from the same file:
+
+```sh
+python examples/radsrs/radsrs.py -r pythonlib/test/argus.2024.01.09.out > records.jsonseq
+```
 
 ### Basic Usage
 
@@ -79,9 +101,20 @@ radump -r data.argus -v
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for an overview of the client library's design (record parsing, I/O, and the shared `common/` code used by every tool), and the man page for each individual tool (e.g. `man ra`) for its own command-line options and config-file support.
 
+## Coming from 5.0.4
+
+Argus Clients 5.2.0 reads output from the Argus 5.2 sensor and existing Argus archives. During release candidate testing on macOS arm64 and Linux x86_64, the installed C and Python inspectors reproduced all 10,970 records in the archive shipped with 5.0.4. [Qualification results](https://github.com/openargus/clients/blob/17e6b796a28aaaebbf7581c6c9ca5527d29ada5a/development/releases/5.2.0/phase4-distribution.md#pinned-release-candidate)
+
+- **Follow a flow across reporting intervals.** When the sensor supplies creation time, `ctime` identifies when the flow began and `tdur` gives elapsed time through the current report. For Parallel Redundancy Protocol traffic, the clients can filter either LAN, aggregate paired observations and inspect supervision records. [Release notes](RELEASE_NOTES.md)
+- **Inspect encapsulation headers.** When the sensor has header capture enabled, the C and Python `radsrs` inspectors expose the captured header bytes and their lengths separately for each flow direction. [Encapsulation support](RELEASE_NOTES.md#encapsulation-headers)
+- **Use the shared reader from Python.** The C inspector `radsrs` and its Python counterpart `radsrs.py` expose both the original native record bytes and the decoded fields. Python client programs can also consume records from files, stdin or a live Argus feed through `argusPython.Reader`. [Python build instructions and examples](pythonlib/README.md)
+- **Choose the locality policy for your data.** The sensor assigns 0 to its own address, 1 to another address on an assigned subnet, and 2 when neither matches. Historical site scores use the same wire field. Keep their original policy with the archive and select `RA_LOCALITY_DISPLAY=site` or `sensor` when printing symbolic endpoint scores. [Locality and migration](docs/locality.md)
+
 ## Documentation
 
 - [Release Notes](RELEASE_NOTES.md) — what's new and upgrade notes for Argus Clients 5.2.0
+- [Python library guide](pythonlib/README.md) — read a native Argus file or live feed into NumPy and inspect individual wire records
+- [Endpoint locality](docs/locality.md) — sensor scores, client labeling policy, address groups, and migration from the previous example scale
 - [ARCHITECTURE.md](ARCHITECTURE.md) — client library design and code layout
 - [INSTALL](INSTALL) — detailed build and installation instructions
 - [Man Pages](man/) — per-tool command reference
@@ -140,4 +173,3 @@ For questions: argus@qosient.com
 ---
 
 *Comprehensive network transaction auditing — 40 years of innovation*
-</content>

@@ -334,6 +334,7 @@ struct ArgusParserStruct {
    char ArgusRelayNativeV5;
    char ArgusExitStatus, ArgusPassNum, ArgusLabelRecord;
    char ArgusLoadingData, ArgusFractionalDate;
+   char RaPrintSiteLocality;
 
    char *ArgusProgramName, *RaTimeFormat, *RaTimeZone;
    char *ArgusProgramArgs, *ArgusProgramOptions;

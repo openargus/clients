@@ -57,9 +57,11 @@
 #define RATIME_TIMEVAL_SEC	3
 #define RATIME_TIMEVAL_USEC	4
 
+#ifdef ARGUS_MYSQL
 MYSQL mysql;
 MYSQL_ROW row;
 MYSQL_RES *mysqlRes;
+#endif
 
 char *MDFile(char *);
 

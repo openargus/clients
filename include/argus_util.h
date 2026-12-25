@@ -318,9 +318,7 @@ struct ArgusRecord *ArgusParseCiscoRecord (struct ArgusParserStruct *, struct Ar
 
 #define ARGUS_BASELINE_SOURCE		0x800
 
-#if defined(ARGUS_MYSQL)
 #define ARGUS_DBASE_SOURCE		0x1000
-#endif
 
 #define ARGUS_MY_ADDRESS        	5
 #define ARGUS_MY_NETWORK        	4
@@ -476,6 +474,7 @@ void ArgusPrintSrcLastDate (struct ArgusParserStruct *, char *, struct ArgusReco
 void ArgusPrintDstStartDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintDstLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintRelativeDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+char *ArgusSourceIDValue (struct ArgusParserStruct *, struct ArgusRecordStruct *);
 void ArgusPrintSourceID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintSID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintNode (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
@@ -1100,7 +1099,7 @@ RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES] = {
 #define ARGUSPRINTDSTRATE		38
    { "drate", "", 12 , 1, ARGUS_PTYPE_DOUBLE, ARGUSPRINTDSTRATE, ArgusPrintDstRate, ArgusPrintDstRateLabel, "double", 0},
 #define ARGUSPRINTSOURCEID		39
-   { "srcid", "", 18 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSOURCEID, ArgusPrintSourceID, ArgusPrintSourceIDLabel, "varchar(64)", 0},
+   { "srcid", "", 50 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSOURCEID, ArgusPrintSourceID, ArgusPrintSourceIDLabel, "varchar(64)", 0},
 #define ARGUSPRINTFLAGS			40
    { "flgs", "", 9 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTFLAGS, ArgusPrintFlags, ArgusPrintFlagsLabel, "varchar(32)", 0},
 #define ARGUSPRINTSRCMACADDRESS		41
@@ -1446,7 +1445,7 @@ RaPrintAlgorithmTable[MAX_PRINT_ALG_TYPES] = {
 #define ARGUSPRINTNODE			211
    { "node", "", 8 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTNODE, ArgusPrintNode, ArgusPrintNodeLabel, "varchar(64)", 0},
 #define ARGUSPRINTINF			212
-   { "inf", "", 4 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTINF, ArgusPrintInf, ArgusPrintInfLabel, "varchar(4)", 0},
+   { "inf", "", 10 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTINF, ArgusPrintInf, ArgusPrintInfLabel, "varchar(10)", 0},
 #define ARGUSPRINTSTATUS		213
    { "status", "", 4 , 1, ARGUS_PTYPE_STRING, ARGUSPRINTSTATUS, ArgusPrintStatus, ArgusPrintStatusLabel, "varchar(8)", 0},
 #define ARGUSPRINTSRCGROUP		214
@@ -2165,6 +2164,7 @@ extern void ArgusPrintSrcStartDate (struct ArgusParserStruct *, char *, struct A
 extern void ArgusPrintSrcLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintDstStartDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintDstLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+extern char *ArgusSourceIDValue (struct ArgusParserStruct *, struct ArgusRecordStruct *);
 extern void ArgusPrintSourceID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintSID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintNode (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
