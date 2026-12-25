@@ -9963,18 +9963,12 @@ ArgusFormatTransportInf(const struct ArgusTransportStruct *trans, char *buf, siz
    snprintf(buf, size, "%.4s", (const char *)trans->srcid.inf);
 }
 
-void
-ArgusPrintSourceID (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
+/* Return the unpadded ID and optional interface. The caller owns the string.
+ * Storage and v3 translation need the value independent of display settings. */
+char *
+ArgusSourceIDValue (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {
    char strbuf[64], *value = NULL;
-   char *format = NULL;
-      
-   if (parser->RaPrintAlgorithmList[parser->RaPrintIndex] != NULL)
-      format = parser->RaPrintAlgorithmList[parser->RaPrintIndex]->format;
-
-   if ((format == NULL) || (strlen(format) == 0)) {
-      format = "%d";
-   }
 
    switch (argus->hdr.type & 0xF0) {
       case ARGUS_MAR: {
@@ -10006,12 +10000,10 @@ ArgusPrintSourceID (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
                case ARGUS_IDIS_IPV6:   value = strdup(ArgusGetV6Name(parser, (u_char *)&rec->argus_mar.ipv6)); break;
             }
 
-            if (rec->argus_mar.status & ARGUS_ID_INC_INF) {
-               char srcid[48];
-               if (rec->hdr.cause & ARGUS_SRC_RADIUM)
-                  sprintf(srcid, "%s/rad0", value);
-               else
-                  sprintf(srcid, "%s/man0", value);
+            if (value && (rec->argus_mar.status & ARGUS_ID_INC_INF)) {
+               char srcid[MAXSTRLEN];
+               snprintf(srcid, sizeof(srcid), "%s/%s", value,
+                        rec->hdr.cause & ARGUS_SRC_RADIUM ? "rad0" : "man0");
                free(value);
                value = strdup(srcid);
             }
@@ -10054,9 +10046,15 @@ ArgusPrintSourceID (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
       }
    }
 
-   if (value == NULL) {
+   return value;
+}
+
+void
+ArgusPrintSourceID (struct ArgusParserStruct *parser, char *buf, struct ArgusRecordStruct *argus, int len)
+{
+   char *value = ArgusSourceIDValue(parser, argus);
+   if (value == NULL)
       value = strdup(" ");
-   }
 
    if (parser->ArgusPrintXml) {
       sprintf (buf, " SourceId = \"%s\"", value);

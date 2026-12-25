@@ -474,6 +474,7 @@ void ArgusPrintSrcLastDate (struct ArgusParserStruct *, char *, struct ArgusReco
 void ArgusPrintDstStartDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintDstLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintRelativeDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+char *ArgusSourceIDValue (struct ArgusParserStruct *, struct ArgusRecordStruct *);
 void ArgusPrintSourceID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintSID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 void ArgusPrintNode (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
@@ -2163,6 +2164,7 @@ extern void ArgusPrintSrcStartDate (struct ArgusParserStruct *, char *, struct A
 extern void ArgusPrintSrcLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintDstStartDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintDstLastDate (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+extern char *ArgusSourceIDValue (struct ArgusParserStruct *, struct ArgusRecordStruct *);
 extern void ArgusPrintSourceID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintSID (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintNode (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);

@@ -256,6 +256,7 @@ def test(directory):
     archive.write_bytes(header + first + second)
     for _ in range(2):
         run(BIN / "rasqltimeindex", "-X", "-n", "-r", archive, "-w", target("ranges"))
+    assert sql(f"SELECT DISTINCT probe FROM {schema}.ranges") == "d91ba14b-e0e5-50e6-86de-534d5ede8b2c/en0"
     assert sql(f"SELECT ostart,ostop FROM {schema}.ranges ORDER BY ostart").splitlines() == [
         "128|920", "920|1712"]
     for date in ("2024/01/09", "2024/01/09.10", "2024/01/10.00"):

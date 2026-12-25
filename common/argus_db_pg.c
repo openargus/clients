@@ -1370,14 +1370,14 @@ int
 ArgusPgIndexRecord(struct ArgusPgIndex *idx, struct ArgusRecordStruct *ns)
 {
    struct ArgusInput *input = ns->input;
-   char probe[256] = {0}, numbers[6][32];
+   char numbers[6][32];
    if (ns->status & ARGUS_INIT_MAR)
       return 0;
    if (!idx->path && index_begin(idx, input) < 0)
       return -1;
    if (!ns->relayValidatedLen)
       return pg_error("incomplete archive record");
-   ArgusPrintSourceID(idx->db.parser, probe, ns, sizeof(probe));
+   char *probe = ArgusSourceIDValue(idx->db.parser, ns);
    char *source = ArgusTrimString(probe);
    long long start = ArgusFetchStartuSecTime(ns) / 1000000;
    long long end = ArgusFetchLastuSecTime(ns) / 1000000;
@@ -1388,6 +1388,7 @@ ArgusPgIndexRecord(struct ArgusPgIndex *idx, struct ArgusRecordStruct *ns)
    const char *values[] = {idx->path, numbers[0], numbers[1], source ? source : "",
                            numbers[2], numbers[3], numbers[4], numbers[5]};
    PGresult *r = PQexecPrepared(idx->db.conn, "index_row", 8, values, NULL, NULL, 0);
+   free(probe);
    int rc = PQresultStatus(r) == PGRES_COMMAND_OK ? 0 : pg_failure(&idx->db, r);
    PQclear(r);
    return rc;

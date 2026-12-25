@@ -1144,13 +1144,9 @@ ArgusGenerateV3Record (struct ArgusRecordStruct *rec, unsigned char state, char 
 
    if (rec) {
       extern struct cnamemem  converttable[HASHNAMESIZE];
-      char srcidbuf[256], *srcid = NULL;
-      bzero(srcidbuf, 256);
-
-      ArgusPrintSourceID(ArgusParser, srcidbuf, rec, 256);
-      srcid = ArgusTrimString(srcidbuf);
-
-      cp = check_cmem(converttable, (const u_char *) srcid);
+      char *srcid = ArgusSourceIDValue(ArgusParser, rec);
+      cp = check_cmem(converttable, (const u_char *)ArgusTrimString(srcid));
+      free(srcid);
 
       if (rec->correlates != NULL)
          ArgusGenerateV3CorrelateStruct(rec);
