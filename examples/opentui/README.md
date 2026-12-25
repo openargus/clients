@@ -1,6 +1,13 @@
 # Argus OpenTUI client
 
-Open one or more stored Argus captures (including gzip, bzip2, and xz), a MySQL native-record table, or a live Argus server with `-S host[:port]`. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the source, flow and cache counts, visible range, sort key, and display filter.
+`bin/ratop-tui` opens Argus captures (including gzip, bzip2, and xz), PostgreSQL or MySQL native-record tables, or a live Argus server with `-S host[:port]`. It runs alongside the existing `bin/ratop`. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the source, flow and cache counts, visible range, sort key, and display filter.
+
+```sh
+./bin/ratop-tui -r pythonlib/test/argus.2024.01.09.out
+./bin/ratop-tui -r 'postgres:///daily/argus_2024_01_09'
+./bin/ratop-tui -r 'postgres://observer@db:5432/traffic/site.flows'
+./bin/ratop-tui -r 'mysql://observer@localhost/argus/flows'
+```
 
 The split layout fits terminals at least 76 columns wide and 10 rows tall. Smaller terminals show compact status above the table; below six rows, that space goes to the output and prompt. Columns and page size adapt to the output pane.
 
@@ -37,17 +44,17 @@ Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 
 ## See which process owns a flow
 
-Enable `RA_CORRELATE_EVENTS="yes"` in `~/.rarc` before starting the client. The sensor must supply `argus-lsof` events alongside its flows. From `examples/opentui`:
+Enable `RA_CORRELATE_EVENTS="yes"` in `~/.rarc` before starting the client. The sensor must supply `argus-lsof` events alongside its flows. From the repository root run
 
 ```sh
-bun run start -S localhost:561
+./bin/ratop-tui -S localhost:561
 ```
 
 In **Flows**, enter `:s proto saddr daddr label:60`, or press **Enter** to inspect the native `label` field. A connected socket might add `"task":{"pid":42,"usr":"analyst","app":"resolver"}`. `:info` shows whether correlation is enabled, how many lsof reports were received, and how many socket entries are cached. To limit acquisition to UDP while retaining the reports, use `-- 'event or udp'`; a source filter of `-- udp` discards the events. A `/udp` display filter leaves acquisition unchanged.
 
 The match requires the same sensor ID, protocol and both IP:port endpoints, in either direction. A report can label a flow already on screen or one that arrives later. **Flow volume** shares these labels; **Host pairs** lacks the ports and protocol needed to attribute a process. Unconnected listeners do not create flows. The native label union preserves existing model labels and can accumulate multiple observed owners. `:w` includes these labels in the binary capture. An absent setting or `RA_CORRELATE_EVENTS="no"` leaves correlation off.
 
-Stored input uses the same rules: for separate event and flow captures, open both, e.g. `bun run start flows.argus events.argus.gz`. Only observations admitted by the source filter and time selection participate. Live socket entries expire by last **event** arrival, independently of flow activity; their initial limits are 60 seconds and 65,536 entries. An already applied label remains with its aggregate until that aggregate is removed.
+Stored input uses the same rules: for separate event and flow captures, open both, e.g. `./bin/ratop-tui flows.argus events.argus.gz`. Only observations admitted by the source filter and time selection participate. Live socket entries expire by last **event** arrival, independently of flow activity; their initial limits are 60 seconds and 65,536 entries. An already applied label remains with its aggregate until that aggregate is removed.
 
 ## Inspect, change models, and export
 
@@ -63,26 +70,47 @@ Stored input uses the same rules: for separate event and flow captures, open bot
 
 ## Build and run
 
-From the repository root, build the Python binding as described in [`pythonlib/README`](../../pythonlib/README). For a fresh checkout with SWIG, NumPy, and Python development headers available:
+The optional `ratop-tui` target requires Bun 1.5.0 or newer at build time
+and the [Python binding dependencies](../../pythonlib/README.md) including
+SWIG, NumPy and Python development headers. To require PostgreSQL support
+on a fresh checkout, run the following from the repository root.
 
 ```sh
-PYTHON=python3 ./configure --with-pythonlib=yes
-make
+PYTHON=python3 ./configure --with-pythonlib --with-postgresql
+make ratop-tui
+./bin/ratop-tui -h
 ```
 
-In an already configured tree, `make` rebuilds the native libraries and Python extension. When upgrading a tree configured before event correlation, run `./config.status ./common/Makefile` once before `make` to include the shared event decoder. Set `PYTHON` when starting the client if the interpreter used to build it is not `python3` on your path.
+In a configured tree, rerun `make ratop-tui` after changing the worker, UI
+or native clients. The target installs locked dependencies and compiles
+the UI with the Bun runtime, Python worker, native extension and, when
+configured, `rasql`. The executable unpacks its worker files into a private
+temporary directory for the session. It runs without a separate Bun installation
+or checkout. It still needs an ABI-compatible Python with NumPy and the linked
+system and database libraries. It prefers the build interpreter and falls
+back to `python3` on PATH. Set `PYTHON` to override it.
 
-Install Bun 1.3.14 or newer (`brew install oven-sh/bun/bun` on macOS), then:
+For a server, for example `./bin/ratop-tui -S localhost:561 -- udp`, the terminating expression is a native **input** filter. It applies before either model sees the record. The reader also requests the filter remotely and falls back to local filtering if the server rejects it. `/` changes only the current tab's **display** filter. Files also accept `-r` and a terminating input filter.
 
-```sh
-cd examples/opentui
-bun install --frozen-lockfile
-bun run start ../../pythonlib/test/argus.2024.01.09.out
-```
+Stored sources may be mixed in argument order, for example `./bin/ratop-tui day1.argus.gz day2.argus.xz`. Compression is detected by content.
 
-For a server, for example `bun run start -S localhost:561 -- udp`, the terminating expression is a native **input** filter. It applies before either model sees the record. The reader also requests the filter remotely and falls back to local filtering if the server rejects it. `/` changes only the current tab's **display** filter. Files also accept `-r` and a terminating input filter.
+### SQL input
 
-Stored sources may be mixed in argument order, for example `bun run start day1.argus.gz day2.argus.xz`. Compression is detected by content. For a native SQL `record` BLOB table use `bun run start -r mysql://observer@localhost/argus/flows`. This needs a MySQL-enabled `rasql` supporting `-M nocreate`: the worker uses `RASQL`, then `bin/rasql` in this checkout, then `rasql` on PATH. Build it with the repository's `--with-mysql=DIR` configure option if needed. Use MySQL client option files for credentials. Only simple database/table names are supported.
+Use a table containing the binary `record` column written by `rasqlinsert`.
+The worker runs `rasql -X -M nocreate` with binary output. Set `RASQL`
+to override the packaged reader. See the [SQL guide](../ramysql/POSTGRESQL.md)
+for driver selection and table creation.
+
+* PostgreSQL uses `postgres://[user@][host][:port]/database/[schema.]table`
+  and accepts the `postgresql://` alias and libpq query options. The default
+  schema is `argus`. Omit the host for local connection defaults. Use
+  `~/.pgpass` for passwords. The `record` column must be `bytea`.
+* MySQL and MariaDB use `mysql://[user@]host[:port]/database/table` and a
+  `record` BLOB. Use MySQL client option files for credentials.
+
+Specify concrete table names. To read several daily tables, pass one URI
+per day. OpenTUI applies `-t` to the staged records and does not expand
+`strftime` table patterns or tail a changing table.
 
 Compressed and SQL sources are copied in bounded chunks into anonymous temporary files for replay. Allow temporary disk space for the expanded native captures. Replaying these sources does not run the query or decompression again. Plain-file replay reopens the original path and checks device, inode, size and modification time against the first read. A changed file requires a new session.
 
@@ -90,7 +118,22 @@ Live mode requests a page every second. Press **\\** to pause automatic display 
 
 Live retention uses last arrival at the model, not the timestamps inside a flow: by default keys idle for 60 seconds expire and each model evicts its least recently updated keys above 65,536 entries. `:T SECONDS [MAX_ENTRIES]` changes the active model's limits in place; `:T 0` disables idle expiry while preserving its entry bound. Lowering a limit takes effect at the command boundary. The sidebar distinguishes expiry from capacity eviction. File mode retains all keys until close. The [worker protocol](worker-protocol.md) describes these limits and report timing.
 
-The example is opt-in; the Argus build does not invoke Bun. To test both layers from the repository root, run `make -C pythonlib test` and `(cd examples/opentui && bun test)`.
+## Development and testing
+
+The default Argus build is independent of Bun. For live development after
+building, run `bun run start ../../pythonlib/test/argus.2024.01.09.out` in
+`examples/opentui` to use the source files. Run the suites from the repository
+root with the Python interpreter used for the build.
+
+```sh
+make -C pythonlib test
+(cd examples/opentui && bun test)
+ARGUS_TEST_STANDALONE=1 ARGUS_TEST_POSTGRES=1 ARGUS_TEST_MYSQL=1 python3 examples/opentui/test_sources.py
+```
+
+The standalone test runs a copy of the binary in a temporary terminal.
+The two SQL test flags independently enable private socket-only servers.
+See the [worker protocol](worker-protocol.md) for dependencies.
 
 ## Color rules
 

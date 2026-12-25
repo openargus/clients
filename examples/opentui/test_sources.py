@@ -1,4 +1,4 @@
-"""Run with python3 test_sources.py; ARGUS_TEST_MYSQL=1 also starts a private SQL fixture."""
+"""Set ARGUS_TEST_POSTGRES or ARGUS_TEST_MYSQL to 1 for private socket-only fixtures."""
 
 import bz2
 import gzip
@@ -12,6 +12,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+
+if __package__:
+    from .sources import add_stored_source
+else:
+    from sources import add_stored_source
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parents[1] / "security-review/regression-tests/fixtures/valid_v5_record.argus"
@@ -33,6 +39,50 @@ def pages(sources, env):
 
 
 class StoredSourceTest(unittest.TestCase):
+    def check_executable(self, source, expected, environment):
+        """Run a copy with no checkout, Bun or rasql on its search path."""
+        import fcntl
+        import pty
+        import select
+        import struct
+        import termios
+
+        with tempfile.TemporaryDirectory() as directory:
+            program = shutil.copy2(HERE.parents[1] / "bin/ratop-tui", directory)
+            env = dict(environment, HOME=directory, TMPDIR=directory, TERM="xterm-256color",
+                       PATH=os.defpath, RA_COLOR_CONFIG="")
+            for key in ("PYTHON", "PYTHONPATH", "RASQL"):
+                env.pop(key, None)
+            master, slave = pty.openpty()
+            try:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 26, 172, 0, 0))
+                with subprocess.Popen([program, "-r", source], cwd=directory, env=env,
+                                      stdin=slave, stdout=slave, stderr=slave) as client:
+                    screen = bytearray()
+                    sent_quit = False
+                    deadline = time.monotonic() + 15
+                    try:
+                        # Keep draining the PTY through the final redraw and terminal reset.
+                        while time.monotonic() < deadline and client.poll() is None:
+                            if select.select([master], [], [], 0.2)[0]:
+                                screen.extend(os.read(master, 65536))
+                                if not sent_quit and expected in screen:
+                                    os.write(master, b"q")
+                                    sent_quit = True
+                        self.assertTrue(sent_quit, screen[-500:])
+                        self.assertEqual(client.poll(), 0, screen[-500:])
+                    finally:
+                        if client.poll() is None:
+                            client.terminate()
+            finally:
+                os.close(master)
+                os.close(slave)
+            self.assertEqual(list(Path(directory).glob("ratop-tui-*")), [])
+
+    @unittest.skipUnless(os.getenv("ARGUS_TEST_STANDALONE") == "1", "requires make ratop-tui")
+    def test_compiled_client(self):
+        self.check_executable(FIXTURE, b"30.0.0.2", os.environ)
+
     def complete_models(self, source, env):
         # Request all pages, including on both sides of an interactive time change.
         with subprocess.Popen([sys.executable, str(HERE / "worker.py"), "--", str(source)],
@@ -87,6 +137,66 @@ class StoredSourceTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
             self.assertIn(str(path), result.stderr)
+
+    def test_postgres_rejects_ambiguous_tables_before_query(self):
+        for path in ("db", "db/", "db/a/b", "db/a.b.c", "db/flows_%Y", "db/flows#fragment"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "expected postgres://"):
+                add_stored_source(None, "postgres:///" + path)
+
+    def test_sql_diagnostics_omit_connection_details(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory) / "rasql"
+            tool.write_text('#!/bin/sh\necho "$@" >&2\nexit 1\n')
+            tool.chmod(0o700)
+            with patch.dict(os.environ, RASQL=str(tool)):
+                for scheme in ("mysql", "postgres", "postgresql"):
+                    uri = f"{scheme}://observer:private@localhost/db/flows"
+                    if scheme != "mysql":
+                        uri += "?password=hidden"
+                    with self.assertRaises(ValueError) as error:
+                        add_stored_source(None, uri)
+                    self.assertIn("localhost/db/flows", str(error.exception))
+                    self.assertNotRegex(str(error.exception), "observer|private|hidden")
+
+    @unittest.skipUnless(os.getenv("ARGUS_TEST_POSTGRES") == "1", "private PostgreSQL fixture is opt-in")
+    def test_postgres_bytea_matches_file(self):
+        with tempfile.TemporaryDirectory(prefix="apg-") as directory:
+            root = Path(directory)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+            env.update(HOME=directory, RA_COLOR_CONFIG="", PGHOST=directory, PGUSER="argus_owner",
+                       PGDATABASE="postgres", PGDATA=str(root / "data"))
+            def run(*args):
+                subprocess.run(args, env=env, check=True, stdout=subprocess.DEVNULL, timeout=45)
+
+            run("initdb", "--no-sync", "-U", env["PGUSER"], "--auth-local=trust", "--auth-host=reject")
+            run("pg_ctl", "-l", root / "server.log", "-o", f"-k '{directory}' -h ''", "-w", "start")
+            try:
+                writer = HERE.parents[1] / "bin/rasqlinsert"
+                run(writer, "-X", "-nn", "-r", SAMPLE, "-m", "none", "-s", "stime", "pkts", "bytes",
+                    "-w", "postgres:///postgres/flows")
+                run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", """
+                    CREATE ROLE observer LOGIN;
+                    CREATE SCHEMA site;
+                    CREATE VIEW site.flows AS SELECT record FROM argus.flows;
+                    CREATE TABLE site.empty (record bytea);
+                    GRANT USAGE ON SCHEMA argus, site TO observer;
+                    GRANT SELECT ON argus.flows, site.flows, site.empty TO observer;
+                """)
+                env["PGUSER"] = "observer"
+                expected = self.complete_models(SAMPLE, env)
+                self.assertEqual(self.complete_models("postgres:///postgres/flows", env), expected)
+                qualified = "postgresql://observer@/postgres/site.flows?application_name=opentui"
+                self.assertEqual(self.complete_models(qualified, env), expected)
+                if os.getenv("ARGUS_TEST_STANDALONE") == "1":
+                    self.check_executable(qualified, b"10968 flows read", env)
+                ready, actual = pages(["postgres:///postgres/site.empty", FIXTURE], env)
+                self.assertEqual(actual, pages([FIXTURE], env)[1])
+                self.assertEqual(ready["source_info"][0]["type"], "postgres")
+                ready, actual = pages(["postgresql://observer@/postgres/site.empty?application_name=test"], env)
+                self.assertEqual(ready["sources"], ["postgres:///postgres/site.empty"])
+                self.assertEqual(actual, [(0, 0, [])] * 3)
+            finally:
+                run("pg_ctl", "-m", "fast", "-w", "stop")
 
     @unittest.skipUnless(os.getenv("ARGUS_TEST_MYSQL") == "1", "private mysqld fixture is opt-in")
     def test_mysql_record_blob_matches_file(self):

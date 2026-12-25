@@ -8,6 +8,17 @@ const themes = {
   light: { canvas: "#faf9f6", panel: "#eeede9", edge: "#d6d3cd", text: "#292824", muted: "#605e58", accent: "#875619" },
 }
 
+export function isDatabase(path: string) {
+  return /^(mysql|postgres|postgresql):\/\//.test(path)
+}
+
+// The sidebar is drawn before the worker returns sanitized source metadata.
+export function sourceLabel(path: string) {
+  if (!isDatabase(path)) return basename(path)
+  const table = path.match(/^[a-z]+:\/\/[^/?#]*\/[^/?#]+\/([^/?#]+)(?:[?#]|$)/)
+  return table?.[1] ?? "SQL"
+}
+
 export function createScreen(renderer: CliRenderer, paths: string[], server?: string) {
   renderer.root.flexDirection = "row"
   const main = new BoxRenderable(renderer, {
@@ -46,9 +57,10 @@ export function createScreen(renderer: CliRenderer, paths: string[], server?: st
   const viewTitle = text(sidebar, "view-title", { attributes: TextAttributes.BOLD })
   const settings = text(sidebar, "view-settings", { height: "auto", wrapMode: "word", maxHeight: 4 })
   const sourceTitle = text(sidebar, "source-title", {
-    content: server ? "Argus server" : paths.length === 1 ? "Input file" : `Input files (${paths.length})`, attributes: TextAttributes.BOLD,
+    content: server ? "Argus server" : paths.some(isDatabase) ? "Stored input" :
+      paths.length === 1 ? "Input file" : `Input files (${paths.length})`, attributes: TextAttributes.BOLD,
   })
-  const files = server ?? paths.map(path => basename(path)).join(", ")
+  const files = server ?? paths.map(sourceLabel).join(", ")
   const source = text(sidebar, "source", { height: "auto", content: files, wrapMode: "char" })
 
   function layout() {

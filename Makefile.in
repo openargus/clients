@@ -78,6 +78,14 @@ all: force
 
 .PHONY: all uninstall uninstall-perl
 
+# Optional compiled OpenTUI front end. Keep the normal build independent of Bun.
+BUN ?= bun
+PYTHON ?= @PYTHON@
+.PHONY: ratop-tui
+ratop-tui: all
+	cd examples/opentui && $(BUN) install --frozen-lockfile --ignore-scripts
+	cd examples/opentui && PYTHON="$(PYTHON)" $(BUN) run build.ts
+
 clients: common
 examples: common
 include: common
@@ -261,6 +269,7 @@ TAGS: $(SRCS)
 
 clean: force
 	rm -f config.log
+	rm -f bin/ratop-tui
 	rm -f pkg/osx/*.pkg
 	@for i in $(CLEANDIRS) ; do \
 		if [ -f $$i/Makefile ] ; then \

@@ -301,6 +301,11 @@ crosses into Python:
   The callback receives a `Record` with the bytes, their fidelity label, the
   sequence number, and the JSON sequence entry. This is the path used by
   [the Python `radsrs` client](examples/radsrs/radsrs.py).
+- **`aggregate(*keys)` and `start_live(*keys)`** maintain independent
+  directed aggregation caches in C. The [OpenTUI worker](examples/opentui/worker.py)
+  requests pages with `snapshot()` and uses `follow()` for live reports.
+  For PostgreSQL and MySQL the worker reads native `rasql` output into a
+  seekable capture so model changes can replay the same data.
 
 On a batch flush, Python receives array views covering the populated rows and
 raw bytes. The next batch gets fresh backing arrays, so previously delivered

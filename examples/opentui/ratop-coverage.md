@@ -5,7 +5,7 @@ Status describes the operator-visible OpenTUI implementation. References: [`rato
 | Workflow | Status | Operator-visible behavior and remaining differences |
 | --- | --- | --- |
 | Read completed captures | Supported | Positional files or `-r`; plain, gzip, bzip2 and xz captures may be mixed in argument order. Both models see each input in a single pass. |
-| Read database records | Supported for MySQL BLOB tables | `-r mysql://host/db/table` retrieves native records through the Argus SQL client. The resulting capture is replayable. No arbitrary SQL, table rotation, or live database tailing. |
+| Read database records | Supported for PostgreSQL bytea and MySQL BLOB tables | `-r postgres:///db/schema.table` or `-r mysql://host/db/table` retrieves native records through the Argus SQL client. The resulting capture is replayable. No arbitrary SQL, table rotation, or live database tailing. |
 | Manage live sources | Partial | `-S host[:port]` uses the native reader, with connection state, retries and continuous caches. No interactive connect/drop or simultaneous servers. |
 | Browse independent models | Supported | Flow and host-pair caches share one input; Flows and Flow volume share one model. Each view has independent columns, filter, ranking and position. |
 | Change aggregation (`:m`, `-M`) | Partial | `:m` replaces one model and updates its generation for all referencing views. Stored input replays; live input starts at the next observation. Six directed key components are supported. Matrix, address masks, reverse-flow correction and other parser-wide modes are not exposed. |

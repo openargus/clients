@@ -5,7 +5,7 @@ import {
   type CliRenderer, createCliRenderer, InputRenderableEvents,
   RGBA, StyledText, TextAttributes, type TextChunk,
 } from "@opentui/core"
-import { createScreen } from "./screen"
+import { createScreen, isDatabase } from "./screen"
 
 interface Column { name: string; width?: number }
 type Row = Record<string, string>
@@ -167,7 +167,8 @@ function formatTable(page: Row[], columns: Column[], width: number, light: boole
   return { heading, body: new StyledText(chunks) }
 }
 
-export function runClient(renderer: CliRenderer, paths: string[], source: SourceOptions = {}): Promise<void> {
+export function runClient(renderer: CliRenderer, paths: string[], source: SourceOptions = {},
+                          worker = join(import.meta.dir, "worker.py")): Promise<void> {
   const views: View[] = [
     { name: "Flows", model: "flows", sort: "pkts", filter: "", offset: 0, matched: 0 },
     { name: "Host pairs", model: "host-pairs", sort: "pkts", filter: "", offset: 0, matched: 0 },
@@ -210,10 +211,10 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   editor.placeholder = idlePrompt
   help.content = keys
 
-  const args = [join(import.meta.dir, "worker.py"), `--input-filter=${source.inputFilter || ""}`]
+  const args = [worker, `--input-filter=${source.inputFilter || ""}`]
   if (source.timeRange) args.push(`-t${source.timeRange}`)
   if (source.server) args.push("-S", source.server)
-  const hasDatabase = paths.some(path => path.startsWith("mysql://"))
+  const hasDatabase = paths.some(isDatabase)
   const child = spawn(process.env.PYTHON || "python3", [...args, "--", ...paths], { detached: hasDatabase })
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   const pageSize = () => Math.max(1, Math.min(1024, viewport.height))
@@ -627,7 +628,9 @@ export function runClient(renderer: CliRenderer, paths: string[], source: Source
   })
 }
 
-const usage = "Usage: bun run client.ts ([-t RANGE] [-r] SOURCE [SOURCE ...] | -S HOST[:PORT]) [-- INPUT_FILTER]"
+const usage = `Usage: ratop-tui ([-t RANGE] [-r] SOURCE [SOURCE ...] | -S HOST[:PORT]) [-- INPUT_FILTER]
+Sources: Argus capture, postgres://[user@][host][:port]/database/[schema.]table,
+         mysql://[user@]host[:port]/database/table`
 
 export function parseSource(args: string[]) {
   const paths: string[] = [], source: SourceOptions = {}
@@ -655,9 +658,9 @@ export function parseSource(args: string[]) {
   return { paths, source }
 }
 
-if (import.meta.main) {
+export async function main(worker?: string) {
   const args = process.argv.slice(2)
-  if (!args.length || args[0] === "--help") {
+  if (!args.length || args[0] === "--help" || args[0] === "-h") {
     console.log(usage)
     process.exitCode = args.length ? 0 : 2
   } else {
@@ -665,7 +668,7 @@ if (import.meta.main) {
     try {
       const { paths, source } = parseSource(args)
       renderer = await createCliRenderer({ exitOnCtrlC: true, useMouse: false })
-      await runClient(renderer, paths, source)
+      await runClient(renderer, paths, source, worker)
       await renderer.closed
     } catch (error) {
       renderer?.destroy()
@@ -675,3 +678,5 @@ if (import.meta.main) {
     }
   }
 }
+
+if (import.meta.main) await main()

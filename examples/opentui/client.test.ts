@@ -6,6 +6,18 @@ import { resolve } from "node:path"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { parseSource, runClient } from "./client"
+import { isDatabase, sourceLabel } from "./screen"
+
+test("SQL sources pass intact to the worker and show only the table in the sidebar", () => {
+  for (const scheme of ["postgres", "postgresql", "mysql"]) {
+    const uri = scheme + "://reader@db:5432/traffic/flows" + (scheme === "mysql" ? "" : "?password=secret")
+    expect(parseSource(["-r", uri]).paths).toEqual([uri])
+    expect(isDatabase(uri)).toBe(true)
+    expect(sourceLabel(uri)).toBe("flows")
+  }
+  expect(sourceLabel("postgres:///daily/argus.flows")).toBe("argus.flows")
+  expect(sourceLabel("postgres://user:private@host")).toBe("SQL")
+})
 
 const file = resolve(import.meta.dir, "../../security-review/regression-tests/fixtures/valid_v5_record.argus")
 const originalHome = process.env.HOME
