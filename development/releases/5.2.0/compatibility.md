@@ -1,8 +1,10 @@
 # Argus Clients 5.2.0 release alignment
 
-The [5.2.0 distribution check](distribution-5.2.0.md) covers the release
-version at `ab9b066b` after [PR #49](https://github.com/openargus/clients/pull/49).
-The earlier Phase 4 decision below applies to the pinned RC archive.
+The [SQL-enabled 5.2.0 archive](distribution-sql.md) at `2e6bef4c` includes
+the PostgreSQL integration and the v3 source ID correction. The
+[previous distribution check](distribution-5.2.0.md) covers `ab9b066b`
+after [PR #49](https://github.com/openargus/clients/pull/49). The earlier
+Phase 4 decision below applies to the pinned RC archive.
 
 | Phase | Completion criterion | Status |
 | --- | --- | --- |
