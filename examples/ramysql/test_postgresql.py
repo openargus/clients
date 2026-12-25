@@ -51,6 +51,38 @@ def records(data):
         data = data[size:]
 
 
+def test_create_database():
+    # Run only on a disposable cluster. Exercise libpq decoding and identifier
+    # quoting with a name that cannot be used as an unquoted SQL identifier.
+    db = "Argus test_" + uuid.uuid4().hex
+    uri = f"postgres:///{quote(db, safe='')}/argus_%Y_%m_%d?application_name=argus_test"
+    exists = f"SELECT count(*) FROM pg_database WHERE datname='{db}'"
+    assert sql(exists) == "0"
+
+    def insert(*modes):
+        return [BIN / "rasqlinsert", "-X", "-n", "-r", FIXTURE, "-N", "2",
+                "-m", "none", "-M", *modes, "time", "1d", "-s", "stime", "pkts",
+                "bytes", "-w", uri, "--", "ip"]
+
+    reader = [BIN / "rasql", "-X", "-nn", "-L", "-1", "-c,", "-r", uri,
+              "-M", "time", "1d", "-t", "2024/01/09", "-s", "sport"]
+    try:
+        run(*reader, fails=True)
+        run(*insert("nocreate"), fails=True)
+        run(*insert("drop", "nocreate"), fails=True)
+        run(BIN / "rasqlinsert", "-X", "-M", "rewrite", "time", "1d",
+            "-t", "2024/01/09", "-w", uri, fails=True)
+        assert sql(exists) == "0"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda _: run(*insert()), range(2)))
+        assert sorted(run(*reader).splitlines()) == ["57429", "57429", "58707", "58707"]
+        run(*insert("drop"))
+        assert sorted(run(*reader).splitlines()) == ["57429", "58707"]
+    finally:
+        sql(f'DROP DATABASE IF EXISTS "{db}"')
+    print("PASS concurrent database creation, daily tables, drop and nocreate")
+
+
 def test_default_schema():
     missing = "SELECT to_regnamespace('argus') IS NULL"
     if sql(missing) != "t":
@@ -120,6 +152,9 @@ def test(directory):
         "-s", *fields.split(), "-w", long_uri, "--", "ip")
     assert sql(f"SELECT count(*) FROM {schema}.flows") == "4"
     assert len(read("flows", "-s", "sport").splitlines()) == 4
+    # A fixed table is replaced at startup, even when no record passes.
+    run(*writer("flows", "-M", "drop", fields=fields), "and", "not", "ip")
+    assert sql(f"SELECT count(*) FROM {schema}.flows") == "0"
     run(*writer("flows", "-M", "drop", fields=fields))
     assert sql(f"SELECT count(*) FROM {schema}.flows") == "2"
     run(*writer("flows", fields="stime bytes"), fails=True)
@@ -200,6 +235,13 @@ def test(directory):
     pattern = "daily_%Y_%m_%d"
     run(*writer(pattern, "-M", "time", "1d"))
     assert sql(f"SELECT count(*) FROM {schema}.daily_2024_01_09") == "2"
+    sql(f"CREATE TABLE {schema}.daily_2024_01_08 AS SELECT 1 AS untouched")
+    old_oid = sql(f"SELECT '{schema}.daily_2024_01_09'::regclass::oid")
+    run(*writer(pattern, "-M", "drop", "time", "1d"), "and", "not", "ip")
+    assert sql(f"SELECT '{schema}.daily_2024_01_09'::regclass::oid") == old_oid
+    run(*writer(pattern, "-M", "drop", "time", "1d"))
+    assert sql(f"SELECT '{schema}.daily_2024_01_09'::regclass::oid") != old_oid
+    assert sql(f"SELECT untouched FROM {schema}.daily_2024_01_08") == "1"
     assert sorted(read(pattern, "-M", "time", "1d", "-t", "2024/01/09", "-s",
                        "sport").splitlines()) == ["57429", "58707"]
     read(pattern, "-M", "time", "1d", fails=True)
@@ -229,6 +271,8 @@ def test(directory):
 if __name__ == "__main__":
     if not os.environ.get("PGDATABASE"):
         raise SystemExit("Set PGDATABASE to a disposable test database")
+    if os.environ.get("ARGUS_TEST_CREATEDB") == "1":
+        test_create_database()
     sql(f"CREATE SCHEMA {SCHEMA}")
     try:
         test_default_schema()

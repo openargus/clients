@@ -65,7 +65,6 @@ postgres://[user@][host][:port]/database/[schema.]table[?options]
 The alias
 .B postgresql://
 also works.
-The database must exist.
 Use a slash between the database and the table, and a dot between
 an optional schema and the table name.
 For example,
@@ -75,6 +74,20 @@ selects the existing schema
 in the database
 .BR traffic .
 Omitting the host uses the libpq connection defaults.
+.PP
+.B rasqlinsert
+connects directly to the target database first.
+If that fails, it can check the catalog through the
+.B postgres
+maintenance database on the same server using the same role.
+When the target itself is
+.BR postgres ,
+the maintenance database is
+.BR template1 .
+Creating a missing database requires access to the maintenance database
+and the PostgreSQL CREATEDB privilege.
+The writer reconnects to the target before creating any tables.
+Database creation commits independently of the load.
 .PP
 With no schema in the URI,
 .B postgres:///traffic/flows
@@ -94,7 +107,7 @@ Neither
 .B \-M nocreate
 nor
 .B \-M rewrite
-creates a schema.
+creates a database or schema.
 .PP
 Append libpq options after the table, as in
 .BR ?application_name=rasqlinsert .
@@ -159,14 +172,21 @@ Without this mode, a new aggregate that conflicts with an existing
 PostgreSQL key fails to insert.
 .TP
 .B \-M nocreate
-Require each PostgreSQL table to exist.
+Require the PostgreSQL database, schema and each target table to exist.
 This mode conflicts with
 .BR "\-M drop" .
 .TP
 .B \-M drop
 Drop and recreate the target table, discarding its contents.
-PostgreSQL replaces each table on first use and commits the table
-creation separately from the first batch of data.
+For PostgreSQL a fixed table is replaced at startup, even if no records
+pass the filter.
+With a template, each expanded table is replaced once, when the first
+record for it arrives.
+For example,
+.B \-M drop time 1d
+replaces only the daily tables selected by the input.
+The database and schema are preserved.
+Table creation commits separately from the first batch of data.
 A later insert failure can leave an empty replacement table.
 .TP
 .BI "\-M time " interval

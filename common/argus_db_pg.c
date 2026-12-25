@@ -75,15 +75,103 @@ time_mode(struct PgTarget *db)
    return pg_error("time table requires -M time with a calendar interval (e.g. 1d)");
 }
 
+/* libpq expands the first dbname as a URI. A second, non-null dbname
+ * overrides only the database, preserving the role and connection options. */
+static PGconn *
+database_connection(struct ArgusParserStruct *parser, const char *uri, const char *override)
+{
+   const char *keys[] = {"host", "port", "user", "password", "application_name",
+                         "dbname", "dbname", NULL};
+   const char *values[] = {parser->dbhoststr, parser->dbportstr, parser->dbuserstr,
+                           parser->dbpassstr, parser->ArgusProgramName, uri, override, NULL};
+   return PQconnectdbParams(keys, values, 1);
+}
+
+static int
+connection_error(PGconn *conn)
+{
+   if (!conn)
+      return pg_error("cannot allocate a PostgreSQL connection");
+   /* URI parsing errors can include fragments of the supplied credentials. */
+   if (!PQdb(conn) || !*PQdb(conn))
+      return pg_error("invalid PostgreSQL connection URI or options");
+   const char *msg = PQerrorMessage(conn);
+   size_t len = strlen(msg);
+   fprintf(stderr, "Argus PostgreSQL: %s%s", msg, len && msg[len - 1] == '\n' ? "" : "\n");
+   return -1;
+}
+
+/* Failed connections have no PGresult with a SQLSTATE. Check the catalog
+ * instead of matching localized libpq text. CREATE DATABASE must run outside
+ * a transaction, so hold a session lock until the maintenance session ends. */
+static int
+ensure_database(struct PgTarget *db, const char *uri)
+{
+   const char *name = PQdb(db->conn);
+   const char *maintenance = !strcmp(name, "postgres") ? "template1" : "postgres";
+   struct PgTarget admin = {0};
+   PGresult *r = NULL;
+   int rc = -1;
+
+   if (strlen(name) >= PG_NAME_SIZE)
+      return pg_error("database name is too long");
+   admin.conn = database_connection(db->parser, uri, maintenance);
+   if (!admin.conn || PQstatus(admin.conn) != CONNECTION_OK) {
+      connection_error(db->conn);
+      fprintf(stderr, "Argus PostgreSQL: cannot connect to maintenance database \"%s\"\n",
+              maintenance);
+      goto out;
+   }
+   if (!PQhost(db->conn) || !PQport(db->conn) ||
+       strcmp(PQhost(db->conn), PQhost(admin.conn)) ||
+       strcmp(PQport(db->conn), PQport(admin.conn))) {
+      pg_error("maintenance connection reached a different host or port");
+      goto out;
+   }
+   if (command(&admin, "SET search_path = pg_catalog") < 0)
+      goto out;
+   r = PQexecParams(admin.conn, "SELECT pg_advisory_lock(hashtextextended($1,0))",
+                    1, NULL, &name, NULL, NULL, 0);
+   if (PQresultStatus(r) != PGRES_TUPLES_OK) {
+      pg_failure(&admin, r);
+      goto out;
+   }
+   PQclear(r);
+   r = PQexecParams(admin.conn, "SELECT 1 FROM pg_database WHERE datname::text = $1",
+                    1, NULL, &name, NULL, NULL, 0);
+   if (PQresultStatus(r) != PGRES_TUPLES_OK) {
+      pg_failure(&admin, r);
+      goto out;
+   }
+   if (PQntuples(r) == 0) {
+      char sql[PG_NAME_SIZE * 2 + 32];
+      char *quoted = PQescapeIdentifier(admin.conn, name, strlen(name));
+      if (!quoted) {
+         pg_failure(&admin, NULL);
+         goto out;
+      }
+      snprintf(sql, sizeof(sql), "CREATE DATABASE %s", quoted);
+      PQfreemem(quoted);
+      if (command(&admin, sql) < 0) {
+         fprintf(stderr, "Argus PostgreSQL: could not create database \"%s\". "
+                 "Ask the database administrator to create it.\n", name);
+         goto out;
+      }
+   }
+   rc = 0; /* Another writer may already have created the database. */
+out:
+   PQclear(r);
+   PQfinish(admin.conn);
+   return rc;
+}
+
 /* The relation is an Argus path component, not a libpq connection option.
  * Remove it before handing libpq the URI so %Y and friends survive. */
 static int
-connect_target(struct PgTarget *db, struct ArgusParserStruct *parser, const char *url)
+connect_target(struct PgTarget *db, struct ArgusParserStruct *parser, const char *url,
+               int allow_create)
 {
    char *uri, *path, *table, *options, *dot;
-   const char *keys[] = {"host", "port", "user", "password", "application_name", "dbname", NULL};
-   const char *values[] = {parser->dbhoststr, parser->dbportstr, parser->dbuserstr,
-                           parser->dbpassstr, parser->ArgusProgramName, NULL, NULL};
 
    db->parser = parser;
    if (!ArgusPostgresURL(url) || !(uri = strdup(url)))
@@ -115,13 +203,23 @@ connect_target(struct PgTarget *db, struct ArgusParserStruct *parser, const char
       uri[n] = '?';
       memmove(uri + n + 1, options + 1, strlen(options + 1) + 1);
    }
-   values[5] = uri;
-   db->conn = PQconnectdbParams(keys, values, 1);
+   if (strchr(db->pattern, '%') && time_mode(db) < 0) {
+      free(uri);
+      return -1;
+   }
+   db->conn = database_connection(parser, uri, NULL);
+   if (allow_create && db->conn && PQstatus(db->conn) == CONNECTION_BAD &&
+       PQdb(db->conn) && *PQdb(db->conn) && !PQconnectionNeedsPassword(db->conn)) {
+      if (ensure_database(db, uri) < 0) {
+         free(uri);
+         return -1;
+      }
+      PQfinish(db->conn);
+      db->conn = database_connection(parser, uri, NULL);
+   }
    free(uri);
    if (!db->conn || PQstatus(db->conn) != CONNECTION_OK)
-      return pg_error("connection failed, check database, role and libpq settings");
-   if (strchr(db->pattern, '%') && time_mode(db) < 0)
-      return -1;
+      return connection_error(db->conn);
    return command(db, "SET search_path = pg_catalog");
 invalid:
    free(uri);
@@ -342,7 +440,7 @@ ArgusPgRead(struct ArgusParserStruct *parser, const char *url,
    struct PgScan scan = {0};
    int rc = -1;
 
-   if (connect_target(&db, parser, url) < 0)
+   if (connect_target(&db, parser, url, 0) < 0)
       goto out;
    for (int i = 0; i < MAX_PRINT_ALG_TYPES; ++i) {
       struct ArgusPrintFieldStruct *f = parser->RaPrintAlgorithmList[i];
@@ -1034,8 +1132,8 @@ new_writer(struct ArgusParserStruct *p)
    struct ArgusPgWriter *w = calloc(1, sizeof(*w));
    if (!w)
       return NULL;
-   if (connect_target(&w->db, p, p->writeDbstr) < 0 ||
-       !(w->wire = calloc(1, ARGUS_MAXRECORDSIZE)) ||
+   w->db.parser = p;
+   if (!(w->wire = calloc(1, ARGUS_MAXRECORDSIZE)) ||
        !(w->scratch = calloc(1, ARGUS_MAXRECORDSIZE)) ||
        !(w->input = ArgusDBInput(p, ARGUS_VERSION))) {
       ArgusPgClose(w);
@@ -1061,7 +1159,7 @@ ArgusPgOpen(struct ArgusParserStruct *p, int version, int cache, int drop)
       ArgusPgClose(w);
       return NULL;
    }
-   if (projection(w) < 0 ||
+   if (projection(w) < 0 || connect_target(&w->db, p, p->writeDbstr, !w->nocreate) < 0 ||
        (!w->db.unit && !strchr(w->db.pattern, '$') && !get_table(w, NULL))) {
       ArgusPgClose(w);
       return NULL;
@@ -1174,7 +1272,9 @@ ArgusPgRewrite(struct ArgusParserStruct *parser)
    struct ArgusPgWriter *w = new_writer(parser);
    if (!w)
       return -1;
-   int rc = each_table(&w->db, rewrite_table, w);
+   int rc = connect_target(&w->db, parser, parser->writeDbstr, 0);
+   if (!rc)
+      rc = each_table(&w->db, rewrite_table, w);
    ArgusPgClose(w);
    return rc;
 }
@@ -1217,7 +1317,7 @@ ArgusPgIndexOpen(struct ArgusParserStruct *p)
          goto fail;
       }
    }
-   if (connect_target(&idx->db, p, p->writeDbstr) < 0 ||
+   if (connect_target(&idx->db, p, p->writeDbstr, 0) < 0 ||
        qualified(&idx->db, idx->db.pattern, idx->table) < 0)
       goto fail;
    append(&q, "CREATE TABLE IF NOT EXISTS %s (filename text, size bigint NOT NULL,"
@@ -1316,7 +1416,7 @@ ArgusPgArchiveFiles(struct ArgusParserStruct *p)
    int rc = -1;
    if (!p->tflag || p->RaWildCardDate || p->ArgusSQLStatement)
       return pg_error("-M archive requires a concrete -t range without sql=");
-   if (connect_target(&db, p, p->readDbstr) < 0 ||
+   if (connect_target(&db, p, p->readDbstr, 0) < 0 ||
        qualified(&db, db.pattern, table) < 0 || command(&db, "BEGIN READ ONLY") < 0)
       goto out;
    snprintf(start, sizeof(start), "%lld", (long long)p->startime_t.tv_sec);

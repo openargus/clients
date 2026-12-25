@@ -25,13 +25,21 @@ from the table. A dot separates a schema from its table.
 | --- | --- |
 | `postgres:///traffic/flows` | Local connection defaults, database `traffic`, table `argus.flows` |
 | `postgres://writer@db:5432/traffic/site.flows` | Role `writer` on host `db`, port 5432, database `traffic`, table `site.flows` |
-| `postgres:///postgres/argus_%Y_%m_%d` | With `-M time 1d`, a daily table such as `argus.argus_2024_01_09` in `postgres` |
+| `postgres:///daily/argus_%Y_%m_%d` | With `-M time 1d`, a daily table such as `argus.argus_2024_01_09` in database `daily` |
 
-The database must exist. If you omit the schema, `rasqlinsert` creates
+`rasqlinsert` tries the target database first. If the connection fails,
+it can check the catalog using the same role and server via the `postgres`
+maintenance database (`template1` when the target is `postgres`). If the
+target is absent, the writer needs access to the maintenance database
+and the PostgreSQL CREATEDB privilege to create it. It then reconnects
+to the requested database. A failed load can leave a newly created
+database in place.
+
+If you omit the schema, `rasqlinsert` creates
 the default `argus` schema with the first table when needed. This requires
 CREATE on the database. For an existing schema, USAGE and CREATE on that
 schema suffice to create tables. Explicitly named schemas must exist.
-Reads, `-M rewrite` and `-M nocreate` never create a schema.
+Reads, `-M rewrite` and `-M nocreate` never create a database or schema.
 
 ## First insert and read
 
@@ -79,9 +87,13 @@ without an explicit order has no ordering guarantee.
   `stime`, `ltime` and `dur` are decimal seconds with six fractional places.
   Integer fields use signed bigint. `suser` and `duser` hold raw bytes.
   Absent locality is NULL. `-s -record` creates a report-only projection.
-* Use `-M nocreate` to require an existing table. `-M drop` replaces a
-  target on first use and loses previous data. The DDL commits separately
-  from the first data batch. Store only one aggregation model per table.
+* Use `-M nocreate` to require an existing database, schema and table.
+* **`-M drop` discards existing table data.** It replaces a fixed table
+  at startup even if no records pass the filter. With `-M drop time 1d`,
+  each daily table is replaced once on the first record for that day.
+  Other days, the schema and the database remain in place.
+  Table creation commits separately from the first data
+  batch. Store only one aggregation model per table.
 * `-M rewrite` reads the existing projection and primary key from the
   catalog. It locks rows and updates selected rows in place, rolling back
   that table on error. It requires a stable key and a payload.
@@ -91,8 +103,17 @@ without an explicit order has no ordering guarantee.
 bin/rasqlinsert -X -M rewrite dsrs=-suser,-duser -w postgres:///traffic/argus.daily
 ```
 
-For daily tables use `-M time 1d` and a quoted target such as
-`'postgres:///traffic/argus.flows_%Y_%m_%d'`. Use the same time zone
+For daily tables use `-M time 1d` and a quoted target. This example
+appends the archive to the `daily` database.
+
+```sh
+bin/rasqlinsert -X -n -r pythonlib/test/argus.2024.01.09.out \
+  -M time 1d -m none -s stime sid inf saddr daddr proto sport dport pkts bytes \
+  -w 'postgres:///daily/argus_%Y_%m_%d' -- ip
+bin/rasql -X -nn -M time 1d -t 2024/01/09 -r 'postgres:///daily/argus_%Y_%m_%d'
+```
+
+Use the same time zone
 in both commands and add an explicit `-t` range on reads. Missing intervals
 are skipped. Scans and writes are bounded to 4096 intervals or targets.
 Append routes by record start time. Include earlier buckets when looking for
@@ -140,6 +161,10 @@ default schema. It needs `psql`, Python 3 and the repository fixture.
 ```sh
 PGDATABASE=argus_test python3 examples/ramysql/test_postgresql.py
 ```
+
+On a disposable cluster with CREATEDB, set `ARGUS_TEST_CREATEDB=1` to
+test two writers creating the same database concurrently. This test
+creates and removes a randomly named database.
 
 MySQL-specific administration, status reporting, rollups and external
 Perl/Python database integrations are separate workloads. They retain

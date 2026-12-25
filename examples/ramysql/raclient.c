@@ -1280,7 +1280,10 @@ usage ()
    fprintf (stdout, "         -M modes               modify mode of operation.\n");
    fprintf (stdout, "            Available modes:    \n");
    fprintf (stdout, "               cache            maintain flow caches in database table\n");
-   fprintf (stdout, "               drop             drop target table before using\n");
+   fprintf (stdout, "               drop             replace each target table on first use, discarding its contents\n");
+#ifdef ARGUS_POSTGRESQL
+   fprintf (stdout, "               nocreate         require the PostgreSQL database, schema and table to exist\n");
+#endif
 #ifdef ARGUS_MYSQL
    fprintf (stdout, "               mysql_engine=    use specific mysql storage engines\n");
    fprintf (stdout, "                  InnoDB        default\n");

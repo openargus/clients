@@ -74,7 +74,7 @@ jobs:
           initdb -D "$PGHOST/data" -A trust --no-locale -E UTF8
           pg_ctl -D "$PGHOST/data" -l "$PGHOST/server.log" -o "-h '' -k $PGHOST -p $PGPORT" -w start
           trap 'pg_ctl -D "$PGHOST/data" -m fast -w stop' EXIT
-          python3 examples/ramysql/test_postgresql.py
+          ARGUS_TEST_CREATEDB=1 python3 examples/ramysql/test_postgresql.py
 
       - name: Run radsrs regression
         run: sh examples/radsrs/test_radsrs.sh

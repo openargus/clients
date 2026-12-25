@@ -97,6 +97,38 @@ the same 10,733 rows as direct `ra` output for all ten selected fields
 after sorting. The integration test also appends with the longer spelling
 and reads the result with the shorter one.
 
+## Missing databases and table replacement
+
+On 2026-12-25 a clean dual-driver build of `837ffd5d` reproduced the
+connection failure when `daily` was absent. The updated writer used the
+same macOS host, archive, build options and private PostgreSQL 19 setup
+as the schema check. No new sensor capture was involved. The full
+archive test ran in local Eastern time.
+
+```sh
+bin/rasqlinsert -X -n -r pythonlib/test/argus.2024.01.09.out \
+  -M time 1d -m none -s stime sid inf saddr daddr proto sport dport pkts bytes \
+  -w 'postgres:///daily/argus_%Y_%m_%d' -- ip
+bin/rasql -X -nn -L -1 -M time 1d -t 2024/01/09 \
+  -r 'postgres:///daily/argus_%Y_%m_%d' | wc -l
+```
+
+| Operation | Expected and observed |
+| --- | --- |
+| First insert | Created `daily`, `argus` and `argus_2024_01_09`. SQL and `rasql` counted 10,733 records with 69,679,625 packets and 83,406,785,920 bytes. |
+| Repeat the insert | 21,466 rows, twice the original totals. |
+| Replace `-M time 1d` with `-M drop time 1d` or `-M time 1d -M drop` | 10,733 rows and the original totals. A separate test confirmed the previous day's table was unchanged. |
+| Filter `-- ip and not ip` with `-M drop` | A fixed table was replaced and empty. A date template left the old table and its two rows intact. |
+| Role without CREATEDB | Creation failed and the database remained absent. |
+| Existing database with connections disabled | The connection failed and the database OID stayed the same. |
+
+On the private cluster, `ARGUS_TEST_CREATEDB=1 python3 examples/ramysql/test_postgresql.py`
+ran the additional database checks in UTC. Two simultaneous first writers
+stored four rows in a single new database. Reads, `nocreate` and `rewrite`
+left a missing database absent. The dual-driver and PostgreSQL-only builds
+both passed. Read-only checks of both retained `argus_inspect.flows` tables
+returned 10,733 rows each with the dual-driver `rasql`.
+
 ## Remaining qualification and separate workloads
 
 The Linux CI build now runs the PostgreSQL suite on an ephemeral cluster.

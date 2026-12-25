@@ -103,7 +103,11 @@ The reader retrieves the binary record from the MySQL table.
 Use
 .B \-M nocreate
 to prevent the MySQL driver from attempting to create the database.
-PostgreSQL reads never create databases or tables.
+PostgreSQL reads never create or drop databases, schemas or tables.
+To replace a table during insertion, see
+.B \-M drop
+in
+.BR rasqlinsert (1).
 For a MySQL archive indexed by
 .BR rasqltimeindex (1),
 omit the table and supply a time range with
