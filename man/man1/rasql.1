@@ -45,17 +45,17 @@ in the binary record.
 The URI scheme selects a driver enabled at build time.
 .SS PostgreSQL
 .nf
-postgresql://[user@][host][:port]/database/[schema.]table[?options]
+postgres://[user@][host][:port]/database/[schema.]table[?options]
 .fi
 .PP
 The alias
-.B postgres://
+.B postgresql://
 also works.
 The database and table are required.
 Use a slash between the database and the table, and a dot between
 an optional schema and the table name.
 For example,
-.B postgresql://reader@db:5432/traffic/site.flows
+.B postgres://reader@db:5432/traffic/site.flows
 reads
 .B site.flows
 in the database
@@ -65,7 +65,7 @@ Omitting the host uses the libpq connection defaults.
 The schema defaults to
 .BR argus .
 For example,
-.B postgresql:///traffic/flows
+.B postgres:///traffic/flows
 reads
 .B argus.flows
 in the database
@@ -182,7 +182,7 @@ Select destination port 445 in SQL, then filter by source port in Argus
 and print comma-separated fields.
 .PP
 .nf
-rasql \-X \-nn \-r postgresql:///traffic/argus.flows \e
+rasql \-X \-nn \-r postgres:///traffic/argus.flows \e
   \-M "sql=dport='445'" \-c, \-s sport dport pkts bytes \e
   \-\- src port 58707
 .fi
@@ -192,7 +192,7 @@ Write the TCP records from the daily table
 to an Argus file.
 .PP
 .nf
-TZ=UTC rasql \-X \-r 'postgresql:///traffic/argus_%Y_%m_%d' \e
+TZ=UTC rasql \-X \-r 'postgres:///traffic/argus_%Y_%m_%d' \e
   \-M time 1d \-t 2024/01/09 \-w tcp.argus \-\- tcp
 .fi
 .PP
@@ -201,8 +201,8 @@ through the index.
 .PP
 .nf
 rasqltimeindex \-X \-r input.argus \e
-  \-w postgresql:///traffic/argus.ranges
-TZ=UTC rasql \-X \-r postgresql:///traffic/argus.ranges \e
+  \-w postgres:///traffic/argus.ranges
+TZ=UTC rasql \-X \-r postgres:///traffic/argus.ranges \e
   \-M archive \-t 2024/01/09
 .fi
 .PP

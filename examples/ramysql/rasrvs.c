@@ -2752,7 +2752,7 @@ usage ()
 
    fprintf (stdout, "RaSql Version %s\n", version);
 #ifdef ARGUS_POSTGRESQL
-   fprintf(stdout, "usage: %s -r postgresql://[user@]host/db/[schema.]table [-M baseline=URL]\n", ArgusParser->ArgusProgramName);
+   fprintf(stdout, "usage: %s -r " ARGUS_PG_URI_SYNTAX " [-M baseline=URL]\n", ArgusParser->ArgusProgramName);
 #endif
 #ifdef ARGUS_MYSQL
    fprintf (stdout, "usage: %s -r mysql://[user[:pass]@]host[:port]/db/table\n", ArgusParser->ArgusProgramName);

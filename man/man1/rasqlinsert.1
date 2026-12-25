@@ -59,17 +59,17 @@ The URI given to
 selects a driver enabled at build time.
 .SS PostgreSQL
 .nf
-postgresql://[user@][host][:port]/database/[schema.]table[?options]
+postgres://[user@][host][:port]/database/[schema.]table[?options]
 .fi
 .PP
 The alias
-.B postgres://
+.B postgresql://
 also works.
 The database must exist.
 Use a slash between the database and the table, and a dot between
 an optional schema and the table name.
 For example,
-.B postgresql://writer@db:5432/traffic/site.flows
+.B postgres://writer@db:5432/traffic/site.flows
 selects the existing schema
 .B site
 in the database
@@ -77,7 +77,7 @@ in the database
 Omitting the host uses the libpq connection defaults.
 .PP
 With no schema in the URI,
-.B postgresql:///traffic/flows
+.B postgres:///traffic/flows
 writes to
 .B argus.flows
 in the database
@@ -308,7 +308,7 @@ for a query on the same table.
 .nf
 rasqlinsert \-X \-n \-r input.argus \-m none \e
   \-s autoid stime sid inf saddr daddr proto sport dport pkts bytes \e
-  \-w postgresql:///traffic/argus.flows \-\- ip
+  \-w postgres:///traffic/argus.flows \-\- ip
 .fi
 .PP
 Maintain packet and byte totals for each sensor, interface and address pair
@@ -317,7 +317,7 @@ across runs.
 .nf
 rasqlinsert \-X \-n \-r input.argus \-M cache \e
   \-m sid inf saddr daddr \-s stime sid inf saddr daddr pkts bytes \e
-  \-w postgresql:///traffic/argus.pairs \-\- ip
+  \-w postgres:///traffic/argus.pairs \-\- ip
 .fi
 .PP
 Append to daily PostgreSQL tables in the default schema using UTC.
@@ -327,14 +327,14 @@ Records starting on January 9, 2024 go to
 .nf
 TZ=UTC rasqlinsert \-X \-n \-r input.argus \-m none \-M time 1d \e
   \-s autoid stime saddr daddr proto pkts bytes \e
-  \-w 'postgresql:///traffic/argus_%Y_%m_%d' \-\- ip
+  \-w 'postgres:///traffic/argus_%Y_%m_%d' \-\- ip
 .fi
 .PP
 Remove the source and destination user data from just the record
 with identity 1 in the first table.
 .PP
 .nf
-rasqlinsert \-X \-w postgresql:///traffic/argus.flows \e
+rasqlinsert \-X \-w postgres:///traffic/argus.flows \e
   \-M rewrite dsrs=\-suser,\-duser "sql=autoid=1"
 .fi
 .PP

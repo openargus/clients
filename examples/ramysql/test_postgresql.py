@@ -29,7 +29,7 @@ def sql(statement):
 
 def target(name, schema=SCHEMA):
     table = f"{schema}.{name}" if schema else name
-    return f"postgresql:///{quote(os.environ['PGDATABASE'], safe='')}/{table}"
+    return f"postgres:///{quote(os.environ['PGDATABASE'], safe='')}/{table}"
 
 
 def writer(name, *opts, src=FIXTURE, mask="none", fields="stime pkts bytes", count=2,
@@ -104,6 +104,10 @@ def test(directory):
     config.write_text("RA_DATABASE=" + target("flows") + "\n")
     configured = run(BIN / "rasql", "-X", "-F", config, "-nn", "-c,", "-L", "-1", "-s", "sport")
     assert sorted(configured.splitlines()) == ["57429", "58707"]
+    # The original URI spelling must still open the same table in both directions.
+    long_uri = target("flows").replace("postgres://", "postgresql://", 1)
+    ports = run(BIN / "rasql", "-X", "-nn", "-L", "-1", "-c,", "-r", long_uri, "-s", "sport")
+    assert sorted(ports.splitlines()) == ["57429", "58707"]
     assert not read("flows", "-t", "2023/01/10", "-s", "sport")
     read("flows", "-M", "sql=true); SELECT 1;--", fails=True)
     output = directory / "replay.argus"
@@ -112,8 +116,10 @@ def test(directory):
     db = [bytes.fromhex(s) for s in sql(f"SELECT encode(record,'hex') FROM {schema}.flows").splitlines()]
     assert sorted(db) == sorted(replay)
     assert all(r[0] & 15 == 5 and b"\0" in r for r in db)
-    run(*writer("flows", fields=fields))
+    run(BIN / "rasqlinsert", "-X", "-nn", "-r", FIXTURE, "-N", "2", "-m", "none",
+        "-s", *fields.split(), "-w", long_uri, "--", "ip")
     assert sql(f"SELECT count(*) FROM {schema}.flows") == "4"
+    assert len(read("flows", "-s", "sport").splitlines()) == 4
     run(*writer("flows", "-M", "drop", fields=fields))
     assert sql(f"SELECT count(*) FROM {schema}.flows") == "2"
     run(*writer("flows", fields="stime bytes"), fails=True)

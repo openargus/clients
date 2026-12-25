@@ -1091,7 +1091,7 @@ usage ()
 
    fprintf (stdout, "Rasqltimeindex Version %s\n", version);
 #ifdef ARGUS_POSTGRESQL
-   fprintf(stdout, "usage: %s -r filename -w postgresql://host/db/[schema.]index\n", ArgusParser->ArgusProgramName);
+   fprintf(stdout, "usage: %s -r filename -w " ARGUS_PG_URI_SYNTAX "\n", ArgusParser->ArgusProgramName);
 #endif
 #ifdef ARGUS_MYSQL
    fprintf (stdout, "usage: %s -r filename -w mysql://[user[:pass]@]host[:port]/db\n", ArgusParser->ArgusProgramName);

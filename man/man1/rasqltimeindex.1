@@ -18,8 +18,8 @@ in one transaction. Only read trusted indexes on a machine with access
 to the same files.
 .PP
 .nf
-rasqltimeindex \-X \-r /data/flows.argus \-w postgresql:///traffic/argus.ranges
-rasql \-X \-M archive \-t 2024/01/09 \-r postgresql:///traffic/argus.ranges
+rasqltimeindex \-X \-r /data/flows.argus \-w postgres:///traffic/argus.ranges
+rasql \-X \-M archive \-t 2024/01/09 \-r postgres:///traffic/argus.ranges
 .fi
 .SH DESCRIPTION
 .IX  "rasqltimeindex command"  ""  "\fBrasqltimeindex\fP \(em argus data"

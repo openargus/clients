@@ -130,9 +130,9 @@ These proposed invocations use a pre-existing database `traffic` and schema
 ```sh
 rasqlinsert -X -n -N 2 -r pythonlib/test/argus.2024.01.09.out \
   -m none -s stime sid inf saddr daddr proto sport dport pkts bytes \
-  -w 'postgresql://writer@db/traffic/argus.flows' -- ip
+  -w 'postgres://writer@db/traffic/argus.flows' -- ip
 
-rasql -X -nn -r 'postgresql://reader@db/traffic/argus.flows' \
+rasql -X -nn -r 'postgres://reader@db/traffic/argus.flows' \
   -M sql="dport='445'" -c, -s sport dport pkts bytes -- src port 58707
 ```
 
@@ -189,7 +189,7 @@ cache reads. Use a separate connection for an independent scan.
 
 ### PostgreSQL driver details
 
-- **Connect.** Accept `postgresql://` and `postgres://` alongside unchanged
+- **Connect.** Accept `postgres://` and `postgresql://` alongside unchanged
   `mysql://`. The final `/[schema.]table` is Argus syntax. Split it off before
   [libpq URI parsing](https://www.postgresql.org/docs/current/libpq-connect.html),
   preserving query parameters and literal `%Y` and `$field` templates. Default

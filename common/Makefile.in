@@ -113,6 +113,8 @@ SRC = $(COMMONSRC) $(PARSESRC) $(CLIENTSRC) $(OUTPUTSRC) $(EVENTSRC) $(TIMERSRC)
 
 all: $(LIBS)
 
+argus_db.o argus_db_pg.o argus_util.o: $(srcdir)/../include/argus_db.h
+
 @INSTALL_LIB@/argus_common.a: $(COMMONOBJ)
 	rm -f $@; ar qc $@ $(COMMONOBJ)
 	-$(RANLIB) $@

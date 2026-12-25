@@ -170,7 +170,7 @@ def main():
 
     name = "argusbench_" + uuid.uuid4().hex[:16]
     clients = {"mysql": (mysql, f"mysql://{args.mysql_user}@localhost/{name}/"),
-               "postgres": (postgres, f"postgresql:///{pgdb}/{name}.")}
+               "postgres": (postgres, f"postgres:///{pgdb}/{name}.")}
     log("Scratch MySQL database and PostgreSQL schema", name)
     with ExitStack() as cleanup:
         mysql(f"CREATE DATABASE {name}")

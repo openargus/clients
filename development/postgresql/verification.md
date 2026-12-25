@@ -77,9 +77,9 @@ database with no `argus` schema.
 ```sh
 bin/rasqlinsert -X -n -r pythonlib/test/argus.2024.01.09.out \
   -m none -M time 1d -s stime sid inf saddr daddr proto sport dport pkts bytes \
-  -w 'postgresql:///postgres/argus_%Y_%m_%d' -- ip
+  -w 'postgres:///postgres/argus_%Y_%m_%d' -- ip
 bin/rasql -X -nn -L -1 -M time 1d -t 2024/01/09 \
-  -r 'postgresql:///postgres/argus_%Y_%m_%d' | wc -l
+  -r 'postgres:///postgres/argus_%Y_%m_%d' | wc -l
 ```
 
 The writer created `argus.argus_2024_01_09`. Both the pattern and the
@@ -89,6 +89,13 @@ CREATE failed without leaving a schema. After the owner created `argus`
 and granted USAGE and CREATE there, the same role wrote all 10,733 rows
 to a separate table. The regression also covers concurrent creation of
 two different tables, explicit schema names, reads, rewrite and `nocreate`.
+
+After making `postgres://` the preferred spelling, the dual-driver build
+repeated the daily insert above on a private PostgreSQL 19 server.
+Reading the same table through `postgres://` and `postgresql://` produced
+the same 10,733 rows as direct `ra` output for all ten selected fields
+after sorting. The integration test also appends with the longer spelling
+and reads the result with the shorter one.
 
 ## Remaining qualification and separate workloads
 

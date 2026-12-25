@@ -46,11 +46,11 @@ While running \fBrabehave\fP a lot of help can be obtained from the on-line
 help system, using the ":h" command.
  
 .SH POSTGRESQL
-With libpq support, \fB\-r postgresql://[user@]host/database/[schema.]table\fP
+With libpq support, \fB\-r postgres://[user@][host][:port]/database/[schema.]table\fP
 loads an Argus record table. The default schema is \fBargus\fP.
 Use libpq connection settings or a password file for authentication.
 The interactive input command accepts the same table URI.
-Use \fB\-M baseline=postgresql:///traffic/argus.annual\fP to load
+Use \fB\-M baseline=postgres:///traffic/argus.annual\fP to load
 an explicit baseline table. Repeat the baseline option for monthly
 and daily tables, in that order. Live SQL predicates and record limits
 apply to the input stream separately.

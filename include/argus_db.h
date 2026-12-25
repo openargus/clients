@@ -10,10 +10,13 @@ struct ArgusRecordStruct;
 struct ArgusRecord;
 struct ArgusAggregatorStruct;
 
+#define ARGUS_PG_URI_PREFIX "postgres://"
+
 static inline int
 ArgusPostgresURL(const char *s)
 {
-   return s && (!strncmp(s, "postgresql://", 13) || !strncmp(s, "postgres://", 11));
+   return s && (!strncmp(s, ARGUS_PG_URI_PREFIX, sizeof(ARGUS_PG_URI_PREFIX) - 1) ||
+                !strncmp(s, "postgresql://", sizeof("postgresql://") - 1));
 }
 
 /* Plain targets can be edited or reused in a curses input field. Never
@@ -22,7 +25,7 @@ static inline const char *
 ArgusDBDisplayName(const char *s)
 {
    return ArgusPostgresURL(s) && (strchr(s, '@') || strchr(s, '?')) ?
-          "postgresql://..." : s;
+          ARGUS_PG_URI_PREFIX "..." : s;
 }
 
 struct ArgusInput *ArgusDBInput(struct ArgusParserStruct *, int);
@@ -30,7 +33,7 @@ int ArgusDBEncode(struct ArgusRecordStruct *, int, char *);
 int ArgusDBValidRecord(const void *, size_t);
 
 #ifdef ARGUS_POSTGRESQL
-#define ARGUS_PG_URI_SYNTAX "postgresql://[user@][host][:port]/database/[schema.]table[?options]"
+#define ARGUS_PG_URI_SYNTAX ARGUS_PG_URI_PREFIX "[user@][host][:port]/database/[schema.]table[?options]"
 
 struct ArgusPgWriter;
 typedef int (*ArgusDBConsumer)(struct ArgusParserStruct *, struct ArgusInput *,
