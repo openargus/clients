@@ -25,6 +25,7 @@ The Argus clients:
 ### Key Tools
 
 - **`ra`** — print and filter Argus flow records
+- **`rasqlinsert` and `rasql`** — store and read binary Argus records in [PostgreSQL or MySQL/MariaDB](examples/ramysql/POSTGRESQL.md)
 - **`radsrs`** — inspect the structure of each flow record, including its data segment records (DSRs) in wire order and their decoded fields. [Record inspector guide](examples/radsrs/README)
 - **`racluster`** — aggregate/cluster flow records by configurable keys
 - **`radium`** — flow-data distribution server (fan-out to multiple clients)

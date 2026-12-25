@@ -103,7 +103,8 @@ Argus clients provide a comprehensive suite of tools for flow data processing, a
 | radns         | `radns.c`         |     - | DNS processing              |
 | radnsdb       | `radnsdb.c`       |     - | DNS database                |
 | ramanage      | `ramanage.c`      |   61K | Archive management          |
-| rasql         | `rasql.c`         |     - | SQL interface               |
+| rasql         | `rasql.c`         |     - | SQL record reader           |
+| rasqlinsert   | `rasqlinsert.c`   |     - | SQL record writer           |
 | ragraph       | `ragraph.c`       |     - | Graph generation            |
 | raplot        | `raplot.c`        |     - | Plot generation             |
 
@@ -253,7 +254,8 @@ Argus clients provide a comprehensive suite of tools for flow data processing, a
 | Tool           | Primary Use        | Key Options                     |
 |----------------|--------------------|---------------------------------|
 | ramanage       | Archive management | `-a` (archive), `-r` (rotate)   |
-| rasql          | SQL interface      | `-h` (host), `-d` (database)    |
+| rasql          | SQL record reader  | `-r` (URI), `-M sql=` (filter)  |
+| rasqlinsert    | SQL record writer  | `-w` (URI), `-m` (flow key)     |
 | rastream       | Stream processing  | `-S` (socket), `-w` (write)     |
 | radbaserollup  | DB aggregation     | `-t` (table), `-i` (interval)   |
 

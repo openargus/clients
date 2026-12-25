@@ -2,8 +2,9 @@
 
 The implementation tested on 2026-12-24 was client revision
 `807bd804f58abe35d8ca1ca3da3ac650d0357eb1` on `carter/postgres`.
-It is based on `4b805f8b`. This report covers the feature worktree.
-The 5.2.0 release checkout and qualification register are unchanged.
+It is based on `4b805f8b`. This report covers the feature worktree before
+integration. See the [5.2.0 compatibility register](../releases/5.2.0/compatibility.md)
+for the release build.
 
 Tests ran on macOS 27.3 arm64 with the normal threaded build, PostgreSQL
 19.0 and MySQL 26.10.0. Both test servers used temporary data directories
@@ -175,8 +176,9 @@ was verified on 27.3 only.
 ## Remaining qualification and separate workloads
 
 The Linux CI build now runs the PostgreSQL suite on an ephemeral cluster.
-Linux execution, MariaDB, remote TLS, extended live-stream soak tests,
-site-specific field formats and sustained-load testing remain open.
+At the end of feature testing, Linux execution, MariaDB, remote TLS,
+extended live-stream tests, site-specific field formats and sustained-load
+testing remained open.
 The [local performance comparison](performance.md) covers file inserts
 and warm reads with both drivers on macOS.
 
