@@ -39,7 +39,7 @@ def pages(sources, env):
 
 
 class StoredSourceTest(unittest.TestCase):
-    def check_executable(self, source, expected, environment):
+    def check_executable(self, source, expected, environment, *, baseline=None, options=()):
         """Run a copy with no checkout, Bun or rasql on its search path."""
         import fcntl
         import pty
@@ -48,7 +48,9 @@ class StoredSourceTest(unittest.TestCase):
         import termios
 
         with tempfile.TemporaryDirectory() as directory:
-            program = shutil.copy2(HERE.parents[1] / "bin/ratop-tui", directory)
+            binary = "rabehave-tui" if baseline else "ratop-tui"
+            program = shutil.copy2(HERE.parents[1] / "bin" / binary, directory)
+            args = ["-M", "baseline=" + str(baseline), *options] if baseline else []
             env = dict(environment, HOME=directory, TMPDIR=directory, TERM="xterm-256color",
                        PATH=os.defpath, RA_COLOR_CONFIG="")
             for key in ("PYTHON", "PYTHONPATH", "RASQL"):
@@ -56,7 +58,7 @@ class StoredSourceTest(unittest.TestCase):
             master, slave = pty.openpty()
             try:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 26, 172, 0, 0))
-                with subprocess.Popen([program, "-r", source], cwd=directory, env=env,
+                with subprocess.Popen([program, *args, "-r", source], cwd=directory, env=env,
                                       stdin=slave, stdout=slave, stderr=slave) as client:
                     screen = bytearray()
                     sent_quit = False
@@ -77,11 +79,59 @@ class StoredSourceTest(unittest.TestCase):
             finally:
                 os.close(master)
                 os.close(slave)
-            self.assertEqual(list(Path(directory).glob("ratop-tui-*")), [])
+            self.assertEqual(list(Path(directory).glob(binary + "-*")), [])
 
     @unittest.skipUnless(os.getenv("ARGUS_TEST_STANDALONE") == "1", "requires make ratop-tui")
     def test_compiled_client(self):
         self.check_executable(FIXTURE, b"30.0.0.2", os.environ)
+
+    @unittest.skipUnless(os.getenv("ARGUS_TEST_STANDALONE") == "1", "requires make rabehave-tui")
+    def test_compiled_comparison(self):
+        self.check_executable(SAMPLE, b"40 anomalous", os.environ,
+            baseline=SAMPLE.with_name("baseline.2024.01.25.out"),
+            options=("-m", "sid", "saddr", "daddr", "proto", "dport",
+                     "--metrics", HERE.parents[1] / "support/Config/services.stats.sig"))
+
+    @unittest.skipUnless(os.getenv("ARGUS_TEST_STANDALONE") == "1", "requires make rabehave-tui")
+    def test_compiled_baseline_self_comparison(self):
+        base = SAMPLE.with_name("baseline.2024.01.25.out")
+        self.check_executable(base, b"8103 normal", os.environ, baseline=base,
+                              options=("--compare", "pkts,bytes"))
+
+    def check_sql_baseline(self, source, env):
+        comparison = subprocess.run(
+            [sys.executable, HERE / "behave.py", "--baseline", source,
+             "--key", "sid saddr daddr", "--compare", "pkts,bytes", "--", SAMPLE],
+            input='{"limit":1}\n', text=True, capture_output=True, env=env, timeout=20)
+        self.assertEqual(comparison.returncode, 0, comparison.stderr)
+        _, report = map(json.loads, comparison.stdout.splitlines())
+        self.assertEqual((report["inputs"], report["records"]), (10968, 10968))
+        self.assertEqual(report["counts"], {"normal": 986, "missing": 0, "new": 0, "anomalous": 0})
+        if os.getenv("ARGUS_TEST_STANDALONE") == "1":
+            self.check_executable(SAMPLE, b"986 normal", env, baseline=source,
+                                  options=("-m", "sid", "saddr", "daddr", "--compare", "pkts,bytes"))
+
+    def check_sql_reload(self, source, env, change_view):
+        with subprocess.Popen([sys.executable, HERE / "behave.py", "--baseline", source,
+                               "--key", "sid saddr daddr"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True, env=env) as worker:
+            def request(**options):
+                worker.stdin.write(json.dumps(options) + "\n")
+                worker.stdin.flush()
+                result = json.loads(worker.stdout.readline())
+                self.assertNotEqual(result["type"], "error", result)
+                return result
+            try:
+                self.assertEqual(json.loads(worker.stdout.readline())["type"], "ready")
+                self.assertEqual(request(limit=1)["baseline"], 986)
+                change_view()
+                self.assertEqual(request(limit=1)["baseline"], 986)
+                request(op="model", key="sid saddr daddr proto sport dport")
+                page = request(limit=1)
+                self.assertEqual((page["inputs"], page["baseline"], page["counts"]["missing"]), (1, 1, 1))
+            finally:
+                worker.stdin.close()
+            self.assertEqual(worker.wait(timeout=5), 0)
 
     def complete_models(self, source, env):
         # Request all pages, including on both sides of an interactive time change.
@@ -187,8 +237,11 @@ class StoredSourceTest(unittest.TestCase):
                 self.assertEqual(self.complete_models("postgres:///postgres/flows", env), expected)
                 qualified = "postgresql://observer@/postgres/site.flows?application_name=opentui"
                 self.assertEqual(self.complete_models(qualified, env), expected)
+                self.check_sql_baseline(qualified, env)
                 if os.getenv("ARGUS_TEST_STANDALONE") == "1":
                     self.check_executable(qualified, b"10968 flows read", env)
+                self.check_sql_reload(qualified, env, lambda: run("psql", "-X", "-U", "argus_owner",
+                    "-v", "ON_ERROR_STOP=1", "-c", "CREATE OR REPLACE VIEW site.flows AS SELECT record FROM argus.flows LIMIT 1"))
                 ready, actual = pages(["postgres:///postgres/site.empty", FIXTURE], env)
                 self.assertEqual(actual, pages([FIXTURE], env)[1])
                 self.assertEqual(ready["source_info"][0]["type"], "postgres")
@@ -251,6 +304,10 @@ class StoredSourceTest(unittest.TestCase):
                 stored.write_bytes(gzip.compress(data))
                 self.assertEqual(self.complete_models(stored, env), expected)
                 self.assertEqual(self.complete_models("mysql://observer@localhost/argus/flows", env), expected)
+                self.check_sql_baseline("mysql://observer@localhost/argus/flows", env)
+                subprocess.run([*cli, "-e", "CREATE VIEW argus.current_flows AS SELECT * FROM argus.flows"], check=True)
+                self.check_sql_reload("mysql://observer@localhost/argus/current_flows", env, lambda: subprocess.run(
+                    [*cli, "-e", "ALTER VIEW argus.current_flows AS SELECT * FROM argus.flows LIMIT 1"], check=True))
             finally:
                 server.terminate()
                 server.wait(timeout=20)

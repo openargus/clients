@@ -6336,135 +6336,42 @@ ArgusColorAvailability(struct ArgusParserStruct *parser, struct ArgusRecordStruc
    return(retn);
 }
 
+static short
+RaAddressPair(enum ArgusAddressClass kind, short pair)
+{
+   switch (kind) {
+      case ARGUS_ADDR_LOCAL_HOST:   return COLOR_PAIR(ARGUS_BLUE);
+      case ARGUS_ADDR_LOCAL_NET:    return COLOR_PAIR(ARGUS_CYAN);
+      case ARGUS_ADDR_MULTICAST_V4: return COLOR_PAIR(ARGUS_VIOLET);
+      case ARGUS_ADDR_MULTICAST_V6: return COLOR_PAIR(ARGUS_BASE00);
+      default: return pair;
+   }
+}
+
 int
 ArgusColorAddresses(struct ArgusParserStruct *parser, struct ArgusRecordStruct *ns, struct ArgusAttributeStruct *cols, short pair, attr_t attr)
 {
-   struct ArgusLabelerStruct *labeler = NULL;
-   int ArgusSrcAddrPair, ArgusDstAddrPair;
-   int retn = 0;
+   int type = ns->hdr.type & 0xf0;
+   if (!ArgusTerminalColors || !ns->dsrs[ARGUS_FLOW_INDEX] ||
+       (type != ARGUS_NETFLOW && type != ARGUS_AFLOW && type != ARGUS_FAR))
+      return 0;
 
-   if (ArgusTerminalColors) {
-      extern int ArgusTestMulticast( struct ArgusInput *input, unsigned int);
-      struct ArgusFlow *flow = (struct ArgusFlow *) ns->dsrs[ARGUS_FLOW_INDEX];
-
-      ArgusSrcAddrPair = pair;
-      ArgusDstAddrPair = pair;
-
-      switch (ns->hdr.type & 0xF0) {
-         case ARGUS_MAR:
-         case ARGUS_EVENT: {
-            break;
-         }
-
-         case ARGUS_NETFLOW:
-         case ARGUS_AFLOW:
-         case ARGUS_FAR: {
-            if (flow) {
-               int i, done;
-               switch (flow->hdr.subtype & 0x3F) {
-                  case ARGUS_FLOW_CLASSIC5TUPLE:
-                  case ARGUS_FLOW_LAYER_3_MATRIX: {
-                     switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                        case ARGUS_TYPE_IPV4: {
-                           if (ArgusTestMulticast(ns->input, flow->ip_flow.ip_src))
-                              ArgusSrcAddrPair = COLOR_PAIR(ARGUS_VIOLET);
-
-                           if (ArgusTestMulticast(ns->input, flow->ip_flow.ip_dst))
-                              ArgusDstAddrPair = COLOR_PAIR(ARGUS_VIOLET);
-
-                           if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                              int status;
-
-                              status = RaProcessAddressLocality (parser, labeler, ns, &flow->ip_flow.ip_src, flow->ip_flow.smask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                              switch (status) {
-                                 case ARGUS_MY_ADDRESS: ArgusSrcAddrPair = COLOR_PAIR(ARGUS_BLUE); break;
-                                 case ARGUS_MY_NETWORK: ArgusSrcAddrPair = COLOR_PAIR(ARGUS_CYAN); break;
-                              }
-
-                              status = RaProcessAddressLocality (parser, labeler, ns, &flow->ip_flow.ip_dst, flow->ip_flow.dmask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                              switch (status) {
-                                 case ARGUS_MY_ADDRESS: ArgusDstAddrPair = COLOR_PAIR(ARGUS_BLUE); break;
-                                 case ARGUS_MY_NETWORK: ArgusDstAddrPair = COLOR_PAIR(ARGUS_CYAN); break;
-                              }
-                           }
-                           break;
-                        }
-
-                        case ARGUS_TYPE_IPV6: {
-#ifndef IN6_IS_ADDR_MULTICAST
-#define IN6_IS_ADDR_MULTICAST(a) (((__const uint8_t *) (a))[0] == 0xff)
-#endif
-                           if (IN6_IS_ADDR_MULTICAST((struct in6_addr *)&flow->ipv6_flow.ip_src))
-                              ArgusSrcAddrPair = COLOR_PAIR(ARGUS_BASE00);
-
-                           if (IN6_IS_ADDR_MULTICAST((struct in6_addr *)&flow->ipv6_flow.ip_dst))
-                              ArgusDstAddrPair = COLOR_PAIR(ARGUS_BASE00);
-
-                           break;
-                        }
-                     }
-                     break;
-                  }
-
-                  case ARGUS_FLOW_ARP: {
-                     switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
-                        case ARGUS_TYPE_ARP: {
-                           if ((labeler = parser->ArgusLocalLabeler) != NULL) {
-                              int status;
-
-                              status = RaProcessAddressLocality (parser, labeler, ns, &flow->arp_flow.arp_spa, 32, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                              switch (status) {
-                                 case ARGUS_MY_ADDRESS: ArgusSrcAddrPair = COLOR_PAIR(ARGUS_BLUE); break;
-                                 case ARGUS_MY_NETWORK: ArgusSrcAddrPair = COLOR_PAIR(ARGUS_CYAN); break;
-                              }
-
-                              status = RaProcessAddressLocality (parser, labeler, ns, &flow->arp_flow.arp_tpa, 32, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH);
-                              switch (status) {
-                                 case ARGUS_MY_ADDRESS: ArgusDstAddrPair = COLOR_PAIR(ARGUS_BLUE); break;
-                                 case ARGUS_MY_NETWORK: ArgusDstAddrPair = COLOR_PAIR(ARGUS_CYAN); break;
-                              }
-                           }
-                        }
-                     }
-                     break;
-                  }
-               }
-
-               for (i = 0, done = 0; i < MAX_PRINT_ALG_TYPES && !done; i++) {
-                  struct ArgusPrintFieldStruct *f;
-                  if ((f = parser->RaPrintAlgorithmList[i]) != NULL) {
-                     int slen   = f->length;
-                     int offset = f->offset;
-                     int x;
-
-                     switch (f->value) {
-                        case ARGUSPRINTSRCADDR: {
-                           f->pair = ArgusSrcAddrPair;
-                           f->attr = attr;
-                           for (x = 0; x < slen; x++) {
-                              cols[offset + x].pair = f->pair;
-                              cols[offset + x].attr = f->attr;
-                           }
-                           break;
-                        }
-                        case ARGUSPRINTDSTADDR: {
-                           f->pair = ArgusDstAddrPair;
-                           f->attr = attr;
-                           for (x = 0; x < slen; x++) {
-                              cols[offset + x].pair = f->pair;
-                              cols[offset + x].attr = f->attr;
-                           }
-                           break;
-                        }
-                     }
-                  } else
-                     done = 1;
-               }
-            }
-         }
+   short src = RaAddressPair(ArgusClassifyAddress(parser, ns, ARGUS_SRC), pair);
+   short dst = RaAddressPair(ArgusClassifyAddress(parser, ns, ARGUS_DST), pair);
+   for (int i = 0; i < MAX_PRINT_ALG_TYPES; i++) {
+      struct ArgusPrintFieldStruct *f = parser->RaPrintAlgorithmList[i];
+      if (f == NULL)
+         break;
+      if (f->value != ARGUSPRINTSRCADDR && f->value != ARGUSPRINTDSTADDR)
+         continue;
+      f->pair = f->value == ARGUSPRINTSRCADDR ? src : dst;
+      f->attr = attr;
+      for (int x = 0; x < f->length; x++) {
+         cols[f->offset + x].pair = f->pair;
+         cols[f->offset + x].attr = attr;
       }
    }
-   return (retn);
+   return 0;
 }
 
 

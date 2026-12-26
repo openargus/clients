@@ -11,30 +11,41 @@ import re
 import sys
 from threading import Event, Thread
 import time
-from sources import add_stored_source
+if __package__:
+    from .sources import add_stored_source
+else:
+    from sources import add_stored_source
 
 
 MODELS = {"flows": "sid saddr daddr proto sport dport", "host-pairs": "sid saddr daddr"}
 IDLE_SECONDS = 60
 CAPACITY = 65536
+FLOW_OPTIONS = {"RA_LOCAL", "RA_LOCAL_DIRECTION", "RA_PORT_DIRECTION", "RA_LOCAL_CORRECT",
+                "RA_RECORD_CORRECTION", "RA_LOCALITY_DISPLAY"}
+STARTUP_OPTIONS = FLOW_OPTIONS | {"RA_FIELD_SPECIFIER", "RA_CORRELATE_EVENTS"}
 
 
 def send(message):
     print(json.dumps(message, separators=(",", ":")), flush=True)
 
 
-def read_startup_config(path):
-    settings = {"startup_fields": [], "correlate_events": False}
-    if not path.is_file():
+def read_startup_config(path, *, rule_colors=False):
+    settings = {"startup_fields": [], "correlate_events": False, "flow_options": []}
+    allowed = STARTUP_OPTIONS | {"RA_COLOR_CONFIG", "RA_COLOR_SUPPORT"} if rule_colors else STARTUP_OPTIONS
+    try:
+        if path is None or not path.is_file():
+            return settings
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        settings["startup_warning"] = f"~/.rarc: {exc}"
         return settings
-    text = path.read_text(encoding="utf-8", errors="replace")
     # Argus joins continued lines after stripping the next line's indentation.
     text = re.sub(r"\\\n[ \t]*", "", text)
     fields_valid = True
     for line in text.splitlines():
         key, separator, value = line.partition("=")
         key = key.strip()
-        if not separator or key not in ("RA_FIELD_SPECIFIER", "RA_CORRELATE_EVENTS"):
+        if not separator or key not in allowed:
             continue
         value = value.strip()
         if value.startswith(('"', "'")):
@@ -47,11 +58,36 @@ def read_startup_config(path):
                 continue
         else:
             value = re.split(r"(?:^|\s)(?://|#)", value, maxsplit=1)[0]
-        if key == "RA_CORRELATE_EVENTS":
+        if key in FLOW_OPTIONS:
+            if key == "RA_LOCAL":
+                value = os.path.expanduser(value)
+                if not Path(value).is_file():
+                    settings["startup_warning"] = f"~/.rarc: cannot read RA_LOCAL file {value}"
+                    continue
+            if key == "RA_LOCALITY_DISPLAY" and value.lower() not in ("", "sensor", "site"):
+                settings["startup_warning"] = "~/.rarc: RA_LOCALITY_DISPLAY expects sensor or site"
+                continue
+            settings["flow_options"].append((key, value))
+        elif key == "RA_CORRELATE_EVENTS":
             settings["correlate_events"] = value.lower().startswith("yes")
+        elif key == "RA_COLOR_SUPPORT":
+            settings["color_support"] = value.lower().startswith("yes")
+        elif key == "RA_COLOR_CONFIG":
+            settings["color_config"] = value
         elif fields_valid:
             settings["startup_fields"].extend(value.replace(",", " ").split())
     return settings
+
+
+def start_observations(reader, keys, paths, server, time_range, correlate_events, flow_options,
+                       *, idle_seconds=IDLE_SECONDS, capacity=CAPACITY):
+    """Apply ratop input policy once, after any reference has been frozen."""
+    options = dict(correlate_events=correlate_events, flow_options=flow_options)
+    if server:
+        reader.add_server(server).start_live(*keys, idle_seconds=idle_seconds, capacity=capacity, **options)
+        return 0, [{"type": "server", "name": server, "replayable": False}]
+    sources = [add_stored_source(reader, path) for path in paths]
+    return reader.aggregate(*keys, time_range=time_range, **options), sources
 
 
 def page_reply(reader, models, line, status=None):
@@ -98,6 +134,8 @@ def page_reply(reader, models, line, status=None):
             return {"type": "result", "op": op, "model": model, "config": current,
                     "message": f"{model}: idle {idle}s, capacity {capacity}"}
         if op == "model":
+            if status and status.get("replay_state") == "Playing":
+                raise ValueError("finish playback before changing models (:U 0)")
             config = models[model]
             key = request.get("key", config["key"])
             expression = request.get("filter", config["filter"])
@@ -105,14 +143,24 @@ def page_reply(reader, models, line, status=None):
             if not all(isinstance(s, str) and "\0" not in s for s in (key, expression, label)):
                 raise ValueError("model key, filter and label must be text")
             reader.replace_model(index, key, filter=expression, label=label)
+            extra = {}
+            if hasattr(reader, "base_info"):
+                key = reader.key
+                extra["baseline_info"] = reader.base_info
             live = status and "connections" in status
+            action = "from now" if live else "files replayed"
+            if extra and key != config["key"]:
+                action = f"baselines reloaded, {action}"
             models[model] = {**config, "key": key, "filter": expression, "label": label, "generation": config["generation"] + 1,
                              "from_record": status["records"] if live else 0, "changed_at": time.time()}
-            return {"type": "result", "model": model, "config": models[model], "op": op,
-                    "message": f"{model}: {key} ({'from now' if live else 'files replayed'})"}
+            return {"type": "result", "model": model, "config": models[model], "op": op, **extra,
+                    "message": f"{model}: {key} ({action})"}
         if op == "export":
+            options = {"view": request["view"]} if "view" in request else {}
+            if "sort" in request:
+                options["sort"] = request["sort"]
             count = reader.export(request["path"], index, request.get("filter", ""),
-                                  request.get("sort", "pkts"), request.get("reverse", False))
+                                  reverse=request.get("reverse", False), **options)
             return {"type": "result", "op": op, "message": f"Wrote {count} aggregates to {request['path']}"}
         if op != "page":
             raise ValueError(f"unknown operation: {op}")
@@ -235,7 +283,7 @@ def serve_live(reader, models):
             diagnostic = str(exc)
         if state == "Connected":
             delay = 1
-        state = "Reconnecting"
+        state = "Disconnected · retrying" if hasattr(reader, "base_info") else "Reconnecting"
         retry_at = time.monotonic() + delay
         while not closed.is_set() and (remaining := retry_at - time.monotonic()) > 0:
             try:
@@ -245,7 +293,28 @@ def serve_live(reader, models):
         delay = min(30, delay * 2)
 
 
-def serve(paths, server=None, input_filter="", time_range=""):
+def configure_colors(reader, settings, *, ignore_rarc, no_color):
+    config = os.environ.get("RA_COLOR_CONFIG", settings.pop("color_config", None))
+    support = settings.pop("color_support", None)
+    settings["color_support"] = False
+    if no_color or support is False or config == "":
+        return
+    if config is None and not ignore_rarc:
+        default = Path.home() / ".racolor.conf"
+        if default.is_file():
+            config = str(default)
+    if not config and not support:
+        return
+    path = os.path.expanduser(config) if config else None
+    try:
+        reader.set_color_config(path, address_colors=True)
+    except ValueError as exc:
+        settings["startup_warning"] = str(exc)
+        return
+    settings.update(color_support=True, color_config=path)
+
+
+def serve(paths, server=None, input_filter="", time_range="", ignore_rarc=False, no_color=False):
     # Prefer the extension built in this checkout to a system installation.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pythonlib"))
     from argusPython import Reader
@@ -253,36 +322,21 @@ def serve(paths, server=None, input_filter="", time_range=""):
     if not hasattr(Reader, "play"):
         raise RuntimeError("rebuild the Argus libraries and Python extension with make")
 
-    try:
-        settings = read_startup_config(Path.home() / ".rarc")
-    except OSError as exc:
-        settings = {"correlate_events": False, "startup_warning": f"~/.rarc: {exc}"}
-    correlate_events = settings["correlate_events"]
+    settings = read_startup_config(None if ignore_rarc else Path.home() / ".rarc", rule_colors=True)
     with Reader(filter=input_filter) as reader:
         started = time.time()
         models = {name: {"key": key, "filter": "", "label": "", "generation": 1, "from_record": 0, "changed_at": started}
                   for name, key in MODELS.items()}
+        records, sources = start_observations(reader, MODELS.values(), paths, server, time_range,
+                                              settings["correlate_events"], settings["flow_options"])
         if server:
-            reader.add_server(server).start_live(*MODELS.values(), idle_seconds=IDLE_SECONDS, capacity=CAPACITY,
-                                                 correlate_events=correlate_events)
             for config in models.values():
                 config.update(idle_seconds=IDLE_SECONDS, capacity=CAPACITY, retention_from_record=0, retention_changed_at=started)
-            sources = [{"type": "server", "name": server, "replayable": False}]
-            records = 0
-        else:
-            sources = [add_stored_source(reader, path) for path in paths]
-            records = reader.aggregate(*MODELS.values(), time_range=time_range, correlate_events=correlate_events)
-        config = os.environ.get("RA_COLOR_CONFIG")
-        if config is None:
-            default_config = Path.home() / ".racolor.conf"
-            if default_config.is_file():
-                config = str(default_config)
-        if config:
-            reader.set_color_config(os.path.expanduser(config))
+        configure_colors(reader, settings, ignore_rarc=ignore_rarc, no_color=no_color)
         ready = {"type": "ready", "records": records, "fields": reader.print_fields,
                  "sort_fields": reader.sort_fields, "models": MODELS, "model_config": models, "time_window": reader.time_window,
                  "input_filter": input_filter, "sources": [s["name"] for s in sources], "source_info": sources,
-                 "source_type": "server" if server else "files", "correction": False,
+                 "source_type": "server" if server else "files", "correction": reader.correction,
                  "idle_seconds": IDLE_SECONDS if server else 0, "capacity": CAPACITY if server else None}
         ready.update(settings)
         send(ready)
@@ -293,6 +347,8 @@ def serve(paths, server=None, input_filter="", time_range=""):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
+    cli.add_argument("-X", dest="ignore_rarc", action="store_true")
+    cli.add_argument("-M", dest="mode", choices=["nocolor"])
     cli.add_argument("-S", dest="server")
     cli.add_argument("-t", dest="time_range", default="")
     cli.add_argument("--input-filter", default="")
@@ -303,6 +359,6 @@ if __name__ == "__main__":
     try:
         if args.server and args.time_range:
             cli.error("historical time selection requires a stored source")
-        serve(args.paths, args.server, args.input_filter, args.time_range)
+        serve(args.paths, args.server, args.input_filter, args.time_range, args.ignore_rarc, args.mode == "nocolor")
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
         sys.exit(f"Argus reader: {exc}")

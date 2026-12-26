@@ -6424,6 +6424,54 @@ ArgusTestMulticast( struct ArgusInput *input, unsigned int addr)
    return 0;
 }
 
+/* ratop's address colors use the site match rank, which can differ from the
+ * stored sloc/dloc score. A site match takes precedence over multicast. */
+enum ArgusAddressClass
+ArgusClassifyAddress(struct ArgusParserStruct *parser, struct ArgusRecordStruct *record, int side)
+{
+   struct ArgusFlow *flow = (void *)record->dsrs[ARGUS_FLOW_INDEX];
+   unsigned int *addr;
+   int mask, multicast = 0;
+   int src = side == ARGUS_SRC;
+
+   if (!flow)
+      return ARGUS_ADDR_DEFAULT;
+   switch (flow->hdr.subtype & 0x3f) {
+      case ARGUS_FLOW_CLASSIC5TUPLE:
+      case ARGUS_FLOW_LAYER_3_MATRIX:
+         switch (flow->hdr.argus_dsrvl8.qual & 0x1f) {
+            case ARGUS_TYPE_IPV4:
+               addr = src ? &flow->ip_flow.ip_src : &flow->ip_flow.ip_dst;
+               mask = src ? flow->ip_flow.smask : flow->ip_flow.dmask;
+               multicast = ArgusTestMulticast(record->input, *addr);
+               break;
+            case ARGUS_TYPE_IPV6: {
+               const unsigned char *bytes = (const unsigned char *)(src ? &flow->ipv6_flow.ip_src : &flow->ipv6_flow.ip_dst);
+               return bytes[0] == 0xff ? ARGUS_ADDR_MULTICAST_V6 : ARGUS_ADDR_DEFAULT;
+            }
+            default:
+               return ARGUS_ADDR_DEFAULT;
+         }
+         break;
+      case ARGUS_FLOW_ARP:
+         if ((flow->hdr.argus_dsrvl8.qual & 0x1f) != ARGUS_TYPE_ARP)
+            return ARGUS_ADDR_DEFAULT;
+         addr = src ? &flow->arp_flow.arp_spa : &flow->arp_flow.arp_tpa;
+         mask = 32;
+         break;
+      default:
+         return ARGUS_ADDR_DEFAULT;
+   }
+   if (parser->ArgusLocalLabeler) {
+      switch (RaProcessAddressLocality(parser, parser->ArgusLocalLabeler, record, addr,
+                                       mask, ARGUS_TYPE_IPV4, ARGUS_NODE_MATCH)) {
+         case ARGUS_MY_ADDRESS: return ARGUS_ADDR_LOCAL_HOST;
+         case ARGUS_MY_NETWORK: return ARGUS_ADDR_LOCAL_NET;
+      }
+   }
+   return multicast ? ARGUS_ADDR_MULTICAST_V4 : ARGUS_ADDR_DEFAULT;
+}
+
 int
 ArgusProcessESPAvailability (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus)
 {

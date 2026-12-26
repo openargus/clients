@@ -6,6 +6,7 @@ import { resolve } from "node:path"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { parseSource, runClient } from "./client"
+import { parseBehavior, runBehavior } from "./behave"
 import { isDatabase, sourceLabel } from "./screen"
 
 test("SQL sources pass intact to the worker and show only the table in the sidebar", () => {
@@ -67,6 +68,7 @@ test("display filters and sort belong to each view, including views of the same 
 })
 
 test("live reports preserve the prompt and display pause across one server stream", async () => {
+  writeFileSync(resolve(home, ".racolor.conf"), 'filter="src pkts gt 1" color="proto:ORANGE"\n')
   const bytes = readFileSync(file)
   const flow = bytes.subarray(bytes.readUInt16BE(2) * 4)
   let peer: Socket | undefined
@@ -88,10 +90,13 @@ test("live reports preserve the prompt and display pause across one server strea
   const until = (text: string) => ui.waitForFrame(f => f.includes(text), { maxPasses: 1500 })
   try {
     await until("1 flow read")
+    const protocol = () => ui.captureSpans().lines.flatMap(l => l.spans).find(s => s.text.includes("udp"))!
+    expect(protocol().fg.toInts()).toEqual(RGBA.fromIndex(244).toInts())
     ui.mockInput.pressKey(":")
     await ui.mockInput.typeText("s proto spkts")
     peer!.write(flow)
     expect(await until("2 flows read")).toContain(":s proto spkts")
+    expect(protocol().fg.toInts()).toEqual(RGBA.fromIndex(166).toInts())
     ui.mockInput.pressEnter()
     await until("Proto spkts")
     ui.mockInput.pressKey("\\")
@@ -261,6 +266,71 @@ test("home racolor rules paint the full row and override individual fields", asy
   }
 })
 
+test("rarc rules override address defaults and paint formatted fields in filter order", async () => {
+  writeFileSync(resolve(home, ".rarc"), [
+    'RA_COLOR_SUPPORT="yes"', 'RA_COLOR_CONFIG=~/rules.conf',
+    'RA_LOCAL=~/site.conf', 'RA_LOCALITY_DISPLAY=site',
+    'RA_FIELD_SPECIFIER="rank proto saddr sloc::%s daddr sport dport bytes"',
+  ].join("\n"))
+  writeFileSync(resolve(home, "site.conf"), "RALABEL_LOCALITY_OVERWRITE=no\n30.0.0.2/32 4\n1.1.1.1/32 5\n")
+  writeFileSync(resolve(home, "rules.conf"), [
+    'filter="tcp" color="all:RED"',
+    'filter="udp" color="proto,sport,dport:WHITE+DIM" cont',
+    'filter="src pkts gt 1" color="sloc,daddr:GREEN;dport:CYAN+UNDERLINE" cont',
+    'filter="udp" color="sport:WHITE"',
+    'filter="udp" color="all:RED"',
+  ].join("\n"))
+  const ui = await createTestRenderer({ width: 180, height: 24 })
+  const session = runClient(ui.renderer, [file, file])
+  ui.renderer.start()
+  try {
+    await ui.waitForFrame(f => f.includes("30.0.0.2"), { maxPasses: 300 })
+    const row = ui.captureSpans().lines.find(l => l.spans.some(s => s.text.includes("30.0.0.2")))!
+    const check = (text: string, index: number, attributes = TextAttributes.NONE) => {
+      const cell = row.spans.find(s => s.text.includes(text))!
+      expect(cell.fg.toInts()).toEqual(RGBA.fromIndex(index).toInts())
+      expect(cell.attributes).toBe(attributes)
+    }
+    check("1", 240)
+    check("udp", 15, TextAttributes.DIM)
+    check("30.0.0.2", 37)
+    check("lan", 64)
+    check("1.1.1.1", 64)
+    check("3503", 15)
+    check("39381", 37, TextAttributes.UNDERLINE)
+    check("120", 244)
+    ui.mockInput.pressKey(":")
+    await ui.mockInput.typeText("info")
+    ui.mockInput.pressEnter()
+    await ui.waitForFrame(f => f.includes(`Colors: ${resolve(home, "rules.conf")}`))
+    ui.mockInput.pressKey("q")
+    await session
+  } finally { await ui.dispose() }
+})
+
+for (const mode of ["-X", "-M nocolor", "RA_COLOR_SUPPORT=no"]) {
+  test(`${mode} bypasses home color rules`, async () => {
+    writeFileSync(resolve(home, ".rarc"), mode.startsWith("RA_") ? mode : "RA_COLOR_SUPPORT=yes\n")
+    writeFileSync(resolve(home, ".racolor.conf"), 'filter="udp" color="all:RED+REVERSE"\n')
+    const { paths, source } = parseSource([...(mode.startsWith("-") ? mode.split(" ") : []), "-r", file])
+    const ui = await createTestRenderer({ width: 120, height: 22 })
+    const session = runClient(ui.renderer, paths, source)
+    ui.renderer.start()
+    try {
+      await ui.waitForFrame(f => f.includes("30.0.0.2"), { maxPasses: 300 })
+      const row = ui.captureSpans().lines.flatMap(l => l.spans).find(s => s.text.includes("30.0.0.2"))!
+      expect(row.attributes).toBe(TextAttributes.NONE)
+      expect(row.fg.toInts()).not.toEqual(RGBA.fromIndex(160).toInts())
+      ui.mockInput.pressKey(":")
+      await ui.mockInput.typeText("info")
+      ui.mockInput.pressEnter()
+      await ui.waitForFrame(f => f.includes("Colors: off"))
+      ui.mockInput.pressKey("q")
+      await session
+    } finally { await ui.dispose() }
+  })
+}
+
 test("~/.rarc seeds the first Flows page in field order, with widths and later :s edits", async () => {
   writeFileSync(resolve(home, ".rarc"), [
     '# RA_FIELD_SPECIFIER="bytes"',
@@ -294,6 +364,62 @@ test("~/.rarc seeds the first Flows page in field order, with widths and later :
   }
 })
 
+for (const comparison of [false, true]) {
+  test(`${comparison ? "rabehave" : "ratop"} -X skips startup fields and event policy`, async () => {
+    writeFileSync(resolve(home, ".rarc"), 'RA_FIELD_SPECIFIER="proto"\nRA_CORRELATE_EVENTS=yes\n')
+    const ui = await createTestRenderer({ width: 140, height: 26 })
+    const { paths, source } = parseSource(["-X", "-r", file])
+    const session = comparison
+      ? runBehavior(ui.renderer, parseBehavior(["-X", "-M", "baseline=" + file, "-r", file]))
+      : runClient(ui.renderer, paths, source)
+    ui.renderer.start()
+    try {
+      await ui.waitForFrame(f => f.includes("30.0.0.2"), { maxPasses: 300 })
+      ui.mockInput.pressKey(":")
+      await ui.mockInput.typeText("info")
+      ui.mockInput.pressEnter()
+      await ui.waitForFrame(f => f.includes("ignored ~/.rarc") && f.includes("Event correlation: off"))
+      ui.mockInput.pressKey("q")
+      await session
+    } finally { await ui.dispose() }
+  })
+
+  test(`${comparison ? "rabehave" : "ratop"} shows the label after removing directional counters`, async () => {
+    writeFileSync(resolve(home, ".rarc"),
+      'RA_FIELD_SPECIFIER="stime dur flgs proto saddr:20 sport dir daddr:20 dport spkts dpkts sbytes dbytes state"\n' +
+      'RA_LOCAL="~/local.conf"\nRA_LOCALITY_DISPLAY=site\n')
+    writeFileSync(resolve(home, "local.conf"), "30.0.0.2/32 4\n1.1.1.1/32 1\n")
+    const ui = await createTestRenderer({ width: 110, height: 34 })
+    const session = comparison
+      ? runBehavior(ui.renderer, parseBehavior(["-M", "baseline=" + file, "-r", file]))
+      : runClient(ui.renderer, [file])
+    ui.renderer.start()
+    const until = (text: string) => ui.waitForFrame(f => f.includes(text), { maxPasses: 300 })
+    const command = async (cmd: string) => {
+      ui.mockInput.pressKey(":")
+      await ui.mockInput.typeText(cmd)
+      ui.mockInput.pressEnter()
+    }
+    try {
+      await until("30.0.0.2")
+      await command("s -spkts -dpkts -sbytes -dbytes +label")
+      await ui.waitForFrame(f => /State\s+label/.test(f) && f.includes("—"))
+      await command("label team=ops")
+      const frame = await until("team=ops")
+      expect(frame).toMatch(/30\.0\.0\.2\s+3503.*1\.1\.1\.1\s+39381.*team=ops/)
+      expect(frame).not.toContain("dbytes")
+      await command("s sloc::%s dloc::%s label")
+      await ui.waitForFrame(f => /lan\s+wan\s+team=ops/.test(f))
+      await command("label team=" + "x".repeat(110) + "endvalue")
+      await until("team=xxxxxxxx")
+      ui.mockInput.pressEnter()
+      await until("endvalue")
+      ui.mockInput.pressKey("q")
+      await session
+    } finally { await ui.dispose() }
+  })
+}
+
 test("an invalid RA_FIELD_SPECIFIER keeps the built-in Flows layout", async () => {
   writeFileSync(resolve(home, ".rarc"), 'RA_FIELD_SPECIFIER="proto unknownfield"\n')
   const ui = await createTestRenderer({ width: 100, height: 14 })
@@ -310,8 +436,9 @@ test("an invalid RA_FIELD_SPECIFIER keeps the built-in Flows layout", async () =
   }
 })
 
-test(":s edits columns and widths per view, preserving field colors and the last valid layout", async () => {
-  writeFileSync(resolve(home, ".racolor.conf"), 'filter="udp" color="spkts:GREEN"\n')
+test(":s edits columns and widths per view, preserving configured field colors and the last valid layout", async () => {
+  writeFileSync(resolve(home, ".rarc"), 'RA_COLOR_SUPPORT=yes\nRA_COLOR_CONFIG="~/rules.conf"\n')
+  writeFileSync(resolve(home, "rules.conf"), 'filter="udp" color="spkts:GREEN"\n')
   const ui = await createTestRenderer({ width: 100, height: 14 })
   const session = runClient(ui.renderer, [file])
   ui.renderer.start()

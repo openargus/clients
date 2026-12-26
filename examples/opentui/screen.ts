@@ -63,10 +63,13 @@ export function createScreen(renderer: CliRenderer, paths: string[], server?: st
   const files = server ?? paths.map(sourceLabel).join(", ")
   const source = text(sidebar, "source", { height: "auto", content: files, wrapMode: "char" })
 
+  let preferredWidth = 0
   function layout() {
-    const split = renderer.terminalWidth >= 76 && renderer.terminalHeight >= 10
+    const sidebarWidth = Math.max(22, Math.min(34, Math.round(renderer.terminalWidth / 4)))
+    const split = renderer.terminalWidth >= 76 && renderer.terminalHeight >= 10 &&
+      renderer.terminalWidth - sidebarWidth - 2 >= preferredWidth
     sidebar.visible = split
-    sidebar.width = Math.max(22, Math.min(34, Math.round(renderer.terminalWidth / 4)))
+    sidebar.width = sidebarWidth
     compact.visible = !split && renderer.terminalHeight >= 6
     compact.height = renderer.terminalHeight < 8 ? 1 : 2
     main.paddingTop = sidebar.paddingTop = renderer.terminalHeight >= 10 ? 1 : 0
@@ -112,5 +115,10 @@ export function createScreen(renderer: CliRenderer, paths: string[], server?: st
     settings.content = `${sort}\n${filter}`
     compact.content = `${facts.join(" · ")}\n${sort} · ${filter}`
   }
-  return { viewport, table, heading, editor, help, showViews, showStatus }
+  function preferTableWidth(width: number) {
+    if (preferredWidth === width) return
+    preferredWidth = width
+    layout()
+  }
+  return { viewport, table, heading, editor, help, showViews, showStatus, preferTableWidth }
 }

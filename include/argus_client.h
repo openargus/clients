@@ -1096,6 +1096,12 @@ extern void ArgusLog (int, char *, ...);
 extern int ArgusExitStatus;
 int ArgusIsICMPv6Echo(const struct ArgusRecordStruct *, const struct ArgusFlow *);
 
+enum ArgusAddressClass {
+   ARGUS_ADDR_DEFAULT, ARGUS_ADDR_LOCAL_HOST, ARGUS_ADDR_LOCAL_NET,
+   ARGUS_ADDR_MULTICAST_V4, ARGUS_ADDR_MULTICAST_V6
+};
+enum ArgusAddressClass ArgusClassifyAddress(struct ArgusParserStruct *, struct ArgusRecordStruct *, int);
+
 #ifdef ArgusClient
 
 #if defined(ARGUS_SASL)

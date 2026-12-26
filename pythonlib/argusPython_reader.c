@@ -77,8 +77,10 @@ enum ArgusPythonReaderSourceType {
 enum ArgusPythonReaderMode {
    ARGUS_PYTHON_READER_IDLE,
    ARGUS_PYTHON_READER_RECORDS,
+   ARGUS_PYTHON_READER_KEYED,
    ARGUS_PYTHON_READER_BATCHES,
    ARGUS_PYTHON_READER_AGGREGATING,
+   ARGUS_PYTHON_READER_REFERENCE,
    ARGUS_PYTHON_READER_CACHED
 };
 
@@ -133,6 +135,22 @@ struct ArgusPythonReaderBatch {
    PyArrayObject *fidelity;
 };
 
+struct ArgusPythonProjection {
+   struct ArgusPrintFieldStruct *fields[ARGUS_MAX_PRINT_ALG];
+   Py_ssize_t count;
+   char *buffer;
+};
+
+/* The baseline is independent of the observation cache. Only observations are subject
+ * to model filters, labels, time windows and live retention. */
+struct ArgusPythonComparison {
+   unsigned long records;
+   struct ArgusAggregatorStruct *baseline;
+   struct ArgusPythonProjection measurements;
+   PyObject *latest, *selection, *ranks;
+   int reference_only;
+};
+
 struct ArgusPythonReader {
    struct ArgusParserStruct *parser;
    struct ArgusParserStruct *saved_parser;
@@ -140,6 +158,8 @@ struct ArgusPythonReader {
    struct ArgusPythonReaderSource *sources_tail;
    struct ArgusPythonReaderBatch batch;
    PyObject *callback;
+   struct ArgusPythonProjection *projection;
+   struct ArgusPythonComparison *comparison;
    char *filter;
    /* Cached ordering; invalidated before live records change or expire. */
    struct ArgusAggregatorStruct *view_aggregation;
@@ -651,6 +671,19 @@ ArgusPythonCorrelateFlow(struct ArgusPythonReader *reader, struct ArgusRecordStr
    ArgusPythonLabelMatchingModels(reader, key, socket);
 }
 
+static PyObject *
+ArgusPythonKeyBytes(struct ArgusRecordStruct *record)
+{
+   if (!record->htblhdr) {
+      PyErr_SetString(PyExc_ValueError, "comparison requires a native flow key");
+      return NULL;
+   }
+   struct ArgusHashStruct *hash = &record->htblhdr->hstruct;
+   return PyBytes_FromStringAndSize((char *)hash->buf, hash->len);
+}
+
+static void ArgusPythonMeasure(struct ArgusPythonReader *, struct ArgusRecordStruct *, struct ArgusRecordStruct *);
+
 /* Aggregation moves each touched record to the tail of its native queue. */
 static void
 ArgusPythonTrimModels(struct ArgusPythonReader *reader, const struct timeval *now)
@@ -672,10 +705,19 @@ ArgusPythonTrimModels(struct ArgusPythonReader *reader, const struct timeval *no
          else
             break;
          reader->view_aggregation = NULL;
+         if (reader->comparison) {
+            PyGILState_STATE gil = PyGILState_Ensure();
+            PyObject *key = ArgusPythonKeyBytes((void *)queue->start);
+            if (key) PyDict_DelItem(reader->comparison->latest, key);
+            Py_XDECREF(key);
+            PyGILState_Release(gil);
+         }
          ArgusDeleteRecordStruct(reader->parser, (struct ArgusRecordStruct *)queue->start);
       }
    }
 }
+
+static void ArgusPythonDeliverKeyed(struct ArgusPythonReader *, struct ArgusRecordStruct *);
 
 int
 ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
@@ -705,11 +747,16 @@ ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
                   parser->ArgusStartTimeVal.tv_usec = time->src.start.tv_usec;
                }
             }
+            /* As in ratop, orient the input once, before any model masks
+             * its key or takes per-flow measurements. */
+            ArgusProcessDirection(parser, record);
             /* The cache contains derived records and outlives this input. */
             struct ArgusRecordStruct source = *record;
             source.input = NULL;
             reader->view_aggregation = NULL;
-            ArgusPythonAggregateRecord(parser, parser->ArgusAggregator, &source);
+            struct ArgusRecordStruct *updated = ArgusPythonAggregateRecord(parser, parser->ArgusAggregator, &source);
+            if (reader->comparison && updated)
+               ArgusPythonMeasure(reader, &source, updated);
             if (reader->events.sockets) ArgusPythonCorrelateFlow(reader, &source);
             if (reader->live)
                ArgusPythonTrimModels(reader, NULL);
@@ -722,6 +769,8 @@ ArgusPythonReaderProcessRecord(struct ArgusParserStruct *parser,
    gil_state = PyGILState_Ensure();
    if (reader->mode == ARGUS_PYTHON_READER_RECORDS)
       (void)ArgusPythonReaderDeliverRecord(reader, record);
+   else if (reader->mode == ARGUS_PYTHON_READER_KEYED)
+      ArgusPythonDeliverKeyed(reader, record);
    else if (reader->mode == ARGUS_PYTHON_READER_BATCHES)
       (void)ArgusPythonReaderAppendBatch(reader, record);
    PyGILState_Release(gil_state);
@@ -767,6 +816,16 @@ ArgusPythonReaderFinish(struct ArgusPythonReader *reader)
    if (ArgusPythonActiveReader == reader)
       ArgusPythonActiveReader = NULL;
    Py_CLEAR(reader->callback);
+   struct ArgusPythonComparison *cmp = reader->comparison;
+   if (cmp) {
+      if (cmp->baseline) ArgusDeleteAggregator(parser, cmp->baseline);
+      PyMem_Free(cmp->measurements.buffer);
+      Py_XDECREF(cmp->latest);
+      Py_XDECREF(cmp->selection);
+      Py_XDECREF(cmp->ranks);
+      free(cmp);
+      reader->comparison = NULL;
+   }
    free(reader->view_rows);
    free(reader->view_filter);
    free(reader->view_sort);
@@ -850,7 +909,7 @@ ArgusPythonReaderAddSource(struct ArgusPythonReader *reader,
       PyErr_SetString(PyExc_RuntimeError, "Reader is closed");
       return -1;
    }
-   if (ArgusPythonActiveReader == reader) {
+   if (ArgusPythonActiveReader == reader && reader->mode != ARGUS_PYTHON_READER_REFERENCE) {
       PyErr_SetString(PyExc_RuntimeError,
                       "cannot add sources while Reader owns the parser");
       return -1;
@@ -1355,7 +1414,7 @@ argus_reader_close(PyObject *capsule)
 
    if (reader == NULL)
       return -1;
-   if (reader->mode == ARGUS_PYTHON_READER_CACHED)
+   if (reader->mode == ARGUS_PYTHON_READER_CACHED || reader->mode == ARGUS_PYTHON_READER_REFERENCE)
       ArgusPythonReaderFinish(reader);
    if (ArgusPythonActiveReader == reader) {
       PyErr_SetString(PyExc_RuntimeError, "cannot close Reader while it is active");
@@ -1479,7 +1538,8 @@ argus_reader_remote_filter_fallback(PyObject *capsule)
 static const char *
 ArgusPythonAggregationKey(PyObject *value)
 {
-   static const char *const fields[] = {"sid", "saddr", "daddr", "proto", "sport", "dport", NULL};
+   static const char *const fields[] = {"sid", "srcid", "inf", "smac", "dmac", "saddr", "daddr",
+                                        "proto", "sport", "dport", NULL};
    const char *separators = " ,\t";
    Py_ssize_t length;
    const char *key = PyUnicode_AsUTF8AndSize(value, &length);
@@ -1496,7 +1556,7 @@ ArgusPythonAggregationKey(PyObject *value)
       while (*name && (strlen(*name) != n || strncmp(field, *name, n)))
          name++;
       if (!*name) {
-         PyErr_SetString(PyExc_ValueError, "supported key fields: sid saddr daddr proto sport dport");
+         PyErr_SetString(PyExc_ValueError, "supported key fields: sid srcid inf smac dmac saddr daddr proto sport dport");
          return NULL;
       }
       field += n;
@@ -1539,7 +1599,7 @@ ArgusPythonNewModel(struct ArgusPythonReader *reader, const char *key, const cha
 }
 
 static int
-ArgusPythonPrepareModels(struct ArgusPythonReader *reader, PyObject *keys)
+ArgusPythonPrepareModels(struct ArgusPythonReader *reader, PyObject *keys, PyObject *flow_options)
 {
    struct ArgusAggregatorStruct **tail;
 
@@ -1547,8 +1607,31 @@ ArgusPythonPrepareModels(struct ArgusPythonReader *reader, PyObject *keys)
       PyErr_SetString(PyExc_ValueError, "specify between 1 and 16 aggregation keys");
       return -1;
    }
-   if (ArgusPythonReaderBegin(reader, NULL, ARGUS_PYTHON_READER_AGGREGATING) < 0)
+   if (reader->mode == ARGUS_PYTHON_READER_REFERENCE) {
+      const char *key = ArgusPythonAggregationKey(PyTuple_GET_ITEM(keys, 0));
+      if (!key) return -1;
+      if (PyTuple_GET_SIZE(keys) != 1 || strcmp(key, reader->comparison->baseline->modelstr)) {
+         PyErr_SetString(PyExc_ValueError, "use the same single key for baseline and observations");
+         return -1;
+      }
+      reader->mode = ARGUS_PYTHON_READER_AGGREGATING;
+      reader->records = 0;
+      timerclear(&reader->parser->ArgusStartTimeVal);
+   } else if (ArgusPythonReaderBegin(reader, NULL, ARGUS_PYTHON_READER_AGGREGATING) < 0)
       return -1;
+   if (flow_options) {
+      Py_ssize_t count = PyTuple_Size(flow_options);
+      if (count < 0) goto failed;
+      for (Py_ssize_t i = 0; i < count; i++) {
+         const char *name, *value;
+         if (!PyArg_ParseTuple(PyTuple_GET_ITEM(flow_options, i), "ss", &name, &value))
+            goto failed;
+         if (RaApplyFlowOption(reader->parser, name, value) < 0) {
+            PyErr_Format(PyExc_ValueError, "invalid Argus flow option: %s", name);
+            goto failed;
+         }
+      }
+   }
    tail = &reader->parser->ArgusAggregator;
    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); i++) {
       *tail = ArgusPythonNewModel(reader, ArgusPythonAggregationKey(PyTuple_GET_ITEM(keys, i)), NULL, NULL);
@@ -1593,7 +1676,7 @@ ArgusPythonApplyTime(struct ArgusParserStruct *parser, const char *range)
 }
 
 PyObject *
-argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range, int correlate_events)
+argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range, int correlate_events, PyObject *flow_options)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader)
@@ -1604,7 +1687,7 @@ argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range, int corre
          return NULL;
       }
    }
-   if (ArgusPythonPrepareModels(reader, keys) < 0)
+   if (ArgusPythonPrepareModels(reader, keys, flow_options) < 0)
       return NULL;
    reader->parser->ArgusCorrelateEvents = correlate_events;
    if (ArgusPythonApplyTime(reader->parser, range) < 0 || ArgusPythonReaderReadSources(reader) < 0 || PyErr_Occurred()) {
@@ -1616,7 +1699,7 @@ argus_reader_aggregate(PyObject *capsule, PyObject *keys, char *range, int corre
 }
 
 int
-argus_reader_start_live(PyObject *capsule, PyObject *keys, int idle, int capacity, int correlate_events)
+argus_reader_start_live(PyObject *capsule, PyObject *keys, int idle, int capacity, int correlate_events, PyObject *flow_options)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader)
@@ -1629,7 +1712,7 @@ argus_reader_start_live(PyObject *capsule, PyObject *keys, int idle, int capacit
       PyErr_SetString(PyExc_ValueError, "idle_seconds must be nonnegative and capacity positive");
       return -1;
    }
-   if (ArgusPythonPrepareModels(reader, keys) < 0)
+   if (ArgusPythonPrepareModels(reader, keys, flow_options) < 0)
       return -1;
    reader->live = 1;
    reader->parser->ArgusCorrelateEvents = correlate_events;
@@ -1662,8 +1745,51 @@ ArgusPythonModelSlot(struct ArgusPythonReader *reader, int index)
    return slot;
 }
 
+/* Mark the completed cache before publishing it. Even when both sides
+ * share a page, locality lookups must respect the stored reference. */
+static struct ArgusAggregatorStruct *
+ArgusPythonDetachBaseline(struct ArgusParserStruct *parser)
+{
+   struct ArgusAggregatorStruct *baseline = parser->ArgusAggregator;
+   struct ArgusQueueHeader *node = baseline->queue->start;
+   for (unsigned int i = 0; i < baseline->queue->count; i++, node = node->nxt)
+      ((struct ArgusRecordStruct *)node)->status |= ARGUS_RECORD_BASELINE;
+   parser->ArgusAggregator = NULL;
+   return baseline;
+}
+
+/* Only called at a report boundary. The new reference has its own parser
+ * so observation filters, clocks and live retention never apply to it. */
+static struct ArgusAggregatorStruct *
+ArgusPythonReadReference(struct ArgusPythonReader *reader, PyObject *sources,
+                         PyObject *key, unsigned long *records)
+{
+   struct ArgusPythonReader *input = sources != Py_None ? ArgusPythonReaderGet(sources) : NULL;
+   if (!input || input == reader || input->mode != ARGUS_PYTHON_READER_IDLE || !input->sources) {
+      PyErr_SetString(PyExc_ValueError, "changing a comparison key requires fresh baseline sources");
+      return NULL;
+   }
+   PyObject *keys = PyTuple_Pack(1, key);
+   if (!keys) return NULL;
+
+   struct ArgusParserStruct *saved = ArgusParser;
+   struct ArgusAggregatorStruct *baseline = NULL;
+   ArgusPythonActiveReader = NULL;
+   PyObject *count = argus_reader_aggregate(sources, keys, "", 0, NULL);
+   if (count) {
+      *records = input->records;
+      baseline = ArgusPythonDetachBaseline(input->parser);
+      ArgusPythonReaderFinish(input);
+      Py_DECREF(count);
+   }
+   ArgusParser = saved;
+   ArgusPythonActiveReader = reader;
+   Py_DECREF(keys);
+   return baseline;
+}
+
 int
-argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *filter, char *label)
+argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *filter, char *label, PyObject *sources)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    if (!reader)
@@ -1692,6 +1818,26 @@ argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *fi
                                         filter ? filter : old->filterstr, label ? label : old->labelstr);
    if (!replacement)
       return -1;
+   struct ArgusPythonComparison *cmp = reader->comparison;
+   struct ArgusAggregatorStruct *baseline = NULL;
+   unsigned long baseline_count = 0;
+   PyObject *previous = NULL;
+   if (cmp) {
+      if (sources != Py_None || strcmp(replacement->modelstr, cmp->baseline->modelstr)) {
+         baseline = ArgusPythonReadReference(reader, sources, key, &baseline_count);
+         if (!baseline) {
+            ArgusDeleteAggregator(reader->parser, replacement);
+            return -1;
+         }
+      }
+      previous = cmp->latest;
+      if (!(cmp->latest = PyDict_New())) {
+         cmp->latest = previous;
+         if (baseline) ArgusDeleteAggregator(reader->parser, baseline);
+         ArgusDeleteAggregator(reader->parser, replacement);
+         return -1;
+      }
+   }
    if (!reader->live) {
       /* Replay into only the replacement. On error all published caches survive. */
       struct ArgusAggregatorStruct *head = reader->parser->ArgusAggregator;
@@ -1707,9 +1853,21 @@ argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *fi
       reader->parser->ArgusAggregator = head;
       reader->records = records;
       if (result < 0 || PyErr_Occurred()) {
+         if (cmp) Py_SETREF(cmp->latest, previous);
+         if (baseline) ArgusDeleteAggregator(reader->parser, baseline);
+         reader->view_aggregation = NULL;
          ArgusDeleteAggregator(reader->parser, replacement);
          return -1;
       }
+   }
+   Py_XDECREF(previous);
+   if (baseline) {
+      ArgusDeleteAggregator(reader->parser, cmp->baseline);
+      cmp->baseline = baseline;
+      cmp->records = baseline_count;
+      cmp->reference_only = 0;
+      Py_CLEAR(cmp->selection);
+      Py_CLEAR(cmp->ranks);
    }
    replacement->nxt = old->nxt;
    old->nxt = NULL;
@@ -1717,6 +1875,14 @@ argus_reader_replace_model(PyObject *capsule, int index, PyObject *key, char *fi
    reader->view_aggregation = NULL;
    ArgusDeleteAggregator(reader->parser, old);
    return 0;
+}
+
+int
+argus_reader_correction(PyObject *capsule)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader) return -1;
+   return reader->parser && reader->parser->ArgusPerformCorrection;
 }
 
 PyObject *
@@ -1766,6 +1932,15 @@ argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rat
       }
       tail = &(*tail)->nxt;
    }
+   PyObject *previous = NULL;
+   if (reader->comparison) {
+      previous = reader->comparison->latest;
+      if (!(reader->comparison->latest = PyDict_New())) {
+         reader->comparison->latest = previous;
+         ArgusDeleteAggregator(p, models);
+         return NULL;
+      }
+   }
    char *previous_range = p->timearg;
    struct timeval start = p->startime_t, end = p->lasttime_t;
    struct timeval origin = p->ArgusStartTimeVal, offset = p->ArgusTimeOffset;
@@ -1796,6 +1971,7 @@ argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rat
    reader->mode = ARGUS_PYTHON_READER_CACHED;
    reader->view_aggregation = NULL;
    if (!ok) {
+      if (previous) Py_SETREF(reader->comparison->latest, previous);
       ArgusPythonClearEvents(p, &reader->events);
       reader->events = previous_events;
       ArgusDeleteAggregator(p, models);
@@ -1812,6 +1988,7 @@ argus_reader_replay(PyObject *capsule, char *range, PyObject *report, double rat
       reader->records = records;
       return NULL;
    }
+   Py_XDECREF(previous);
    if (range) free(previous_range);
    ArgusPythonClearEvents(p, &previous_events);
    ArgusDeleteAggregator(p, old);
@@ -1938,14 +2115,48 @@ argus_reader_sort_fields(void)
    return names;
 }
 
+/* Comparison ranks belong to a report, never to the cached Argus records.
+ * Resolve them once per row before sorting, outside the qsort comparator. */
+struct ArgusPythonRankedRow {
+   struct ArgusRecordStruct *record;
+   int state, score;
+};
+
+static int
+ArgusPythonSortRanked(const void *left, const void *right)
+{
+   const struct ArgusPythonRankedRow *a = left, *b = right;
+   for (int i = 0; i < ARGUS_MAX_SORT_ALG; i++) {
+      int (*compare)(struct ArgusRecordStruct *, struct ArgusRecordStruct *) =
+         ArgusSorter->ArgusSortAlgorithms[i];
+      if (!compare) break;
+      int result;
+      if (compare == ArgusSortCompare || compare == ArgusSortScore) {
+         /* State order is ascending. ArgusSortScore ranks high scores first. */
+         result = compare == ArgusSortCompare ?
+            (a->state > b->state) - (a->state < b->state) :
+            (b->score > a->score) - (b->score < a->score);
+         if (ArgusReverseSortDir) result = -result;
+      } else {
+         /* ArgusSortRoutine passes the second record first. */
+         result = compare(b->record, a->record);
+      }
+      if (result) return result;
+   }
+   return 0;
+}
+
 static int
 ArgusPythonProject(struct ArgusPythonReader *reader, struct ArgusAggregatorStruct *agg,
                    const char *filter, const char *sort, int reverse)
 {
    struct nff_program code = {0};
    struct ArgusRecordStruct **rows = NULL;
+   struct ArgusPythonComparison *cmp = reader->comparison;
+   struct ArgusPythonRankedRow *ranked = NULL;
+   int use_ranks = 0;
    struct ArgusQueueStruct *queue = agg->queue;
-   struct ArgusQueueHeader *node = queue->start;
+   struct ArgusQueueHeader *node;
    unsigned int count = 0;
    struct ArgusSorterStruct sorter = {0};
    char *expression, *ordering;
@@ -1963,10 +2174,13 @@ ArgusPythonProject(struct ArgusPythonReader *reader, struct ArgusAggregatorStruc
    int nsort = 0;
    while (*(p += strspn(p, " ,\t"))) {
       size_t len = strcspn(p, " ,\t");
+      int state = cmp && cmp->ranks && len == 5 && !strncmp(p, "state", len);
+      const char *name = state ? "compare" : p;
+      size_t length = state ? strlen(name) : len;
       int i;
       for (i = 0; i < MAX_SORT_ALG_TYPES; i++) {
          if (ArgusSortKeyWords[i] && ArgusSortAlgorithmTable[i] &&
-             strlen(ArgusSortKeyWords[i]) == len && !strncmp(ArgusSortKeyWords[i], p, len))
+             strlen(ArgusSortKeyWords[i]) == length && !strncmp(ArgusSortKeyWords[i], name, length))
             break;
       }
       if (i == MAX_SORT_ALG_TYPES || nsort == ARGUS_MAX_SORT_ALG) {
@@ -1974,6 +2188,9 @@ ArgusPythonProject(struct ArgusPythonReader *reader, struct ArgusAggregatorStruc
          goto failed;
       }
       sorter.ArgusSortAlgorithms[nsort++] = ArgusSortAlgorithmTable[i];
+      if (cmp && cmp->ranks && (ArgusSortAlgorithmTable[i] == ArgusSortCompare ||
+                                ArgusSortAlgorithmTable[i] == ArgusSortScore))
+         use_ranks = 1;
       p += len;
    }
    if (nsort == 0) {
@@ -1984,22 +2201,62 @@ ArgusPythonProject(struct ArgusPythonReader *reader, struct ArgusAggregatorStruc
       PyErr_SetString(PyExc_ValueError, "invalid Argus display filter");
       goto failed;
    }
-   if (queue->count) {
-      rows = calloc(queue->count, sizeof(*rows));
-      if (rows == NULL) {
+   size_t capacity = queue->count;
+   if (cmp) capacity += cmp->baseline->queue->count;
+   if (capacity) {
+      rows = calloc(capacity, sizeof(*rows));
+      if (use_ranks) ranked = calloc(capacity, sizeof(*ranked));
+      if (!rows || (use_ranks && !ranked)) {
          PyErr_NoMemory();
          goto failed;
       }
-      for (unsigned int i = 0; i < queue->count; i++, node = node->nxt) {
-         struct ArgusRecordStruct *record = (void *)node;
-         if (!code.bf_insns || ArgusFilterRecord(code.bf_insns, record))
-            rows[count++] = record;
+      int passes = cmp ? 2 : 1;
+      for (int base = 0; base < passes; base++) {
+         if (base) queue = cmp->baseline->queue;
+         else if (cmp && cmp->reference_only) continue;
+         node = queue->start;
+         for (unsigned int i = 0; i < queue->count; i++, node = node->nxt) {
+            struct ArgusRecordStruct *record = (void *)node;
+            /* A seen key contributes its observation, an unseen key its
+             * reference. Filter and rank the resulting native records once. */
+            if (cmp && (ranked || cmp->selection || (base && !cmp->reference_only))) {
+               PyObject *key = ArgusPythonKeyBytes(record);
+               if (!key) goto failed;
+               int include = cmp->selection ? PySet_Contains(cmp->selection, key) : 1;
+               if (include > 0 && base && !cmp->reference_only) {
+                  int seen = PyDict_Contains(cmp->latest, key);
+                  include = seen < 0 ? -1 : !seen;
+               }
+               if (include > 0 && ranked) {
+                  PyObject *rank = PyDict_GetItemWithError(cmp->ranks, key);
+                  if (!rank || !PyTuple_Check(rank) ||
+                      !PyArg_ParseTuple(rank, "ii", &ranked[count].state, &ranked[count].score)) {
+                     if (!PyErr_Occurred())
+                        PyErr_SetString(PyExc_ValueError, "expected a (state, score) rank for each comparison key");
+                     include = -1;
+                  }
+               }
+               Py_DECREF(key);
+               if (include < 0) goto failed;
+               if (!include) continue;
+            }
+            if (!code.bf_insns || ArgusFilterRecord(code.bf_insns, record)) {
+               if (ranked) ranked[count].record = record;
+               rows[count++] = record;
+            }
+         }
       }
       struct ArgusSorterStruct *saved = ArgusSorter;
       int direction = ArgusReverseSortDir;
       ArgusSorter = &sorter;
       ArgusReverseSortDir = reverse;
-      qsort(rows, count, sizeof(*rows), ArgusSortRoutine);
+      if (ranked) {
+         qsort(ranked, count, sizeof(*ranked), ArgusPythonSortRanked);
+         for (unsigned int i = 0; i < count; i++) rows[i] = ranked[i].record;
+         free(ranked);
+      } else {
+         qsort(rows, count, sizeof(*rows), ArgusSortRoutine);
+      }
       ArgusSorter = saved;
       ArgusReverseSortDir = direction;
    }
@@ -2017,9 +2274,28 @@ ArgusPythonProject(struct ArgusPythonReader *reader, struct ArgusAggregatorStruc
 
 failed:
    free(code.bf_insns);
+   free(ranked);
+   free(rows);
    free(expression);
    free(ordering);
    return -1;
+}
+
+/* Keep user-provided format strings out of the native printf calls. */
+static struct ArgusPrintFieldStruct ArgusPythonLocalityNames[] = {
+   {.field = "sloc::%s", .format = "%s", .length = 3, .print = ArgusPrintSrcLocal},
+   {.field = "dloc::%s", .format = "%s", .length = 3, .print = ArgusPrintDstLocal},
+};
+
+static struct ArgusPrintFieldStruct *
+ArgusPythonPrintField(size_t index)
+{
+   if (index < MAX_PRINT_ALG_TYPES)
+      return &RaPrintAlgorithmTable[index];
+   index -= MAX_PRINT_ALG_TYPES;
+   if (index < sizeof(ArgusPythonLocalityNames) / sizeof(ArgusPythonLocalityNames[0]))
+      return &ArgusPythonLocalityNames[index];
+   return NULL;
 }
 
 PyObject *
@@ -2028,8 +2304,8 @@ argus_reader_print_fields(void)
    PyObject *names = PyList_New(0);
    if (names == NULL)
       return NULL;
-   for (int i = 0; i < MAX_PRINT_ALG_TYPES; i++) {
-      struct ArgusPrintFieldStruct *field = &RaPrintAlgorithmTable[i];
+   struct ArgusPrintFieldStruct *field;
+   for (size_t i = 0; (field = ArgusPythonPrintField(i)); i++) {
       if (field->print && field->field && *field->field) {
          PyObject *name = PyUnicode_FromString(field->field);
          if (name == NULL || PyList_Append(names, name) < 0) {
@@ -2059,16 +2335,15 @@ ArgusPythonResolvePrintFields(PyObject *names, struct ArgusPrintFieldStruct **fi
       const char *name = PyUnicode_AsUTF8AndSize(value, &length);
       if (name == NULL)
          return -1;
-      int j;
-      for (j = 0; j < MAX_PRINT_ALG_TYPES; j++) {
-         struct ArgusPrintFieldStruct *field = &RaPrintAlgorithmTable[j];
+      struct ArgusPrintFieldStruct *field;
+      for (size_t j = 0; (field = ArgusPythonPrintField(j)); j++) {
          if (field->print && field->field && length > 0 &&
              strlen(field->field) == (size_t)length && !memcmp(field->field, name, length)) {
             fields[i] = field;
             break;
          }
       }
-      if (j == MAX_PRINT_ALG_TYPES) {
+      if (!field) {
          PyErr_Format(PyExc_ValueError, "unknown Argus print field: %R", value);
          return -1;
       }
@@ -2165,6 +2440,184 @@ ArgusPythonFormatRow(struct ArgusParserStruct *parser, struct ArgusRecordStruct 
    return row;
 }
 
+/* Individual measurements use the unmasked input. The aggregate supplies
+ * its native identity and totals, including the current observation. */
+static void
+ArgusPythonMeasure(struct ArgusPythonReader *reader, struct ArgusRecordStruct *source,
+                   struct ArgusRecordStruct *aggregate)
+{
+   struct ArgusPythonComparison *cmp = reader->comparison;
+   struct ArgusPythonProjection *p = &cmp->measurements;
+   struct ArgusMetricStruct *m = (void *)aggregate->dsrs[ARGUS_METRIC_INDEX];
+   PyGILState_STATE gil = PyGILState_Ensure();
+   PyObject *key = ArgusPythonKeyBytes(aggregate);
+   PyObject *row = key ? ArgusPythonFormatRow(reader->parser, source, p->fields, p->count, p->buffer) : NULL;
+   PyObject *value = row ? Py_BuildValue("(NKK)", row,
+      m ? (unsigned long long)m->src.pkts + m->dst.pkts : 0ULL,
+      m ? (unsigned long long)m->src.bytes + m->dst.bytes : 0ULL) : NULL;
+   if (!value || PyDict_SetItem(cmp->latest, key, value) < 0)
+      reader->parser->RaParseDone = 1;
+   Py_XDECREF(value);
+   Py_XDECREF(key);
+   PyGILState_Release(gil);
+}
+
+PyObject *
+argus_reader_baseline(PyObject *capsule, PyObject *key, PyObject *names)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader) return NULL;
+   if (reader->mode != ARGUS_PYTHON_READER_IDLE) {
+      PyErr_SetString(PyExc_RuntimeError, "load a baseline before starting the observation model");
+      return NULL;
+   }
+   PyObject *keys = PyTuple_Pack(1, key);
+   if (!keys) return NULL;
+   PyObject *count = argus_reader_aggregate(capsule, keys, "", 0, NULL);
+   Py_DECREF(keys);
+   if (!count) return NULL;
+   struct ArgusPythonComparison *cmp = reader->comparison = calloc(1, sizeof(*cmp));
+   if (!cmp || !(cmp->latest = PyDict_New()) ||
+       !(cmp->measurements.buffer = PyMem_Malloc(ARGUS_MAXRECORDSIZE + 2))) {
+      PyErr_NoMemory();
+      goto failed;
+   }
+   cmp->measurements.count = ArgusPythonResolvePrintFields(names, cmp->measurements.fields);
+   if (cmp->measurements.count < 0) goto failed;
+   cmp->baseline = ArgusPythonDetachBaseline(reader->parser);
+   cmp->records = reader->records;
+   ArgusPythonReaderFreeSources(reader);
+   reader->mode = ARGUS_PYTHON_READER_REFERENCE;
+   return count;
+failed:
+   Py_DECREF(count);
+   ArgusPythonReaderFinish(reader);
+   return NULL;
+}
+
+PyObject *
+argus_reader_latest(PyObject *capsule)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader) return NULL;
+   if (!reader->comparison || !ArgusPythonCanSnapshot(reader)) {
+      PyErr_SetString(PyExc_RuntimeError, "comparison requires a completed cache or report boundary");
+      return NULL;
+   }
+   PyObject *copy = PyDict_Copy(reader->comparison->latest);
+   return copy ? Py_BuildValue("(kN)", reader->comparison->records, copy) : NULL;
+}
+
+int
+argus_reader_select(PyObject *capsule, PyObject *keys, int reference, PyObject *ranks)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   if (!reader) return -1;
+   struct ArgusPythonComparison *cmp = reader->comparison;
+   if (!cmp || !ArgusPythonCanSnapshot(reader) || (keys != Py_None && !PyFrozenSet_Check(keys))) {
+      PyErr_SetString(PyExc_ValueError, "select comparison keys at a report boundary");
+      return -1;
+   }
+   if (keys == Py_None) keys = NULL;
+   if (ranks == Py_None) ranks = NULL;
+   if (ranks && !PyDict_Check(ranks)) {
+      PyErr_SetString(PyExc_TypeError, "comparison ranks must be a dictionary");
+      return -1;
+   }
+   if (cmp->reference_only != reference || cmp->selection != keys || cmp->ranks != ranks) {
+      cmp->reference_only = reference;
+      Py_XINCREF(keys);
+      Py_XSETREF(cmp->selection, keys);
+      Py_XINCREF(ranks);
+      Py_XSETREF(cmp->ranks, ranks);
+      reader->view_aggregation = NULL;
+   }
+   return 0;
+}
+
+/* Use the same directed key as aggregate(), without inserting into an
+ * aggregator. Masking is destructive, so only apply it to a scratch copy. */
+static void
+ArgusPythonDeliverKeyed(struct ArgusPythonReader *reader, struct ArgusRecordStruct *record)
+{
+   struct ArgusParserStruct *parser = reader->parser;
+   struct ArgusAggregatorStruct *agg = parser->ArgusAggregator;
+   struct ArgusPythonProjection *p = reader->projection;
+   const unsigned char *wire = NULL;
+   size_t length = 0;
+   PyObject *key = NULL, *raw = NULL, *row = NULL, *result = NULL;
+
+   switch (record->hdr.type & 0xf0) {
+      case ARGUS_FAR: case ARGUS_AFLOW: case ARGUS_NETFLOW: break;
+      default: return;
+   }
+   if (PyErr_Occurred())
+      return;
+   struct ArgusRecordStruct *copy = ArgusCopyRecordStruct(record);
+   if (!copy) {
+      PyErr_NoMemory();
+      goto done;
+   }
+   raw = ArgusRadsrsGetInputRecord(record, &wire, &length)
+       ? PyBytes_FromStringAndSize((const char *)wire, length) : Py_NewRef(Py_None);
+   if (!raw) goto done;
+   row = ArgusPythonFormatRow(parser, copy, p->fields, p->count, p->buffer);
+   if (!row) goto done;
+   struct ArgusHashStruct *hash = ArgusPythonFlowKey(agg, copy);
+   if (!hash || !hash->len) {
+      PyErr_SetString(PyExc_ValueError, "cannot construct an Argus flow key");
+      goto done;
+   }
+   key = PyBytes_FromStringAndSize((const char *)hash->buf, hash->len);
+   if (key)
+      result = PyObject_CallFunctionObjArgs(reader->callback, key, row, raw, NULL);
+done:
+   if (copy) ArgusDeleteRecordStruct(parser, copy);
+   Py_XDECREF(key);
+   Py_XDECREF(row);
+   Py_XDECREF(raw);
+   if (!result)
+      parser->RaParseDone = 1;
+   else {
+      Py_DECREF(result);
+      reader->records++;
+   }
+}
+
+PyObject *
+argus_reader_run_keyed(PyObject *capsule, PyObject *key, PyObject *names, PyObject *callback)
+{
+   struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
+   struct ArgusPythonProjection projection;
+   if (!reader) return NULL;
+   if (!PyCallable_Check(callback)) {
+      PyErr_SetString(PyExc_TypeError, "callback must be callable");
+      return NULL;
+   }
+   projection.count = ArgusPythonResolvePrintFields(names, projection.fields);
+   if (projection.count < 0) return NULL;
+   PyObject *keys = PyTuple_Pack(1, key);
+   if (!keys) return NULL;
+   int status = ArgusPythonPrepareModels(reader, keys, NULL);
+   Py_DECREF(keys);
+   if (status < 0) return NULL;
+   projection.buffer = PyMem_Malloc(ARGUS_MAXRECORDSIZE + 2);
+   if (!projection.buffer) {
+      ArgusPythonReaderFinish(reader);
+      return PyErr_NoMemory();
+   }
+   reader->mode = ARGUS_PYTHON_READER_KEYED;
+   reader->projection = &projection;
+   reader->callback = Py_NewRef(callback);
+   status = ArgusPythonReaderReadSources(reader);
+   unsigned long records = reader->records;
+   reader->projection = NULL;
+   PyMem_Free(projection.buffer);
+   ArgusPythonReaderFinish(reader);
+   if (status < 0 || PyErr_Occurred()) return NULL;
+   return PyLong_FromUnsignedLong(records);
+}
+
 /* Search the requested native fields in display order, wrapping at most once. */
 static int
 ArgusPythonFindText(struct ArgusPythonReader *reader, struct ArgusPrintFieldStruct **fields,
@@ -2197,7 +2650,7 @@ ArgusPythonFindText(struct ArgusPythonReader *reader, struct ArgusPrintFieldStru
 }
 
 int
-argus_reader_set_color_config(PyObject *capsule, char *path)
+argus_reader_set_color_config(PyObject *capsule, char *path, int address_colors)
 {
    struct ArgusPythonReader *reader = ArgusPythonReaderGet(capsule);
    struct ArgusLabelerStruct *labeler = NULL;
@@ -2222,7 +2675,32 @@ argus_reader_set_color_config(PyObject *capsule, char *path)
    }
    ArgusDeleteLabeler(reader->parser, reader->parser->ArgusColorLabeler);
    reader->parser->ArgusColorLabeler = labeler;
+   reader->parser->ArgusColorSupport = !!address_colors;
    return 0;
+}
+
+static PyObject *
+ArgusPythonRowColors(struct ArgusParserStruct *parser, struct ArgusRecordStruct *record)
+{
+   static const char *const colors[] = {
+      [ARGUS_ADDR_LOCAL_HOST] = "BLUE", [ARGUS_ADDR_LOCAL_NET] = "CYAN",
+      [ARGUS_ADDR_MULTICAST_V4] = "VIOLET", [ARGUS_ADDR_MULTICAST_V6] = "BASE00"
+   };
+   const char *src = NULL, *dst = NULL;
+   if (parser->ArgusColorSupport && !(record->status & ARGUS_RECORD_BASELINE)) {
+      src = colors[ArgusClassifyAddress(parser, record, ARGUS_SRC)];
+      dst = colors[ArgusClassifyAddress(parser, record, ARGUS_DST)];
+   }
+   /* RaFlowColor returns scratch storage reused on the next record. Copy it
+    * last so a matching field or whole-row rule overrides address defaults. */
+   const char *paint = RaFlowColor(parser, record);
+   const char *sep = paint ? ";" : "";
+   if (!paint) paint = "";
+   if (src && dst)
+      return PyUnicode_FromFormat("saddr:%s;daddr:%s%s%s", src, dst, sep, paint);
+   if (src || dst)
+      return PyUnicode_FromFormat("%s:%s%s%s", src ? "saddr" : "daddr", src ? src : dst, sep, paint);
+   return PyUnicode_FromString(paint);
 }
 
 PyObject *
@@ -2312,8 +2790,22 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
          Py_DECREF(times);
       }
    }
+   if (reader->comparison) {
+      PyObject *keys = PyList_New(count);
+      if (!keys || PyDict_SetItemString(page, "keys", keys) < 0) {
+         Py_XDECREF(keys);
+         Py_DECREF(page);
+         return NULL;
+      }
+      Py_DECREF(keys);
+      for (unsigned int i = 0; i < count; i++) {
+         PyObject *key = ArgusPythonKeyBytes(reader->view_rows[offset + i]);
+         if (!key) { Py_DECREF(page); return NULL; }
+         PyList_SET_ITEM(keys, i, key);
+      }
+   }
    PyObject *colors = NULL;
-   if (reader->parser->ArgusColorLabeler != NULL) {
+   if (reader->parser->ArgusColorSupport || reader->parser->ArgusColorLabeler != NULL) {
       colors = PyList_New(count);
       if (colors == NULL || PyDict_SetItemString(page, "colors", colors) < 0) {
          Py_XDECREF(colors);
@@ -2338,9 +2830,7 @@ argus_reader_snapshot(PyObject *capsule, int index, char *filter, int offset, in
          goto failed;
       PyList_SET_ITEM(rows, i, row);
       if (colors) {
-         const char *paint = RaFlowColor(reader->parser, &record);
-         /* RaFlowColor returns scratch storage reused on the next record. */
-         PyObject *value = PyUnicode_FromString(paint ? paint : "");
+         PyObject *value = ArgusPythonRowColors(reader->parser, &record);
          if (value == NULL)
             goto failed;
          PyList_SET_ITEM(colors, i, value);

@@ -81,10 +81,11 @@ all: force
 # Optional compiled OpenTUI front end. Keep the normal build independent of Bun.
 BUN ?= bun
 PYTHON ?= @PYTHON@
-.PHONY: ratop-tui
-ratop-tui: all
+.PHONY: ratop-tui rabehave-tui opentui-deps
+opentui-deps: all
 	cd examples/opentui && $(BUN) install --frozen-lockfile --ignore-scripts
-	cd examples/opentui && PYTHON="$(PYTHON)" $(BUN) run build.ts
+ratop-tui rabehave-tui: opentui-deps
+	cd examples/opentui && PYTHON="$(PYTHON)" $(BUN) run build.ts $@
 
 clients: common
 examples: common
@@ -269,7 +270,7 @@ TAGS: $(SRCS)
 
 clean: force
 	rm -f config.log
-	rm -f bin/ratop-tui
+	rm -f bin/ratop-tui bin/rabehave-tui
 	rm -f pkg/osx/*.pkg
 	@for i in $(CLEANDIRS) ; do \
 		if [ -f $$i/Makefile ] ; then \

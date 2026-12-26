@@ -8,10 +8,11 @@
 | --- | --- | --- |
 | `reader.run(function)` | One `argusPython.Record` at a time, with decoded JSON, a fidelity label, and the original bytes when available | Inspect a flow's individual data segment records (DSRs), as the Python `radsrs.py` client does |
 | `reader.run_batches(function)` | An `argusPython.RecordBatch` containing the selected NumPy columns | Sum traffic counters or analyze many flows at once |
+| `reader.run_keyed(key, function, fields=...)` | Native key bytes, a tuple of field strings and the original bytes when available | Score individual flows against a previously aggregated baseline |
 | `reader.aggregate(*keys)` | A flow count and caches available through `snapshot()` | Explore stored records and replay time windows |
 | `reader.start_live(*keys)` then `reader.follow(report)` | Periodic opportunities to query the live caches | Monitor a sensor or relay |
 
-`run()` and `run_batches()` return the number of records delivered on normal completion. Using a reader in a `with` block closes it when the block ends.
+`run()`, `run_batches()` and `run_keyed()` return the number of records delivered on normal completion. Using a reader in a `with` block closes it when the block ends.
 
 ## Build and install
 
@@ -113,6 +114,42 @@ also requests the filter from the server; if the server rejects it, the reader
 reconnects and filters locally. You can check `reader.remote_filter_fallback`
 after the run, before leaving the `with` block.
 
+## Read individual flows with a native aggregation key
+
+```python
+from argusPython import Reader
+
+def inspect(key, fields, raw):
+    print(key.hex(), fields, len(raw) if raw is not None else None)
+
+with Reader(filter="tcp").add_file("pythonlib/test/argus.2024.01.09.out") as reader:
+    reader.run_keyed("sid saddr daddr proto dport", inspect, fields="sport pkts bytes dur")
+```
+
+The callback receives one unmerged flow at a time. The field tuple describes
+the input before masking, including fields omitted from the key. `raw` is
+`None` when the original bytes are unavailable. For the same directed model
+in this build, `key.hex()` matches `snapshot(identify=True)["top_key"]`.
+Treat key bytes as opaque and local to the run. Supported key fields are
+`sid`, `srcid`, `inf`, `smac`, `dmac`, `saddr`, `daddr`, `proto`, `sport` and `dport`.
+
+For an interactive comparison, use `reader.load_baseline(key, fields)`
+after adding the reference sources. Then add the observation sources and
+call `aggregate(key)` or `start_live(key)` on the same reader. The native
+reference remains separate from the observation cache. `latest()` returns
+the reference input count and a mapping from keys to the latest unmerged
+fields and aggregate packet and byte counts. `select_keys(keys)` limits
+snapshots and exports to those keys. Omit the key set for the union,
+preferring observed rows. Use `reference=True` for reference rows alone.
+An optional `ranks` dictionary maps each selected key to two integers
+`(state_order, score)`. This enables ascending `state` (also `compare`)
+and descending `score` sorts alongside native sort fields before paging
+and export. Pass a fresh dictionary when ranks change. The reader caches
+the ordering by dictionary identity and leaves record fields unchanged.
+A different key requires passing a fresh reader with the
+original sources to `replace_model(..., baseline=fresh)`. See
+[rabehave-tui](../examples/opentui/rabehave.md) for the interaction model.
+
 ## Query native aggregation caches
 
 Read a capture once to build independent directed flow and host-pair models.
@@ -145,6 +182,25 @@ again to reconnect. Idle age uses arrival time. Zero disables idle expiry
 and capacity must be positive. `set_retention(index, idle_seconds=..., capacity=...)`
 changes one cache's bounds in place. Replacing a live model starts that model
 empty and preserves the other caches.
+
+Both `aggregate()` and `start_live()` accept `flow_options`, an ordered
+sequence of native resource settings. For example, pass
+`flow_options=[("RA_LOCAL", "/path/to/local.conf"), ("RA_LOCAL_DIRECTION", "force:src"), ("RA_RECORD_CORRECTION", "yes")]`.
+The other supported keys are `RA_PORT_DIRECTION`, `RA_LOCAL_CORRECT` and
+`RA_LOCALITY_DISPLAY`. `reader.correction` reports the resulting flag.
+The binding reads no resource file by default. OpenTUI passes the selected
+settings from `~/.rarc`. Direction processing precedes key generation.
+The native printers accept `sloc::%s` and `dloc::%s` for named scores.
+Reference loading and re-keying preserve the baseline's stored orientation,
+scores and labels independently of incoming settings.
+
+After `aggregate()` or `start_live()`, call `reader.set_color_config(path)`
+to include one ordered `colors` string per snapshot row. The native `ratop`
+filters evaluate the aggregate even when the requested columns omit a filter
+field. Pass `address_colors=True` to prepend the local and multicast address
+defaults. Use `reader.set_color_config(None, address_colors=True)` for just
+those defaults or `reader.set_color_config(None)` to disable coloring.
+Colors are display metadata and leave the exported records unchanged.
 
 Pass `correlate_events=True` to `aggregate()` or `start_live()` to enable
 native `argus-lsof` task labels for the full `sid saddr daddr proto sport dport`

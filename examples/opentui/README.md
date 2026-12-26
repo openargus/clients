@@ -1,5 +1,7 @@
 # Argus OpenTUI client
 
+For baseline comparisons, see [`rabehave-tui`](rabehave.md). It keeps the full working baseline on screen and highlights missing, new, anomalous and normal flows.
+
 `bin/ratop-tui` opens Argus captures (including gzip, bzip2, and xz), PostgreSQL or MySQL native-record tables, or a live Argus server with `-S host[:port]`. It runs alongside the existing `bin/ratop`. The flow table is on the left, with a command and filter prompt fixed beneath it. The status sidebar on the right shows the source, flow and cache counts, visible range, sort key, and display filter.
 
 ```sh
@@ -38,9 +40,23 @@ Type a `:s` command and press **Enter**. `:F` is also accepted, as in `ratop`.
 | `:s` | Open the current field list for editing; **Esc** cancels. |
 | `:s saddr daddr proto spkts dpkts` | Replace the columns with these fields, in this order. |
 | `:s +label:24` | Append a label column 24 characters wide. |
+| `:s -spkts -dpkts -sbytes -dbytes +label` | Replace the four directional counters with a label. |
 | `:s +0stime -dpkts` | Insert start time at position zero and remove destination packets. |
 
-`field:width` sets the display width; plain field names are sized to fit. Use exact names from the native Argus print table. Custom printf formats and index expressions are not supported. A bad command leaves the previous layout intact. Commands reformat the cached aggregate records; they do not reread the input or change the aggregation key.
+`field:width` requests a display width. Plain field names are sized to fit. With a label column, status moves above the table when space is tight. The table can shorten wide fields and marks truncated values with an ellipsis. Press **Enter** for the full wrapped label and **PgDn** for additional lines. A dash in the label column means the displayed record has no label.
+
+Use exact names from the native Argus print table. The two locality name formats below are also accepted. Other printf formats and index expressions are unsupported. A bad command leaves the previous layout intact. Changing columns reuses the cached aggregates and preserves the aggregation key.
+
+## Incoming flow policy
+
+Both clients read the following settings from `~/.rarc` at startup. Supply `-X` first to skip that file for one run. They use the same native reader for live connections, files and materialized SQL records. Use `:info` to inspect the active settings and event counts.
+
+* `RA_LOCAL` names the locality configuration file. Try `:s saddr sloc sgrp daddr dloc dgrp label`. A qualified sensor score, including zero, takes precedence over a site lookup. The locality file can supply scores and groups independently of the record's text label.
+* `RA_LOCALITY_DISPLAY` selects `sensor` or `site` names for `:s saddr sloc::%s daddr dloc::%s`. Plain `sloc` and `dloc` remain numeric.
+* `RA_LOCAL_DIRECTION`, `RA_PORT_DIRECTION`, `RA_LOCAL_CORRECT` and `RA_RECORD_CORRECTION` follow native resource-file order. As in curses `ratop`, the reader processes direction before building the aggregation keys. A port policy can enable correction. A later `RA_RECORD_CORRECTION=no` disables it.
+* A stored source label is available even with correlation disabled. `RA_CORRELATE_EVENTS` controls additional event labels. `RA_PRINT_LABELS` is a column-header setting for text clients. It does not create flow labels.
+
+The [comparison client](rabehave.md) applies this policy only to observations. Its original baseline inputs remain independent of the site's direction, locality and event rules.
 
 ## See which process owns a flow
 
@@ -61,7 +77,7 @@ Stored input uses the same rules: for separate event and flow captures, open bot
 * `:P bytes pkts` uses native sort keys in order; `:v` reverses the order. `:f display udp` is equivalent to entering `udp` at the `/` prompt. `:h` opens help.
 * `j`/`k` or the arrows move the top record. **Enter** inspects it; **PgUp/PgDn** page its fields, **Esc** returns. In a scrolled live view or inspection, the native aggregation key keeps the same record in sight if its rank changes. If an inspected record disappears, the table resumes.
 * `:search TEXT` finds the next occurrence in the active view's native-formatted columns (before terminal truncation). `?` searches backward. `n`/`N` repeat forward/backward, wrapping once. Text is literal and case-sensitive; a miss keeps the current position.
-* `:m` edits the current model key; for example, `:m sid saddr`. This changes **all tabs using that model**. Stored files are replayed into a replacement cache; live changes start empty at the next report boundary. The other model keeps its history. Supported key components are `sid`, `saddr`, `daddr`, `proto`, `sport`, and `dport`.
+* `:m` edits the current model key, for example `:m sid saddr`. This changes **all tabs using that model**. Stored files are replayed into a replacement cache. Live changes start empty at the next report boundary. The other model keeps its history. Supported key components are `sid`, `srcid`, `inf`, `smac`, `dmac`, `saddr`, `daddr`, `proto`, `sport`, and `dport`.
 * `:w FILE` writes **all** aggregates matching the active display filter, in display order, as a new native Argus capture. Column selection and page size do not limit the export. An existing file is preserved.
 * `:f model udp` filters observations entering this model. `:label team=ops` attaches a native Argus label as those records are modeled. These have the same replay/live boundary as `:m`, preserve the other model, and affect all tabs sharing the changed model. Omit the expression or label to clear it. `:s +label` displays the label, which is also included in binary exports.
 * `:t 2024/01/09.10:00+1h` replays **all models** over that native Argus event-time range. `:t` by itself restores the entire input. Use `-t RANGE` at startup to select a window on the first read. These commands work with plain, compressed and materialized database sources; a live server cannot rewind. A failed replay keeps the previous models.
@@ -126,27 +142,46 @@ building, run `bun run start ../../pythonlib/test/argus.2024.01.09.out` in
 root with the Python interpreter used for the build.
 
 ```sh
+make ratop-tui rabehave-tui
 make -C pythonlib test
+python3 examples/opentui/test_behave.py
 (cd examples/opentui && bun test)
 ARGUS_TEST_STANDALONE=1 ARGUS_TEST_POSTGRES=1 ARGUS_TEST_MYSQL=1 python3 examples/opentui/test_sources.py
 ```
 
-The standalone test runs a copy of the binary in a temporary terminal.
+The standalone tests run copies of both binaries in temporary terminals.
 The two SQL test flags independently enable private socket-only servers.
 See the [worker protocol](worker-protocol.md) for dependencies.
 
 ## Color rules
 
-OpenTUI automatically reads `~/.racolor.conf` if present. To try another file, set `RA_COLOR_CONFIG=/path/to/racolor.conf` in the environment; set it to an empty string to disable rule coloring. The settings read from `~/.rarc` are `RA_FIELD_SPECIFIER` and `RA_CORRELATE_EVENTS`.
+`ratop-tui` reads the same color settings as `ratop` from `~/.rarc`. Use an absolute file path when sharing the settings with ncurses:
 
 ```text
-filter="udp"             color="all:WHITE" cont
-filter="udp and port 53" color="proto,dport:CYAN+DIM"
+RA_COLOR_SUPPORT="yes"
+RA_COLOR_CONFIG="/path/to/racolor.conf"
 ```
 
-The same native flow labeler as `ratop` compiles the filters and evaluates them against the **aggregate record on the page**. A nonmatch advances; a match stops unless it has `cont`. Later paints replace earlier ones on the same field, including the attribute. `all` paints the row; comma-separated names paint only those visible fields. For example, total packets are `pkts`, distinct from `spkts` and `dpkts`.
+Put the filters in the named file. For example, these rules make TCP ports and protocol white, dim the source port in blue, and highlight destination port 80 in green:
 
-OpenTUI uses `ratop`’s 256-color palette and supports normal, dim, underline, reverse, blink, and invisible text. Standout maps to reverse; the curses-specific protect, alternate-character-set, and character-mask attributes have no styling equivalent. See the [example rules](../../support/Config/racolor.conf).
+```text
+filter="tcp"                 color="proto,sport,dport:WHITE" cont
+filter="tcp"                 color="sport:BLUE+DIM"          cont
+filter="tcp and dst port 80" color="dport:GREEN"
+```
+
+Run `./bin/ratop-tui -r pythonlib/test/baseline.2024.01.25.out` from the repository root. Use `:info` to check the active file and `:s proto saddr sport daddr dport spkts dpkts sbytes dbytes` to see the fields targeted by the [example rules](../../support/Config/racolor.conf).
+
+The native flow labeler tests the **aggregate record on the page** in file order, including fields hidden from display. A nonmatch advances; a match stops unless it has `cont`. Later matches replace the color and attribute on each targeted field. `all` paints the entire row. Comma-separated field names match exactly: `pkts` is distinct from `spkts` and `dpkts`. Use `sloc` and `dloc` for either numeric or named locality columns.
+
+With color enabled, the table starts with gray text and a separate rank shade. Both clients use the same address classification: local IPv4 and ARP hosts are blue, their networks cyan, IPv4 multicast and broadcast violet, and IPv6 multicast gray. `RA_LOCAL` matches take precedence over multicast. The configured filters apply last, so `saddr`, `daddr` and `all` rules can override these defaults.
+
+* `RA_COLOR_SUPPORT=yes` enables the defaults even without a rules file. OpenTUI also enables colors when it finds a rules file unless explicitly disabled.
+* The `RA_COLOR_CONFIG` environment variable overrides the configured path. Without either path, OpenTUI looks for `~/.racolor.conf`. A leading `-X` skips both home files and still accepts an explicit environment override.
+* Use `-M nocolor` to disable record colors for one run while keeping the other `.rarc` settings. `RA_COLOR_SUPPORT=no` or an empty `RA_COLOR_CONFIG` also disables record colors.
+* `rabehave-tui` reserves row colors for its four comparison states.
+
+OpenTUI uses `ratop`’s 256-color palette and supports normal, dim, underline, reverse, blink, and invisible text. Standout maps to reverse; the curses-specific protect, alternate-character-set, and character-mask attributes have no styling equivalent.
 
 ## Data path
 

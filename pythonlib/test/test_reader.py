@@ -69,6 +69,75 @@ def live_source(send_records):
 
 
 class ReaderTest(unittest.TestCase):
+    def test_reference_requires_fresh_inputs_to_change_key(self):
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            self.assertEqual(reader.load_baseline("saddr", ("pkts", "bytes")), 1)
+            with self.assertRaisesRegex(ValueError, "same single key"):
+                reader.aggregate("proto")
+            reader.add_file(FIXTURE).aggregate("saddr")
+            count, latest = reader.latest()
+            self.assertEqual(count, 1)
+            self.assertEqual(list(latest.values()), [(("1", "60"), 1, 60)])
+            with self.assertRaisesRegex(ValueError, "fresh baseline"):
+                reader.replace_model(0, "proto")
+            reader.select_keys([])
+            self.assertEqual(reader.snapshot()["matched"], 0)
+            reader.select_keys(latest, reference=True)
+            self.assertEqual(reader.snapshot()["keys"], list(latest))
+            with argusPython.Reader().add_file(FIXTURE) as inputs:
+                reader.replace_model(0, "proto", baseline=inputs)
+            reader.select_keys()
+            self.assertEqual(reader.snapshot()["matched"], 1)
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            reader.load_baseline("proto", ("pkts",))
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            self.assertEqual(reader.aggregate("proto"), 1)
+
+    def test_comparison_rank_validation_and_recovery(self):
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            reader.load_baseline("saddr", ("pkts",))
+            reader.add_file(FIXTURE).aggregate("saddr")
+            token = next(iter(reader.latest()[1]))
+            for ranks in ({}, {token: 1}):
+                reader.select_keys(ranks=ranks)
+                with self.assertRaisesRegex(ValueError, "rank"):
+                    reader.snapshot(sort="state")
+            reader.select_keys(ranks={token: (0, 32)})
+            self.assertEqual(reader.snapshot(sort="state score", fields="score")["rows"], [("0",)])
+            reader.select_keys()
+            with self.assertRaisesRegex(ValueError, "sort field"):
+                reader.snapshot(sort="state")
+
+    def test_run_keyed_preserves_wire_and_matches_native_model(self):
+        data = Path(FIXTURE).read_bytes()
+        flow = data[4 * int.from_bytes(data[2:4], "big"):]
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "two.argus"
+            source.write_bytes(data + flow)
+            for model in ("sid saddr daddr proto sport dport", "srcid saddr daddr", "saddr daddr"):
+                seen = []
+                with argusPython.Reader().add_file(str(source)) as reader:
+                    count = reader.run_keyed(model, lambda *args: seen.append(args), fields="saddr pkts bytes")
+                self.assertEqual(count, 2)
+                self.assertEqual(seen[0], seen[1])
+                self.assertEqual(seen[0][2], flow)
+                self.assertEqual(seen[0][1][1:], ("1", "60"))
+                with argusPython.Reader().add_file(str(source)) as reader:
+                    reader.aggregate(model)
+                    page = reader.snapshot(limit=1, fields="pkts bytes", identify=True)
+                    self.assertEqual(page["cached"], 1)
+                    self.assertEqual(page["top_key"], seen[0][0].hex())
+                    self.assertEqual(page["rows"], [("2", "120")])
+
+    def test_run_keyed_callback_error_releases_parser(self):
+        def fail(*_):
+            raise RuntimeError("stop keyed input")
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            with self.assertRaisesRegex(RuntimeError, "stop keyed input"):
+                reader.run_keyed("saddr", fail)
+        with argusPython.Reader().add_file(FIXTURE) as reader:
+            self.assertEqual(reader.run_keyed("saddr", lambda *_: None), 1)
+
     @classmethod
     def setUpClass(cls):
         with open(FIXTURE, "rb") as handle:
@@ -620,6 +689,100 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(task, {"pid": [42, 43], "usr": "analyst", "app": ["resolver", "worker"]})
             self.assertEqual(ready["records"], 1)
 
+    def test_opentui_flow_policy_and_frozen_reference(self):
+        event = lsof_event(self.fixture_bytes[128:], [SOCKET_ROW], compressed=True)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            local = home / "local.conf"
+            local.write_text("RALABEL_LOCALITY_OVERWRITE=no\n30.0.0.2/32 4\n1.1.1.1/32 1\n")
+            # Each capture has its own stored label and socket report. Only
+            # the incoming side is allowed to learn from a socket report.
+            for name in ("baseline", "observed"):
+                capture = home / name
+                with argusPython.Reader().add_file(FIXTURE) as reader:
+                    reader.aggregate(SOCKET_KEY)
+                    reader.replace_model(0, SOCKET_KEY, label="team=" + name)
+                    reader.export(capture)
+                with capture.open("ab") as out:
+                    out.write(event)
+            fields = "saddr daddr sloc dloc sloc::%s dloc::%s label"
+            def run(comparison, enabled, correct):
+                (home / ".rarc").write_text(
+                    'RA_LOCAL="~/local.conf"\nRA_LOCALITY_DISPLAY=site\nRA_LOCAL_DIRECTION="force:dst"\n'
+                    'RA_PORT_DIRECTION=wellknown\nRA_RECORD_CORRECTION=' + correct +
+                    '\nRA_CORRELATE_EVENTS=' + enabled + '\n')
+                app = Path(REPO_ROOT, "examples/opentui")
+                args = [app / "behave.py", "--baseline", home / "baseline"] if comparison else [app / "worker.py"]
+                page = {"fields": fields}
+                if comparison:
+                    page["view"] = "new" if correct == "yes" else "normal"
+                requests = [page]
+                if comparison and correct == "yes":
+                    missing = {"fields": fields, "view": "missing"}
+                    requests += [missing, {"op": "model", "key": "saddr daddr"}, missing,
+                                 {"op": "model", "key": SOCKET_KEY}, page]
+                proc = subprocess.run([sys.executable, *args, home / "observed"],
+                                      input="".join(json.dumps(r) + "\n" for r in requests),
+                                      text=True, capture_output=True, timeout=10, check=True,
+                                      env=dict(os.environ, HOME=directory, RA_COLOR_CONFIG=""))
+                ready, observed, *rest = map(json.loads, proc.stdout.splitlines())
+                self.assertEqual(ready["correction"], correct == "yes")
+                self.assertEqual(observed["lsof_reports"], int(enabled == "yes"))
+                if rest:
+                    before, _, changed, _, replayed = rest
+                    self.assertEqual(before["rows"], [dict(zip(fields.split(), (
+                        "30.0.0.2", "1.1.1.1", "", "", "", "", "team=baseline")))])
+                    self.assertEqual(changed["rows"], before["rows"])
+                    self.assertEqual(replayed["rows"], observed["rows"])
+                return observed["rows"][0]
+
+            for comparison in (False, True):
+                with self.subTest(comparison=comparison):
+                    original = run(comparison, "no", "no")
+                    self.assertEqual(original, dict(zip(fields.split(), (
+                        "30.0.0.2", "1.1.1.1", "4", "1", "lan", "wan", "team=observed"))))
+                    oriented = run(comparison, "yes", "yes")
+                    self.assertEqual(json.loads(oriented.pop("label")), {
+                        "team": "observed", "task": {"pid": 42, "usr": "analyst", "app": "resolver"}})
+                    self.assertEqual(oriented, dict(zip(fields.split()[:-1], (
+                        "1.1.1.1", "30.0.0.2", "1", "4", "wan", "lan"))))
+
+    def test_qualified_zero_and_groups_on_shared_comparison_page(self):
+        mar, flow = self.fixture_bytes[:128], self.fixture_bytes[128:]
+        # Only the source score is qualified. The unqualified destination
+        # defaults to 2 on the reference and uses the site rule on input.
+        locality = struct.pack("!BBBBHBBHH", 0x6A, 0, 1, 3, 0, 0, 0, 0, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            capture = Path(directory) / "capture"
+            local = Path(directory) / "local.conf"
+            capture.write_bytes(mar + flow[:2] + struct.pack("!H", len(flow)//4 + 3) + flow[4:] + locality)
+            local.write_text("RALABEL_LOCALITY_OVERWRITE=no\n30.0.0.2/32 4 site-a\n1.1.1.1/32 1 site-b\n")
+            fields = "sloc dloc loc sgrp dgrp sloc::%s"
+            with argusPython.Reader().add_file(str(capture)) as reader:
+                reader.load_baseline(SOCKET_KEY, "pkts")
+                reader.add_file(str(capture)).aggregate(SOCKET_KEY, flow_options=[("RA_LOCAL", str(local))])
+                self.assertEqual(reader.snapshot(fields=fields)["rows"], [("0", "1", "0", "site-a", "site-b", "me")])
+                reader.select_keys(reference=True)
+                self.assertEqual(reader.snapshot(fields=fields)["rows"], [("0", "2", "0", "", "", "me")])
+
+    def test_no_observation_enrichment_from_baseline_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reference = Path(directory) / "reference"
+            reference.write_bytes(self.fixture_bytes + lsof_event(self.fixture_bytes[128:], [SOCKET_ROW]))
+            with argusPython.Reader().add_file(str(reference)) as reader:
+                reader.load_baseline(SOCKET_KEY, "pkts")
+                reader.add_file(FIXTURE).aggregate(SOCKET_KEY, correlate_events=True)
+                page = reader.snapshot(fields="label")
+                self.assertEqual((page["lsof_reports"], page["rows"]), (0, [("",)]))
+
+    def test_flow_options_allow_only_flow_settings(self):
+        for name, value in (("RA_ARGUS_SERVER", "localhost"), ("RA_LOCALITY_DISPLAY", "invalid")):
+            with self.subTest(name=name), argusPython.Reader().add_file(FIXTURE) as reader:
+                with self.assertRaisesRegex(ValueError, name):
+                    reader.aggregate(SOCKET_KEY, flow_options=[(name, value)])
+                reader.aggregate(SOCKET_KEY)
+                self.assertFalse(reader.correction)
+
     def test_live_lsof_labels_existing_flow_at_report_boundary(self):
         mar, flow = self.fixture_bytes[:128], self.fixture_bytes[128:]
         first_page = threading.Event()
@@ -628,8 +791,13 @@ class ReaderTest(unittest.TestCase):
             self.assertTrue(first_page.wait(5))
             conn.sendall(lsof_event(flow, [SOCKET_ROW, SOCKET_ROW.replace("39381", "39382")], compressed=True))
 
-        with live_source(bursts) as server, argusPython.Reader().add_server(server) as reader:
-            reader.start_live(SOCKET_KEY, idle_seconds=0, capacity=1, correlate_events=True)
+        with tempfile.TemporaryDirectory() as directory, live_source(bursts) as server, \
+                argusPython.Reader().add_server(server) as reader:
+            local = Path(directory) / "local.conf"
+            local.write_text("30.0.0.2/32 4\n1.1.1.1/32 1\n")
+            reader.start_live(SOCKET_KEY, idle_seconds=0, capacity=1, correlate_events=True,
+                              flow_options=[("RA_LOCAL", str(local)), ("RA_LOCAL_DIRECTION", "force:dst"),
+                                            ("RA_LOCAL_CORRECT", "yes")])
             def report():
                 page = reader.snapshot(fields="label pkts")
                 if page["rows"] and not first_page.is_set():
@@ -640,6 +808,8 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(reader.live_status()["records"], 1)
             self.assertEqual((page["lsof_reports"], page["socket_entries"], page["cached"]), (1, 1, 1))
             self.assertIn('"resolver"', page["rows"][0][0])
+            self.assertEqual(reader.snapshot(fields="saddr sloc daddr dloc")["rows"],
+                             [("1.1.1.1", "1", "30.0.0.2", "4")])
 
     def test_ipv6_task_matches_protocol_and_reverse_endpoints(self):
         mar, original = self.fixture_bytes[:128], self.fixture_bytes[128:]
@@ -779,6 +949,42 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(reader.snapshot()["colors"], ["all:GREEN;proto:VIOLET"])
             reader.set_color_config(None)
             self.assertEqual(reader.snapshot(), original)
+
+    def test_address_colors_precede_flow_rules_and_follow_record_direction(self):
+        with tempfile.TemporaryDirectory() as directory, argusPython.Reader() as reader:
+            local = Path(directory) / "local.conf"
+            local.write_text("RALABEL_LOCALITY_OVERWRITE=no\n30.0.0.2/32 4\n1.1.1.1/32 5\n")
+            reader.add_file(FIXTURE).aggregate(SOCKET_KEY, flow_options=[
+                ("RA_LOCAL", str(local)), ("RA_LOCAL_DIRECTION", "force:src"), ("RA_LOCAL_CORRECT", "yes")])
+            original = reader.snapshot(fields="saddr daddr")
+            self.assertEqual(original["rows"], [("1.1.1.1", "30.0.0.2")])
+            reader.set_color_config(None, address_colors=True)
+            self.assertEqual(reader.snapshot()["colors"], ["saddr:BLUE;daddr:CYAN"])
+            rules = Path(directory) / "colors"
+            rules.write_text('filter="src host 1.1.1.1" color="saddr:RED" cont\n'
+                             'filter="udp" color="daddr:WHITE+DIM"\n')
+            reader.set_color_config(str(rules), address_colors=True)
+            page = reader.snapshot(fields="saddr daddr")
+            self.assertEqual(page.pop("colors"), ["saddr:BLUE;daddr:CYAN;saddr:RED;daddr:WHITE+DIM"])
+            self.assertEqual(page, original)
+            reader.set_color_config(None)
+            self.assertEqual(reader.snapshot(fields="saddr daddr"), original)
+
+    def test_multicast_and_example_colors_on_baseline(self):
+        sample = Path(__file__).with_name("baseline.2024.01.25.out")
+        with argusPython.Reader().add_file(str(sample)) as reader:
+            reader.aggregate(SOCKET_KEY)
+            reader.set_color_config(None, address_colors=True)
+            for destination, color in (("224.0.0.251", "VIOLET"), ("255.255.255.255", "VIOLET"), ("ff02::fb", "BASE00")):
+                page = reader.snapshot(filter="dst host " + destination, limit=1, fields="proto")
+                self.assertEqual(page["colors"], ["daddr:" + color])
+            reader.set_color_config(os.path.join(REPO_ROOT, "support/Config/racolor.conf"), address_colors=True)
+            page = reader.snapshot(limit=2, fields="proto sport dport")
+            self.assertEqual(page["rows"], [("tcp", "60583", "445"), ("udp", "7210", "37037")])
+            counters = "spkts,dpkts,sbytes,dbytes:RED+BLINK"
+            self.assertEqual(page["colors"], [
+                "saddr,daddr,dir,sport,dport,proto:WHITE;sport:BLUE+DIM;" + counters,
+                "proto:VIOLET;" + counters])
 
     def test_loopback_server_streaming(self):
         ready = threading.Event()

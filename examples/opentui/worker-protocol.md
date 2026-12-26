@@ -10,7 +10,37 @@ Requests and replies are ordered. A consumer sends one request and reads its rep
 
 ### Model control and selection
 
-`ready.correlate_events` reports the session's `RA_CORRELATE_EVENTS` setting. Pages include `lsof_reports` (recognized reports after native source/time filtering) and `socket_entries` (distinct retained sockets across both directions). Neither events nor socket rows count toward `records`, flow packet/byte counts, or flow idle time. Socket matching uses the native `sid saddr daddr proto sport dport` key. Only models retaining that full key receive task labels. Events may precede or follow flows, including across stored files; no synthetic flows enter a model. Changes invalidate the display projection, so searches, colors, filters, and exports read the enriched native record.
+[`rabehave-tui`](rabehave.md) uses this protocol with a single model named
+`comparison`. Page and export requests add a `view` of `all`, `baseline`, `missing`,
+`new`, `anomalous` or `normal`. The ready reply and successful model changes
+include `baseline_info`. A new key reloads the original baseline sources
+before replacing the model. Page replies include the number of baseline keys
+in `baseline`, the original reference record count in `inputs`, global
+`counts` by state, `profiled` coverage and per-row `details`. The native
+cache supplies the selected record for sorting, filtering and binary export.
+
+`all` includes every distinct key from either cache and defaults to
+`state pkts`. The comparison worker accepts `state` or `compare` to order
+normal, new, anomalous and missing, and `score` for descending numeric
+scores. `flowstate` and `flowscore` select the underlying Argus print fields.
+The other tabs default to `pkts`. Supply `-X` to either worker to skip
+`~/.rarc`.
+
+`ready.flow_options` lists the ordered locality and direction settings as
+`[name, value]` pairs. `ready.correction` reports the resulting native
+correction flag. Both workers use the same input policy. Loading and
+reloading a comparison reference skips that policy and socket correlation.
+Site locality and group lookup also skip reference rows on mixed pages.
+
+For `ratop-tui`, `ready.color_support` reports whether record colors are
+active. When enabled, `ready.color_config` is the loaded path or `null`
+for address defaults alone. Each `page.colors` string contains address
+defaults followed by matched [color rules](README.md#color-rules), in
+application order, e.g. `saddr:CYAN;proto,sport:WHITE;sport:BLUE+DIM`.
+An empty string uses the neutral palette. With colors disabled the worker
+omits `page.colors`. `-M nocolor` disables colors independently of `-X`.
+
+`ready.correlate_events` reports the session's `RA_CORRELATE_EVENTS` setting. Pages include `lsof_reports` (recognized reports after native source/time filtering) and `socket_entries` (distinct retained sockets across both directions). Neither events nor socket rows count toward `records`, flow packet/byte counts, or flow idle time. Socket matching uses the native `sid saddr daddr proto sport dport` key. Only models retaining that full key receive task labels. Events may precede or follow flows, including across stored files. No synthetic flows enter a model. Changes invalidate the display projection, so searches, colors, filters, and exports read the enriched native record.
 
 Live event state uses the session's original `idle_seconds` and `capacity` and survives reconnect with the same expiry rules. `:T` affects a flow model only. Stored replay and model replacement rebuild event state from the selected input; a failed read retains the prior results. Stored socket matches span the selected window; flow labels describe observed owners rather than a time-resolved process history.
 

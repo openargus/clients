@@ -3147,6 +3147,35 @@ RaParseResourceLine(struct ArgusParserStruct *parser, int linenum, char *optarg,
    return 0;
 }
 
+/* Embedded readers own their sources and output. Only apply the requested
+ * flow policy, in the same order and with the same semantics as .rarc. */
+int
+RaApplyFlowOption(struct ArgusParserStruct *parser, const char *name, const char *value)
+{
+   static const int options[] = {
+      RA_LOCAL, RA_LOCAL_DIRECTION, RA_PORT_DIRECTION, RA_LOCAL_CORRECT,
+      RA_RECORD_CORRECTION, RA_LOCALITY_DISPLAY
+   };
+   size_t len = strlen(name);
+   for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); i++) {
+      int idx = options[i];
+      const char *directive = ArgusResourceFileStr[idx];
+      if (strncmp(directive, name, len) || directive[len] != '=')
+         continue;
+      /* Invalid display modes are fatal in the command-line parser. */
+      if (idx == RA_LOCALITY_DISPLAY && *value &&
+          strcasecmp(value, "sensor") && strcasecmp(value, "site"))
+         return -1;
+      char *copy = strdup(value);
+      if (copy == NULL)
+         return -1;
+      int result = RaParseResourceLine(parser, 1, copy, 1, idx);
+      free(copy);
+      return result;
+   }
+   return -1;
+}
+
 int
 RaParseResourceStr (struct ArgusParserStruct *parser, char *str,
                      int linenum, char *directives[], size_t items,
@@ -15873,7 +15902,10 @@ ArgusResolveEndpointLocality (struct ArgusParserStruct *parser, struct ArgusReco
    if (local != NULL && (local->hdr.argus_dsrvl8.qual & side))
       return (unsigned char)(src ? local->sloc : local->dloc);
 
-   if (flow == NULL || parser == NULL || (labeler = parser->ArgusLocalLabeler) == NULL)
+   /* A frozen reference may carry sensor scores, but must never inherit
+    * site settings from the observations sharing its display. */
+   if ((argus->status & ARGUS_RECORD_BASELINE) || flow == NULL || parser == NULL ||
+       (labeler = parser->ArgusLocalLabeler) == NULL)
       return fallback;
 
    switch (flow->hdr.subtype & 0x3F) {
@@ -16065,7 +16097,7 @@ ArgusPrintSrcGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
          }
       }
 
-      if (labelbuf == NULL) {
+      if (labelbuf == NULL && !(argus->status & ARGUS_RECORD_BASELINE)) {
          struct ArgusFlow *flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX];
          if (flow != NULL) {
             switch (flow->hdr.subtype & 0x3F) {
@@ -16147,7 +16179,7 @@ ArgusPrintDstGroup (struct ArgusParserStruct *parser, char *buf, struct ArgusRec
          }
       }
 
-      if (labelbuf == NULL) {
+      if (labelbuf == NULL && !(argus->status & ARGUS_RECORD_BASELINE)) {
          struct ArgusFlow *flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX];
          if (flow != NULL) {
             switch (flow->hdr.subtype & 0x3F) {

@@ -336,13 +336,26 @@ RaProcessThisRecord (struct ArgusParserStruct *parser, struct ArgusRecordStruct 
    ArgusPythonAggregateRecord(parser, agg, argus);
 }
 
-void
+/* Shared by aggregation and unmerged observations. Mask a private copy.
+ * The returned hash belongs to the model and is reused on the next call. */
+struct ArgusHashStruct *
+ArgusPythonFlowKey(struct ArgusAggregatorStruct *agg, struct ArgusRecordStruct *copy)
+{
+   if ((agg->rap = RaFlowModelOverRides(agg, copy)) == NULL)
+      agg->rap = agg->drap;
+   ArgusGenerateNewFlow(agg, copy);
+   agg->ArgusMaskDefs = NULL;
+   return ArgusGenerateHashStruct(agg, copy, (struct ArgusFlow *)&agg->fstruct);
+}
+
+struct ArgusRecordStruct *
 ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
                           struct ArgusAggregatorStruct *agg,
                           struct ArgusRecordStruct *argus)
 {
    struct ArgusHashStruct *hstruct = NULL;
    int found = 0;
+   struct ArgusRecordStruct *updated = NULL;
 
    if (agg != NULL) {
       while (agg && !found) {
@@ -375,13 +388,7 @@ ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
                ArgusAddToRecordLabel(parser, ns, agg->labelstr);
 
             if (agg->mask) {
-               if ((agg->rap = RaFlowModelOverRides(agg, ns)) == NULL)
-                  agg->rap = agg->drap;
-
-               ArgusGenerateNewFlow(agg, ns);
-               agg->ArgusMaskDefs = NULL;
-
-               if ((hstruct = ArgusGenerateHashStruct(agg, ns, (struct ArgusFlow *)&agg->fstruct)) != NULL) {
+               if ((hstruct = ArgusPythonFlowKey(agg, ns)) != NULL) {
                   if ((tns = ArgusFindRecord(agg->htable, hstruct)) == NULL) {
                      struct ArgusFlow *flow = (struct ArgusFlow *) ns->dsrs[ARGUS_FLOW_INDEX];
                      if (!parser->RaMonMode && parser->ArgusReverse) {
@@ -643,6 +650,7 @@ ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
                      }
 
                      ArgusMergeRecords (agg, tns, ns);
+                     updated = tns;
 
                      ArgusRemoveFromQueue (agg->queue, &tns->qhdr, ARGUS_LOCK);
                      ArgusAddToQueue (agg->queue, &tns->qhdr, ARGUS_LOCK);         // use the agg queue as an idle timeout queue
@@ -654,8 +662,9 @@ ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
                      tns = ns;
                      if ((hstruct = ArgusGenerateHashStruct(agg, tns, (struct ArgusFlow *)&agg->fstruct)) != NULL) {
                         tns->htblhdr = ArgusAddHashEntry (agg->htable, tns, hstruct);
-                         ArgusAddToQueue (agg->queue, &tns->qhdr, ARGUS_LOCK);
-                         agg->status |= ARGUS_AGGREGATOR_DIRTY;
+                        updated = tns;
+                        ArgusAddToQueue (agg->queue, &tns->qhdr, ARGUS_LOCK);
+                        agg->status |= ARGUS_AGGREGATOR_DIRTY;
                      } else
                         ArgusDeleteRecordStruct(parser, tns);
                   }
@@ -680,6 +689,7 @@ ArgusPythonAggregateRecord(struct ArgusParserStruct *parser,
 // no key, no aggregation, so printing the record out 
       RaSendArgusRecord(argus);
    }
+   return updated;
 }
 
 void

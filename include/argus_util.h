@@ -399,6 +399,7 @@ snprintf_append(char *str, size_t *len, size_t *remain, const char *fmt, ...)
 }
 
 typedef int (*ResourceCallback)(struct ArgusParserStruct *, int, char *, int, int);
+int RaApplyFlowOption(struct ArgusParserStruct *, const char *, const char *);
 
 #define ARGUS_SOPTIONS_IGNORE	0
 #define ARGUS_SOPTIONS_PROCESS	1
@@ -2281,6 +2282,8 @@ extern void ArgusPrintDstUserData (struct ArgusParserStruct *, char *, struct Ar
 extern void ArgusPrintTCPExtensions (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintSrcLoad (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintDstLoad (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+extern void ArgusPrintSrcLocal (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
+extern void ArgusPrintDstLocal (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintLoad (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintSrcLoss (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);
 extern void ArgusPrintDstLoss (struct ArgusParserStruct *, char *, struct ArgusRecordStruct *, int);

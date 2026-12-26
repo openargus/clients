@@ -55,11 +55,16 @@ int argustime (char *time_string, int *start, int *end);
 %rename(_argus_reader_add_stdin) argus_reader_add_stdin;
 %rename(_argus_reader_add_server) argus_reader_add_server;
 %rename(_argus_reader_run) argus_reader_run;
+%rename(_argus_reader_run_keyed) argus_reader_run_keyed;
 %rename(_argus_reader_run_batches) argus_reader_run_batches;
 %rename(_argus_reader_remote_filter_fallback) argus_reader_remote_filter_fallback;
+%rename(_argus_reader_baseline) argus_reader_baseline;
+%rename(_argus_reader_latest) argus_reader_latest;
+%rename(_argus_reader_select) argus_reader_select;
 %rename(_argus_reader_aggregate) argus_reader_aggregate;
 %rename(_argus_reader_replay) argus_reader_replay;
 %rename(_argus_reader_time_window) argus_reader_time_window;
+%rename(_argus_reader_correction) argus_reader_correction;
 %rename(_argus_reader_start_live) argus_reader_start_live;
 %rename(_argus_reader_follow) argus_reader_follow;
 %rename(_argus_reader_replace_model) argus_reader_replace_model;
@@ -79,18 +84,23 @@ int argus_reader_add_fd(PyObject *reader, int fd, char *label);
 int argus_reader_add_stdin(PyObject *reader);
 int argus_reader_add_server(PyObject *reader, char *server);
 PyObject *argus_reader_run(PyObject *reader, PyObject *callback);
+PyObject *argus_reader_run_keyed(PyObject *reader, PyObject *key, PyObject *names, PyObject *callback);
 PyObject *argus_reader_run_batches(PyObject *reader, PyObject *callback);
 int argus_reader_remote_filter_fallback(PyObject *reader);
 
-PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range, int correlate_events);
+PyObject *argus_reader_baseline(PyObject *reader, PyObject *key, PyObject *names);
+PyObject *argus_reader_latest(PyObject *reader);
+int argus_reader_select(PyObject *reader, PyObject *keys, int reference, PyObject *ranks);
+PyObject *argus_reader_aggregate(PyObject *reader, PyObject *keys, char *range, int correlate_events, PyObject *flow_options);
 PyObject *argus_reader_replay(PyObject *reader, char *range, PyObject *report, double rate);
 PyObject *argus_reader_time_window(PyObject *reader);
-int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity, int correlate_events);
+int argus_reader_correction(PyObject *reader);
+int argus_reader_start_live(PyObject *reader, PyObject *keys, int idle, int capacity, int correlate_events, PyObject *flow_options);
 int argus_reader_follow(PyObject *reader, PyObject *callback, int interval_ms);
-int argus_reader_replace_model(PyObject *reader, int index, PyObject *key, char *filter, char *label);
+int argus_reader_replace_model(PyObject *reader, int index, PyObject *key, char *filter, char *label, PyObject *sources);
 PyObject *argus_reader_live_status(PyObject *reader);
 int argus_reader_set_retention(PyObject *reader, int index, int idle, int capacity);
-int argus_reader_set_color_config(PyObject *reader, char *path);
+int argus_reader_set_color_config(PyObject *reader, char *path, int address_colors);
 PyObject *argus_reader_print_fields(void);
 PyObject *argus_reader_sort_fields(void);
 PyObject *argus_reader_export(PyObject *reader, int index, char *filter, char *sort, int reverse, int fd);
@@ -236,6 +246,12 @@ class Reader:
 
     stream = run
 
+    def run_keyed(self, key, callback, fields="sid saddr sport daddr dport proto pkts bytes"):
+        """Call callback(native_key, field_tuple, raw_or_none) once per unmerged flow."""
+        if isinstance(fields, str):
+            fields = fields.split()
+        return _argus_reader_run_keyed(self._require_open(), key, tuple(fields), callback)
+
     def run_batches(self, callback):
         reader = self._require_open()
         def deliver(payload):
@@ -245,9 +261,23 @@ class Reader:
 
     batches = run_batches
 
-    def aggregate(self, *keys, time_range="", correlate_events=False):
+    def load_baseline(self, key, fields):
+        """Freeze stored inputs, then accept observation sources under the same key."""
+        if isinstance(fields, str):
+            fields = fields.split()
+        return _argus_reader_baseline(self._require_open(), key, tuple(fields))
+
+    def latest(self):
+        """Return latest original measurements and current aggregate counters by key."""
+        return _argus_reader_latest(self._require_open())
+
+    def select_keys(self, keys=None, *, reference=False, ranks=None):
+        """Select a comparison subset for snapshot and export, optionally reference only."""
+        _argus_reader_select(self._require_open(), None if keys is None else frozenset(keys), reference, ranks)
+
+    def aggregate(self, *keys, time_range="", correlate_events=False, flow_options=()):
         """Read files once into independently keyed native caches; retain until close()."""
-        return _argus_reader_aggregate(self._require_open(), keys, time_range, bool(correlate_events))
+        return _argus_reader_aggregate(self._require_open(), keys, time_range, bool(correlate_events), tuple(flow_options))
 
     def replay(self, time_range=""):
         """Rebuild all models from stored input with a new native event-time selection."""
@@ -262,11 +292,16 @@ class Reader:
     def time_window(self):
         return _argus_reader_time_window(self._require_open())
 
+    @property
+    def correction(self):
+        """Whether the active parser applies record correction."""
+        return bool(_argus_reader_correction(self._require_open()))
+
     snapshot_fields = ("sid", "saddr", "sport", "daddr", "dport", "proto", "pkts", "bytes")
 
-    def start_live(self, *keys, idle_seconds=60, capacity=65536, correlate_events=False):
+    def start_live(self, *keys, idle_seconds=60, capacity=65536, correlate_events=False, flow_options=()):
         """Allocate directed models for one server; retention is by last arrival per key."""
-        _argus_reader_start_live(self._require_open(), keys, idle_seconds, capacity, bool(correlate_events))
+        _argus_reader_start_live(self._require_open(), keys, idle_seconds, capacity, bool(correlate_events), tuple(flow_options))
         return self
 
     def follow(self, report, interval_ms=500):
@@ -281,9 +316,10 @@ class Reader:
         """Apply arrival-idle and entry limits immediately to one existing live model."""
         _argus_reader_set_retention(self._require_open(), index, idle_seconds, capacity)
 
-    def replace_model(self, index, key, *, filter=None, label=None):
+    def replace_model(self, index, key, *, filter=None, label=None, baseline=None):
         """Replay files into a replacement cache, or start it empty on a live source."""
-        _argus_reader_replace_model(self._require_open(), index, key, filter, label)
+        _argus_reader_replace_model(self._require_open(), index, key, filter, label,
+                                    baseline._require_open() if baseline is not None else None)
 
     def export(self, path, index=0, filter="", sort="pkts", reverse=False):
         """Publish a new native capture of all matching aggregates; never overwrite a file."""
@@ -297,9 +333,13 @@ class Reader:
     print_fields = tuple(_argus_reader_print_fields())
     sort_fields = tuple(dict.fromkeys(_argus_reader_sort_fields()))
 
-    def set_color_config(self, path):
-        """Load racolor rules for snapshots after aggregate(); None clears the rules."""
-        _argus_reader_set_color_config(self._require_open(), path or "")
+    def set_color_config(self, path, *, address_colors=False):
+        """Load racolor rules after aggregate() or start_live(); None clears the rules.
+
+        With address_colors, prepend ratop's local and multicast address colors
+        to the matched directives, even when there is no rules file.
+        """
+        _argus_reader_set_color_config(self._require_open(), path or "", address_colors)
         return self
 
     def snapshot(self, index=0, filter="", offset=0, limit=50, sort="pkts", fields=None,
