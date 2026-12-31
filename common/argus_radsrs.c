@@ -780,8 +780,11 @@ RadsrsPrintFlow(const struct ArgusFlow *flow)
          else
             fprintf(stdout, "%u", (unsigned int)flow->ip_flow.ip_p);
 
-         if (!(flow->hdr.argus_dsrvl8.qual & ARGUS_FRAGMENT) &&
-             (subtype == ARGUS_FLOW_CLASSIC5TUPLE)) {
+         if (flow->hdr.argus_dsrvl8.qual & ARGUS_FRAGMENT) {
+            if (subtype == ARGUS_FLOW_CLASSIC5TUPLE &&
+                flow->hdr.argus_dsrvl8.len * 4 >= sizeof(flow->hdr) + sizeof(flow->frag_flow))
+               fprintf(stdout, ", \"ip_id\": %u", (unsigned int)flow->frag_flow.ip_id);
+         } else if (subtype == ARGUS_FLOW_CLASSIC5TUPLE) {
             fprintf(stdout, ", \"tp_p\": %u", (unsigned int)flow->ip_flow.tp_p);
             switch (flow->ip_flow.ip_p) {
                case IPPROTO_TCP:
@@ -816,6 +819,10 @@ RadsrsPrintFlow(const struct ArgusFlow *flow)
          fprintf(stdout, ", \"ip_p\": %u, \"flow\": %u",
                  (unsigned int)flow->ipv6_flow.ip_p,
                  (unsigned int)flow->ipv6_flow.flow);
+         if (subtype == ARGUS_FLOW_CLASSIC5TUPLE && (flow->hdr.argus_dsrvl8.qual & ARGUS_FRAGMENT)) {
+            fprintf(stdout, ", \"ip_id\": %u", flow->fragv6_flow.ip_id);
+            break;
+         }
          if (subtype == ARGUS_FLOW_CLASSIC5TUPLE) {
             switch (flow->ipv6_flow.ip_p) {
                case IPPROTO_TCP:
@@ -1008,6 +1015,10 @@ RadsrsPrintNetwork(const struct ArgusNetworkStruct *net)
       }
 
       case ARGUS_NETWORK_SUBTYPE_FRAG:
+          if (net->hdr.argus_dsrvl8.len != ARGUS_FRAG_DSR_LEN) {
+             fputs("\"decoded_union\": false", stdout);
+             break;
+          }
           fprintf(stdout, "\"fragnum\": %u, \"frag_id\": %u, \"totlen\": %u, \"currlen\": %u, \"maxfraglen\": %u",
                   net->net_union.frag.fragnum, net->net_union.frag.frag_id,
                   (unsigned int)net->net_union.frag.totlen,

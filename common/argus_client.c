@@ -1880,8 +1880,8 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                                              canon->flow.frag_flow.ip_dst = flow->frag_flow.ip_src;
                                           }
                                           canon->flow.frag_flow.ip_p   = flow->frag_flow.ip_p;
-                                          canon->flow.frag_flow.pad[0] = 0;
-                                          canon->flow.frag_flow.pad[1] = 0;
+                                          if (cnt >= (int)(sizeof(flow->hdr) + sizeof(flow->frag_flow)))
+                                             canon->flow.frag_flow.ip_id = flow->frag_flow.ip_id;
                                        }
                                     } else {
                                        int mincnt = ((flow->hdr.subtype & 0x3F) == ARGUS_FLOW_CLASSIC5TUPLE) ?
@@ -1989,6 +1989,11 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
 
                                     if ((flow->hdr.subtype & 0x3F) == ARGUS_FLOW_CLASSIC5TUPLE) {
                                        canon->flow.ipv6_flow.flow = flow->ipv6_flow.flow;
+                                       if (flow->hdr.argus_dsrvl8.qual & ARGUS_FRAGMENT) {
+                                          canon->flow.fragv6_flow.ip_p = flow->fragv6_flow.ip_p;
+                                          canon->flow.fragv6_flow.ip_id = flow->fragv6_flow.ip_id;
+                                          break;
+                                       }
                                        switch (canon->flow.ipv6_flow.ip_p = flow->ipv6_flow.ip_p) {
                                           case IPPROTO_TCP:
                                           case IPPROTO_UDP:
@@ -4125,6 +4130,8 @@ ArgusGenerateRecordStruct (struct ArgusParserStruct *parser, struct ArgusInput *
                   switch (canon->flow.hdr.subtype & 0x3F) {
                      case ARGUS_FLOW_LAYER_3_MATRIX:
                      case ARGUS_FLOW_CLASSIC5TUPLE: {
+                        if (ArgusIsIPFragmentFlow(flow))
+                           break;
                         switch (flow->hdr.argus_dsrvl8.qual & 0x1F) {
                            case ARGUS_TYPE_IPV4: {
 
@@ -5379,6 +5386,27 @@ ArgusCopyEchoKeyField(char *key, const struct ArgusRecordStruct *rec, int field,
    }
 }
 
+/* A full transport tuple selects the datagram ID for fragment trackers.
+ * The tag distinguishes a tracker from a transport flow with the same bytes;
+ * the key has no directional port fields to exchange on reverse lookup. */
+static int
+ArgusFragmentHashPrefix(char *key, const struct ArgusFlow *flow, long long mask)
+{
+   const int ports = ARGUS_MASK_SPORT_INDEX | ARGUS_MASK_DPORT_INDEX;
+   unsigned int prefix[2] = {ARGUS_FRAGMENT, 0};
+
+   if (!(mask & ports) || !ArgusIsIPFragmentFlow(flow))
+      return 0;
+   if ((mask & ports) == ports) {
+      if ((flow->hdr.argus_dsrvl8.qual & 0x1f) == ARGUS_TYPE_IPV6)
+         prefix[1] = flow->fragv6_flow.ip_id;
+      else if (flow->hdr.argus_dsrvl8.len * 4 >= sizeof(flow->hdr) + sizeof(flow->frag_flow))
+         prefix[1] = flow->frag_flow.ip_id;
+   }
+   memcpy(key, prefix, sizeof(prefix));
+   return sizeof(prefix);
+}
+
 struct ArgusHashStruct *
 ArgusGenerateHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusRecordStruct *ns, struct ArgusFlow *flow)
 {
@@ -5476,6 +5504,8 @@ ArgusGenerateHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusRecordSt
                      return(retn);
 
                if ((flow != NULL)) {
+                  tlen = ArgusFragmentHashPrefix(ptr, flow, na->mask);
+                  ptr += tlen;
                   if (na->mask & ((0x01LL << ARGUS_MASK_SADDR) | (0x01LL << ARGUS_MASK_DADDR))) {
                      bcopy ((char *)&flow->hdr, ptr, sizeof(flow->hdr));
                      ((struct ArgusFlow *)ptr)->hdr.subtype           &= 0x3F;
@@ -5512,6 +5542,8 @@ ArgusGenerateHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusRecordSt
                            case ARGUS_MASK_SPORT:
                            case ARGUS_MASK_DPORT: {
                               if (flow != NULL) {
+                                 if (ArgusIsIPFragmentFlow(flow))
+                                    break;
                                  if (ArgusIsICMPv6Echo(ns, flow)) {
                                     ArgusCopyEchoKeyField(ptr, ns, i, 0);
                                     slen = 2;
@@ -5677,6 +5709,8 @@ ArgusGenerateReverseHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusR
 //       if (na->ArgusMaskDefs == NULL)
             na->ArgusMaskDefs = ArgusSelectRevMaskDefs(ns);
 
+         tlen = ArgusFragmentHashPrefix(ptr, flow, na->mask);
+         ptr += tlen;
          if (na->mask & ((0x01LL << ARGUS_MASK_SADDR) | (0x01LL << ARGUS_MASK_DADDR))) {
             bcopy ((char *)&flow->hdr, ptr, sizeof(flow->hdr));
             ((struct ArgusFlow *)ptr)->hdr.subtype           &= 0x3F;
@@ -5707,6 +5741,8 @@ ArgusGenerateReverseHashStruct (struct ArgusAggregatorStruct *na,  struct ArgusR
 
                      case ARGUS_MASK_SPORT:
                      case ARGUS_MASK_DPORT:
+                        if (ArgusIsIPFragmentFlow(flow))
+                           break;
                         if (ArgusIsICMPv6Echo(ns, flow)) {
                            ArgusCopyEchoKeyField(ptr, ns, i, 1);
                            slen = 2;
@@ -6698,6 +6734,52 @@ RaFlowModelOverRides(struct ArgusAggregatorStruct *na, struct ArgusRecordStruct 
 }
 
 
+static void
+ArgusProjectFragment(const struct ArgusAggregatorStruct *agg, struct ArgusFlow *flow)
+{
+   const int ports = ARGUS_MASK_SPORT_INDEX | ARGUS_MASK_DPORT_INDEX;
+   int keep_id = agg->pres || (agg->mask & ports) == ports;
+   int keep_src = agg->pres || (agg->mask & ARGUS_MASK_SADDR_INDEX);
+   int keep_dst = agg->pres || (agg->mask & ARGUS_MASK_DADDR_INDEX);
+   int keep_proto = agg->pres || (agg->mask & ARGUS_MASK_PROTO_INDEX);
+
+   if ((flow->hdr.argus_dsrvl8.qual & 0x1f) == ARGUS_TYPE_IPV4) {
+      if (!keep_src) flow->frag_flow.ip_src = 0;
+      else if (agg->saddrlen > 0) flow->frag_flow.ip_src &= agg->smask.addr_un.ipv4;
+      if (!keep_dst) flow->frag_flow.ip_dst = 0;
+      else if (agg->daddrlen > 0) flow->frag_flow.ip_dst &= agg->dmask.addr_un.ipv4;
+      if (!keep_proto) flow->frag_flow.ip_p = 0;
+      if (!keep_id) flow->frag_flow.ip_id = 0;
+   } else {
+      for (int i = 0; i < 4; i++) {
+         if (!keep_src) flow->fragv6_flow.ip_src[i] = 0;
+         else if (agg->saddrlen > 0) flow->fragv6_flow.ip_src[i] &= ntohl(agg->smask.addr_un.ipv6[i]);
+         if (!keep_dst) flow->fragv6_flow.ip_dst[i] = 0;
+         else if (agg->daddrlen > 0) flow->fragv6_flow.ip_dst[i] &= ntohl(agg->dmask.addr_un.ipv6[i]);
+      }
+      if (!keep_proto) flow->fragv6_flow.ip_p = 0;
+      if (!keep_id) flow->fragv6_flow.ip_id = 0;
+   }
+}
+
+/* A group containing different keys has no single fragment ID. Let the
+ * normal tuple merge handle address prefixes without aliasing the ID. */
+static void
+ArgusClearFragmentKey(struct ArgusFlow *flow)
+{
+   flow->hdr.argus_dsrvl8.qual &= ~ARGUS_FRAGMENT;
+   flow->hdr.argus_dsrvl8.qual |= ARGUS_MASKLEN;
+   if ((flow->hdr.argus_dsrvl8.qual & 0x1f) == ARGUS_TYPE_IPV4) {
+      flow->ip_flow.sport = flow->ip_flow.dport = 0;
+      flow->ip_flow.smask = flow->ip_flow.dmask = 32;
+      flow->hdr.argus_dsrvl8.len = (sizeof(flow->hdr) + sizeof(flow->ip_flow)) / 4;
+   } else {
+      flow->ipv6_flow.sport = flow->ipv6_flow.dport = 0;
+      flow->ipv6_flow.smask = flow->ipv6_flow.dmask = 128;
+      flow->hdr.argus_dsrvl8.len = (sizeof(flow->hdr) + sizeof(flow->ipv6_flow)) / 4;
+   }
+}
+
 /*
  * The purpose of ArgusGenerateNewFlow is to take a flow record and generate
  * the flow structure that you need to find matching flows in the flow cache.
@@ -6723,9 +6805,10 @@ ArgusGenerateNewFlow(struct ArgusAggregatorStruct *na, struct ArgusRecordStruct 
          flow->hdr.argus_dsrvl8.len = len / 4;
       }
 
-      if (len > sizeof(tflow)) {
-         len = sizeof(tflow);
-         flow->hdr.argus_dsrvl8.len = len / 4;
+      if (ArgusIsIPFragmentFlow((struct ArgusFlow *)flow)) {
+         memcpy(&na->fstruct, flow, len);
+         ArgusProjectFragment(na, (struct ArgusFlow *)flow);
+         return;
       }
 
       if (na->pres == NULL)
@@ -7497,6 +7580,19 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                                  }
 
                                  case ARGUS_FLOW_CLASSIC5TUPLE: {
+                                       struct ArgusFlow tuple;
+                                       if (ArgusIsIPFragmentFlow(f1)) {
+                                          size_t len = f1qual == ARGUS_TYPE_IPV4 ? sizeof(f1->frag_flow) : sizeof(f1->fragv6_flow);
+                                          if (f1qual == f2qual && ArgusIsIPFragmentFlow(f2) &&
+                                              !memcmp(&f1->flow_un, &f2->flow_un, len))
+                                             break;
+                                          ArgusClearFragmentKey(f1);
+                                       }
+                                       if (ArgusIsIPFragmentFlow(f2)) {
+                                          tuple = *f2;
+                                          ArgusClearFragmentKey(&tuple);
+                                          f2 = &tuple;
+                                       }
                                        switch (f1qual) {
                                           case ARGUS_TYPE_IPV4:
                                              if (f1qual == f2qual) {
@@ -7812,6 +7908,17 @@ ArgusMergeRecords (const struct ArgusAggregatorStruct * const na,
                         struct ArgusNetworkStruct *n1 = (void *)ns1->dsrs[ARGUS_NETWORK_INDEX];
                         struct ArgusNetworkStruct *n2 = (void *)ns2->dsrs[ARGUS_NETWORK_INDEX];
 
+                        if (n1 && n1->hdr.subtype == ARGUS_NETWORK_SUBTYPE_FRAG &&
+                            n1->hdr.argus_dsrvl8.len == ARGUS_FRAG_DSR_LEN &&
+                            (!n2 || n2->hdr.subtype != ARGUS_NETWORK_SUBTYPE_FRAG ||
+                             n2->hdr.argus_dsrvl8.len != ARGUS_FRAG_DSR_LEN ||
+                             n1->net_union.frag.frag_id != n2->net_union.frag.frag_id)) {
+                           /* A multi-datagram aggregate cannot report one tracker's summary. */
+                           ArgusFree(n1);
+                           ns1->dsrs[i] = NULL;
+                           ns1->dsrindex &= ~(0x01 << i);
+                           break;
+                        }
                         if ((n1 != NULL) && (n2 != NULL)) {
                            if (n1->hdr.subtype != n2->hdr.subtype) {
                               if (!(((n1->hdr.subtype == ARGUS_TCP_INIT) || (n1->hdr.subtype == ARGUS_TCP_STATUS) || (n1->hdr.subtype == ARGUS_TCP_PERF)) &&
@@ -13085,6 +13192,8 @@ ArgusFetchSrcPort (struct ArgusRecordStruct *ns)
    double retn = 0;
 
    struct ArgusFlow *flow = (struct ArgusFlow *) ns->dsrs[ARGUS_FLOW_INDEX];
+   if (flow == NULL || ArgusIsIPFragmentFlow(flow))
+      return 0;
 
    switch (flow->hdr.subtype & 0x3F) {
       case ARGUS_FLOW_CLASSIC5TUPLE: {
@@ -13120,6 +13229,8 @@ ArgusFetchDstPort (struct ArgusRecordStruct *ns)
    double retn = 0;
 
    struct ArgusFlow *flow = (struct ArgusFlow *) ns->dsrs[ARGUS_FLOW_INDEX];
+   if (flow == NULL || ArgusIsIPFragmentFlow(flow))
+      return 0;
  
    switch (flow->hdr.subtype & 0x3F) {
       case ARGUS_FLOW_CLASSIC5TUPLE: {
