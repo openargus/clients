@@ -2861,6 +2861,11 @@ Argusgen_port( int port, u_int ip_proto, int dir, u_int op)
          abort();
    }
 
+   /* A fragment key contains a datagram ID, even when ip_p is TCP or UDP. */
+   b0 = Argusgen_mcmp(ARGUS_FLOW_INDEX, offsetof(struct ArgusFlow, hdr.argus_dsrvl8.qual),
+                      NFF_B, 0, ARGUS_FRAGMENT, Q_EQUAL, Q_DEFAULT);
+   Argusgen_and(b0, b1);
+
 #if defined(ARGUSDEBUG)
    ArgusDebug (4, "Argusgen_port (0x%x, 0x%x, %d) returns 0x%x\n", port, ip_proto, dir, b1);
 #endif

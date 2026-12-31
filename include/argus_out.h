@@ -355,6 +355,7 @@ struct ArgusFragObject {
    unsigned int fragnum, frag_id;
    unsigned short totlen, currlen, maxfraglen, pad;
 };
+#define ARGUS_FRAG_DSR_LEN 5  /* header and compact fragment summary, in words */
 
 struct ArgusIsisLspFlow {
    unsigned char lspid[LSP_ID_LEN];
@@ -696,6 +697,15 @@ struct ArgusFlow {
       struct ArgusWlanFlow        wlan;
   } flow_un;
 };
+
+static inline int
+ArgusIsIPFragmentFlow(const struct ArgusFlow *flow)
+{
+   unsigned char qual = flow->hdr.argus_dsrvl8.qual;
+   unsigned char type = qual & 0x1f;
+   return (flow->hdr.subtype & 0x3f) == ARGUS_FLOW_CLASSIC5TUPLE &&
+          (qual & ARGUS_FRAGMENT) && (type == ARGUS_TYPE_IPV4 || type == ARGUS_TYPE_IPV6);
+}
 
 struct ArgusSystemFlow {
    struct ArgusSystemDSRHeader hdr;

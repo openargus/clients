@@ -4693,7 +4693,7 @@ RaValidateService(struct ArgusParserStruct *parser, struct ArgusRecordStruct *ar
    struct RaSrvTreeNode *tree = NULL;
    int status = 0 ,found = 0;
 
-   if ((flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX]) == NULL)
+   if ((flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX]) == NULL || ArgusIsIPFragmentFlow(flow))
       return(retn);
 
    suser = (void *) argus->dsrs[ARGUS_SRCUSERDATA_INDEX];
@@ -4968,7 +4968,7 @@ RaCheckServiceStats(struct ArgusParserStruct *parser, struct ArgusRecordStruct *
    struct RaSrvStatsSignature *srv = NULL;
    struct RaSrvStatsSignature **array = NULL;
 
-   if ((flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX]) == NULL)
+   if ((flow = (struct ArgusFlow *)argus->dsrs[ARGUS_FLOW_INDEX]) == NULL || ArgusIsIPFragmentFlow(flow))
       return(retn);
 
    RaBestGuess = NULL;
@@ -5569,7 +5569,7 @@ RaPortLabel (struct ArgusParserStruct *parser, struct ArgusRecordStruct *argus, 
    int found = 0;
 
    bzero (buf, len);
-   if (flow != NULL) {
+   if (flow != NULL && !ArgusIsIPFragmentFlow(flow)) {
       switch(flow->hdr.subtype & 0x3F) {
          case ARGUS_FLOW_LAYER_3_MATRIX:
          case ARGUS_FLOW_CLASSIC5TUPLE: {
